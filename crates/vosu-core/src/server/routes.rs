@@ -88,6 +88,7 @@ pub enum Endpoint {
     Settings,
     Available,
     Tools,
+    Plugins,
     /// `POST /tools/_host/v1/session`: core's launch-session exchange (A7.2).
     ToolSession,
     /// `GET`/`HEAD /tools/...`: the bundled tool host's exact registrations.
@@ -542,7 +543,11 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         if !dashboard
             && matches!(
                 endpoint,
-                Endpoint::Root | Endpoint::Settings | Endpoint::Available | Endpoint::Tools
+                Endpoint::Root
+                    | Endpoint::Settings
+                    | Endpoint::Available
+                    | Endpoint::Tools
+                    | Endpoint::Plugins
             )
         {
             if !origins.dashboard_enabled() {
@@ -720,7 +725,11 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
             (dashboard
                 && matches!(
                     endpoint,
-                    Endpoint::Root | Endpoint::Settings | Endpoint::Available | Endpoint::Tools
+                    Endpoint::Root
+                        | Endpoint::Settings
+                        | Endpoint::Available
+                        | Endpoint::Tools
+                        | Endpoint::Plugins
                 ))
             .then(|| origins.page_context(request.headers(), local_ip))
         });
@@ -858,6 +867,8 @@ pub fn classify(method: &Method, path: &str) -> Option<Endpoint> {
         "/available" if get => Some(Available),
         "/tools" if get => Some(Tools),
         "/tools" => None,
+        "/plugins" if get => Some(Plugins),
+        "/plugins" => None,
         "/tools/_host/v1/session" if post => Some(ToolSession),
         // Every other `/tools/` method, upgrade and path is 404 (A7.2).
         _ if path.starts_with("/tools/") => file_read.then_some(ToolHost),

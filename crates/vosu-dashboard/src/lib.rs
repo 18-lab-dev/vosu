@@ -1,5 +1,5 @@
 //! `vosu.dashboard`: the bundled dashboard host (M7 D0). It owns the page
-//! shells for `/`, `/settings`, `/available` and `/tools` and the
+//! shells for `/`, `/settings`, `/available`, `/tools` and `/plugins` and the
 //! dashboard-only assets, registered on the dashboard listener through
 //! `vosu-surface`. Every management operation, configuration value, status
 //! read and the CSRF secret stay in core (A7.1); this crate depends on no core,

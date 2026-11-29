@@ -122,7 +122,7 @@ try {
   passed('credential: write-only save/delete, never in DOM or storage; private toggle round-trips');
 
   // 3. Both reviews disclose the Linux opt-in before any confirmation.
-  await page.goto(`${DASHBOARD}/tools`);
+  await page.goto(`${DASHBOARD}/plugins`);
   const namespaceNotice = 'On Linux, this plugin can create user namespaces, which Chromium-style sandboxes need.';
   await page.getByRole('button', { name: 'Review and approve M7 official fixture' }).click();
   const approval = page.getByRole('dialog', { name: 'Approve M7 official fixture?' });
@@ -153,12 +153,12 @@ try {
   dialog = await grantWarning(page, toggle);
   await changeSource(page, first, 'trust', 'trusted', true,
     () => dialog.getByRole('button', { name: 'Trust source', exact: true }).click());
-  await page.goto(`${DASHBOARD}/tools`);
+  await page.goto(`${DASHBOARD}/plugins`);
   dialog = await planDialog(page, echo.getByRole('button', { name: `Install acme.echo from ${first}` }), null);
   check((await dialog.textContent()).includes('Trusted source'), 'trusted plan not labelled');
   await confirmPlan(page, dialog, 'Loaded', 'plan-outcome-loaded');
 
-  // 5b. D1: plugins and web tools are separate sections; plugin settings
+  // 5b. D1: plugins and web tools live on separate tabs; plugin settings
   // come from the validated schema and a password is never shown again,
   // not even after a failed save.
   const plugins = page.locator('section.plugins');
@@ -169,7 +169,7 @@ try {
   check(await plugins.locator('[data-catalog-plugin="acme.paths"]').count() === 1, 'the catalog process plugin is not listed under Plugins');
   await plugins.locator('[data-catalog-plugin="acme.paths"][data-state="running"]').waitFor();
   check(await plugins.locator('[data-tool-id]').count() === 0, 'a web tool is listed under Plugins');
-  check(await page.getByRole('heading', { name: 'Web tools', exact: true }).count() === 1, 'no separate Web tools section');
+  check(await page.locator('.tools-catalog [data-catalog-entry="catalog-tool"]').count() === 0, 'a catalog web tool is listed on /plugins');
   await echoRow.getByRole('button', { name: 'Settings for acme.echo', exact: true }).click();
   const settings = page.locator('#dashboard-dialog');
   const token = settings.getByLabel('API token', { exact: true });
@@ -198,8 +198,13 @@ try {
   await plugins.screenshot({ path: `${evidence}/plugins-section.png` });
   passed('plugins vs web tools separated; plugin settings defaults, write-only password, blank after a failed save');
 
-  // 6. A tool: install, then uninstall through the preview.
+  // 6. A tool on /tools: install, then uninstall through the preview.
+  await page.goto(`${DASHBOARD}/tools`);
   const tool = page.locator('.tools-catalog [data-catalog-entry="catalog-tool"]');
+  await tool.waitFor({ timeout: 15000 });
+  check(await page.getByRole('heading', { name: 'Web tools', exact: true }).count() === 1, 'no separate Web tools section');
+  check(await page.locator('section.plugins').count() === 0, 'Plugins section is still mounted on /tools');
+  check(await page.locator('.tools-catalog [data-catalog-entry="acme.paths"]').count() === 0, 'a catalog plugin is listed on /tools');
   dialog = await planDialog(page, tool.getByRole('button', { name: `Install Catalog tool fixture from ${first}` }), null);
   await confirmPlan(page, dialog, 'Ready', null);
   const card = page.locator('#tools-root .tool-card[data-tool-id="catalog-tool"]');
@@ -219,7 +224,8 @@ try {
   await details.waitFor({ state: 'hidden', timeout: 5000 });
   passed('plans: approval + D8 review, one confirmation, load reports (process, loaded), error plan, uninstall preview');
 
-  // 7. Game offer for the running matched process: review only.
+  // 7. Game offer for the running matched process on /plugins: review only.
+  await page.goto(`${DASHBOARD}/plugins`);
   const offer = page.locator('.catalog-offers [data-offer="acme.game"]');
   for (let attempt = 0; attempt < 20 && !await offer.count(); attempt += 1) {
     await page.waitForTimeout(1500);
@@ -253,7 +259,7 @@ try {
   await banner.waitFor({ state: 'visible', timeout: 15000 });
   check((await banner.textContent()).includes('acme.echo'), 'pending-restart banner does not name acme.echo');
   await page.screenshot({ path: `${evidence}/pending-restart.png` });
-  await page.goto(`${DASHBOARD}/tools`);
+  await page.goto(`${DASHBOARD}/plugins`);
   const pendingRow = page.locator('section.plugins [data-catalog-plugin="acme.echo"][data-state="pending_restart"]');
   await pendingRow.waitFor({ timeout: 15000 });
   const pendingText = await pendingRow.textContent();
@@ -271,11 +277,14 @@ try {
   await light.page.locator('#catalog-sources .catalog-source-row').first().waitFor();
   await light.page.locator('#catalog-sources').screenshot({ path: `${evidence}/sources-light.png` });
   await light.page.goto(`${DASHBOARD}/tools`);
-  await light.page.locator('.tools-catalog [data-catalog-entry="acme.paths"]').waitFor({ timeout: 15000 });
+  await light.page.locator('.tools-catalog [data-catalog-entry="catalog-tool"]').waitFor({ timeout: 15000 });
   await light.page.screenshot({ path: `${evidence}/tools-light.png`, fullPage: true });
+  await light.page.goto(`${DASHBOARD}/plugins`);
+  await light.page.locator('.tools-catalog [data-catalog-entry="acme.paths"]').waitFor({ timeout: 15000 });
+  await light.page.screenshot({ path: `${evidence}/plugins-light.png`, fullPage: true });
   if (light.errors.length) throw new Error(light.errors.join('\n'));
   await light.context.close();
-  passed('light theme: source and tool management surfaces');
+  passed('light theme: source, tool and plugin management surfaces');
 } finally { await browser.close(); }
 for (const sentinel of [username, password, pluginSecret]) {
   check(!JSON.stringify(diagnostics).includes(sentinel), 'browser diagnostics leaked a secret');

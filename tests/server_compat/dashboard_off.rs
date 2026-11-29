@@ -65,6 +65,7 @@ async fn dashboard_off_overlay_listener_has_no_dashboard_discovery_or_redirects(
         "/settings?overlay=x",
         "/available",
         "/tools",
+        "/plugins",
     ] {
         let redirect = bounded!(on_listener(false, true, path, None));
         assert_eq!(redirect.status(), StatusCode::FOUND, "{path}");

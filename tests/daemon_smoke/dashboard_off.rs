@@ -110,7 +110,14 @@ async fn dashboard_off_binds_no_dashboard_listener_and_keeps_overlays_and_api_v1
         );
         assert!(!run.log().contains("Dashboard: http"), "{}", run.log());
         // No discovery of, or redirect to, a dead dashboard.
-        for path in ["/api/dashboard", "/", "/settings", "/available", "/tools"] {
+        for path in [
+            "/api/dashboard",
+            "/",
+            "/settings",
+            "/available",
+            "/tools",
+            "/plugins",
+        ] {
             assert_eq!(
                 run.status(&format!("{}{path}", run.base())).await,
                 404,

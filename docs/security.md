@@ -66,8 +66,8 @@ See the [plugin ABI](v2/plugin-abi.md#7-execution-and-trust) and
 [ADR 0025](decisions/0025-linux-plugin-user-namespaces.md). These are
 plugin-host policies, not the separately supervised vosulay runtime's policy.
 
-**Approval and restart.** Explicit process approval is available through
-**Tools → Plugins** or the reviewed catalog plan, never via CLI or
+**Approval and restart.** Explicit process approval is available on the
+**Plugins** page (`/plugins`) or the reviewed catalog plan, never via CLI or
 noninteractive startup. It binds the ID, process runtime, SHA-256 of the
 exact manifest and target library, and provenance: a canonical development
 package directory, or catalog source, installed version and archive SHA-256.

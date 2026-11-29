@@ -35,7 +35,7 @@ pub fn reserve_core_routes(
         &[Overlay]
     };
     // The O→D page redirects (404 while the dashboard is off).
-    for path in ["/", "/settings", "/available", "/tools"] {
+    for path in ["/", "/settings", "/available", "/tools", "/plugins"] {
         reserve(Overlay, "GET", RoutePath::Exact(path.into()));
     }
     for &listener in roles {

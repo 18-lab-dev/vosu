@@ -29,6 +29,7 @@ const RESERVED: &[&str] = &[
     "favicon.ico",
     "files",
     "json",
+    "plugins",
     "settings",
     "songs",
     "tokens",
@@ -269,6 +270,7 @@ mod tests {
         );
         for (alias, expected) in [
             ("tools", "reserved"),
+            ("plugins", "reserved"),
             ("api", "reserved"),
             ("websocket", "reserved"),
             ("Files", "reserved"),

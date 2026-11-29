@@ -974,6 +974,23 @@ dialog[data-stacked]::backdrop {
   align-items: stretch;
 }
 
+.plugins-root {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.plugins__intro {
+  margin: 0;
+  color: var(--fg-dim);
+  font-size: var(--step--1);
+}
+
+.tools-installed__header .plugins__intro {
+  flex-basis: 100%;
+}
+
 .tools-catalog {
   grid-column: 1 / -1;
   display: grid;

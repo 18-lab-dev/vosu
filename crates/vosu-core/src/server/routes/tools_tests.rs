@@ -39,6 +39,8 @@ async fn tool_routes_are_the_exact_a7_2_inventory_and_mutations_require_dashboar
         (Method::DELETE, "/api/tools/fixture"),
         (Method::PUT, "/api/tools/fixture/settings"),
         (Method::POST, "/tools"),
+        (Method::POST, "/plugins"),
+        (Method::HEAD, "/plugins"),
         (Method::POST, "/tools/_host/v1/cli/fixture"),
         (Method::POST, "/tools/_host/v1/cli/fixture/open"),
         (Method::PUT, "/tools/_host/v1/cli/fixture/autostart"),
@@ -52,6 +54,7 @@ async fn tool_routes_are_the_exact_a7_2_inventory_and_mutations_require_dashboar
         assert_eq!(classify(&method, path), None, "{method} {path}");
     }
     assert_eq!(classify(&Method::GET, "/tools"), Some(Endpoint::Tools));
+    assert_eq!(classify(&Method::GET, "/plugins"), Some(Endpoint::Plugins));
     assert_eq!(
         classify(&Method::POST, "/tools/_host/v1/session"),
         Some(Endpoint::ToolSession)

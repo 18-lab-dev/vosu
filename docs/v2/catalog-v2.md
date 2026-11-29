@@ -1727,9 +1727,9 @@ approval.
 
 **Implementation (M5 U0, 2026-11-25).**
 
-- **Where.** The approval prompt and the plugin list are the "Plugins"
-  section at the top of the dashboard's Tools page
-  (`assets/server/dashboard-plugins.js`). Bundled plugins are folded into one
+- **Where.** The approval prompt and the plugin list live on the
+  dashboard's Plugins page (`/plugins`,
+  `assets/server/dashboard-plugins.js`). Bundled plugins are folded into one
   summary line; `--plugin` packages are listed with their state, reason and
   actions. Cancelling the prompt sends nothing.
 - **Listener and credentials.** On the overlay listener, and when no

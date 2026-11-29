@@ -89,7 +89,7 @@ EOF
 "$VOSU_BIN" --tool "$TOOL"
 ```
 
-The overlay folder defaults to `static/` inside the isolated data root (`$XDG_DATA_HOME/vosu/static` on stable builds or `$XDG_DATA_HOME/vosu/prerelease/static` on prereleases). To point overlays at a custom directory, set `static_folder_path` under **Tools → Plugins → vosu.overlayhost** (or under `"vosu.overlayhost"` in `"$CONFIG_DIR/plugins/settings.json"`).
+The overlay folder defaults to `static/` inside the isolated data root (`$XDG_DATA_HOME/vosu/static` on stable builds or `$XDG_DATA_HOME/vosu/prerelease/static` on prereleases). To point overlays at a custom directory, set `static_folder_path` under **Plugins → vosu.overlayhost** (`/plugins`, or under `"vosu.overlayhost"` in `"$CONFIG_DIR/plugins/settings.json"`).
 
 Leave vosu in the foreground; Ctrl+C stops it. Open <http://127.0.0.1:25851/tools> in a browser. Under **Hello web**, choose **Open**.
 

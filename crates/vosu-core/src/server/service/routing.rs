@@ -194,6 +194,7 @@ impl ProductionRouteDelegate {
             | Endpoint::Root
             | Endpoint::Settings
             | Endpoint::Tools
+            | Endpoint::Plugins
             | Endpoint::Available => self.page(endpoint, request).await,
             Endpoint::BackgroundImage
             | Endpoint::BeatmapBackground

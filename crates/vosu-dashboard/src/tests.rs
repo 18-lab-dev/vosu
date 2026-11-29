@@ -51,6 +51,15 @@ fn page_shells_carry_chrome_but_no_core_data() {
     assert!(tools.contains(r#"data-page="tools" href="/tools" aria-current="page""#));
     assert!(!tools.contains(r#"href="/" aria-current"#));
     assert!(tools.contains(r#"<div id="tools-root" class="tools-root"></div>"#));
+    let plugins = page::render(Page::Plugins, "v");
+    assert!(!plugins.contains("{{"), "every placeholder is substituted");
+    assert!(plugins.contains(r#"<body data-page="plugins">"#));
+    assert!(plugins.contains(r#"<h1 id="page-title" tabindex="-1">Plugins</h1>"#));
+    assert!(plugins.contains(r#"data-page="plugins" href="/plugins" aria-current="page""#));
+    assert!(!plugins.contains(r#"href="/tools" aria-current"#));
+    assert!(plugins.contains(r#"placeholder="Search plugins""#));
+    assert!(plugins.contains(r#"data-count="plugins"></span>"#));
+    assert!(plugins.contains(r#"<div id="plugins-root" class="plugins-root"></div>"#));
     let overlay_settings = page::render(Page::OverlaySettings, "v");
     assert!(!overlay_settings.contains("search-bar"));
     assert!(
@@ -141,6 +150,7 @@ fn settings_shell_has_every_control_and_bound_but_no_value() {
 #[test]
 fn settings_query_selects_overlay_before_tool_as_on_the_client() {
     assert_eq!(Page::for_request("/", &[]), Some(Page::Overlays));
+    assert_eq!(Page::for_request("/plugins", &[]), Some(Page::Plugins));
     assert_eq!(Page::for_request("/settings", &[]), Some(Page::Settings));
     assert_eq!(
         Page::for_request("/settings", &query(&[("overlay", "a"), ("tool", "b")])),
@@ -172,6 +182,7 @@ fn registrations_are_exact_dashboard_gets_for_pages_and_the_dashboard_set() {
         "/settings",
         "/available",
         "/tools",
+        "/plugins",
         "/assets/homepage.js",
         "/assets/homepage-settings.js",
         "/assets/dashboard-status.js",
@@ -195,7 +206,7 @@ fn registrations_are_exact_dashboard_gets_for_pages_and_the_dashboard_set() {
         assert!(!paths.contains(&foreign), "{foreign}");
         assert!(routes.response(foreign, &[]).is_none(), "{foreign}");
     }
-    assert_eq!(paths.len(), 4 + 18);
+    assert_eq!(paths.len(), 5 + 18);
 
     let (content_type, script) = body(&routes, "/assets/homepage.js", &[]);
     assert_eq!(content_type, "text/javascript; charset=utf-8");

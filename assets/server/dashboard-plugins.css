@@ -1,14 +1,11 @@
-/* Tools page, Plugins section (dashboard-plugins.js). Rows rather than
-   cards: a plugin is identity, one state and its actions. A row that needs
-   the user (approval, failure) carries a left rule in its state colour. */
+/* Plugins page (dashboard-plugins.js). Rows rather than cards: a plugin is
+   identity, one state and its actions. A row that needs the user (approval,
+   failure) carries a left rule in its state colour. */
 
 .plugins {
-  grid-column: 1 / -1;
   display: grid;
   gap: var(--space-3);
   min-width: 0;
-  padding-bottom: var(--space-5);
-  border-bottom: var(--hair) solid var(--rule-strong);
 }
 
 .plugin-list {

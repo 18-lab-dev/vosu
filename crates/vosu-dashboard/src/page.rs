@@ -11,6 +11,7 @@ pub enum Page {
     Overlays,
     Available,
     Tools,
+    Plugins,
     Settings,
     /// `/settings?overlay=…`: one overlay's settings, rendered by the client.
     OverlaySettings,
@@ -31,6 +32,7 @@ impl Page {
             "/" => Self::Overlays,
             "/available" => Self::Available,
             "/tools" => Self::Tools,
+            "/plugins" => Self::Plugins,
             "/settings" if named("overlay") => Self::OverlaySettings,
             "/settings" if named("tool") => Self::ToolSettings,
             "/settings" => Self::Settings,
@@ -48,6 +50,7 @@ impl Page {
                 Some("Search available overlays"),
             ),
             Self::Tools => ("tools", "Tools", Some("Search tools")),
+            Self::Plugins => ("plugins", "Plugins", Some("Search plugins")),
             Self::Settings => ("settings", "Settings", Some("Search settings")),
             Self::OverlaySettings => ("installed", "Overlay settings", None),
             Self::ToolSettings => ("tools", "Tool settings", None),
@@ -82,6 +85,7 @@ pub fn render(page: Page, version: &str) -> String {
         Page::Overlays => loading("Loading overlays…"),
         Page::Available => loading("Loading the community catalog…"),
         Page::Tools => r#"<div id="tools-root" class="tools-root"></div>"#.to_owned(),
+        Page::Plugins => r#"<div id="plugins-root" class="plugins-root"></div>"#.to_owned(),
         Page::Settings => crate::settings::form(&version),
         Page::OverlaySettings | Page::ToolSettings => String::new(),
     };
@@ -99,6 +103,7 @@ pub fn render(page: Page, version: &str) -> String {
             "CURRENT_INSTALLED" => current("installed"),
             "CURRENT_AVAILABLE" => current("available"),
             "CURRENT_TOOLS" => current("tools"),
+            "CURRENT_PLUGINS" => current("plugins"),
             "CURRENT_SETTINGS" => current("settings"),
             // Settings saves as you go: its save state shares the title row
             // and is empty at rest (homepage.js fills it).

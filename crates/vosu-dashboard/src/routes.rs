@@ -1,4 +1,4 @@
-//! The dashboard's exact dashboard-listener registrations: four page shells
+//! The dashboard's exact dashboard-listener registrations: five page shells
 //! and the dashboard asset set. Core composes them through `vosu-surface`;
 //! management data reaches the page only through core's JSON routes and the
 //! page context core injects (A7.1).
@@ -15,7 +15,7 @@ use vosu_surface::{
 
 use crate::page::{self, Page};
 
-pub const PAGE_PATHS: [&str; 4] = ["/", "/settings", "/available", "/tools"];
+pub const PAGE_PATHS: [&str; 5] = ["/", "/settings", "/available", "/tools", "/plugins"];
 
 pub struct Routes {
     version: String,

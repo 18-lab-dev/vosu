@@ -224,7 +224,7 @@ not require a daemon restart. In a debug build, `--plugin <directory>` can
 load a development plugin in-process; a debug process plugin still needs
 approval. Non-debug prereleases accept `--plugin` for user-trust process
 plugins only and refuse in-process requests. Stable releases refuse
-`--plugin`. In **Tools → Plugins**, approve the exact manifest and library
+`--plugin`. On the **Plugins** page (`/plugins`), approve the exact manifest and library
 before the child starts. Changed bytes need fresh approval. A process host
 is **not a sandbox**. See the [tool protocol](docs/tools/protocol.md) and
 [plugin authoring guide](docs/plugins/authoring.md).
@@ -290,8 +290,9 @@ upstream-compatible `/json*` and WebSocket feeds are separate adapters.
 
 ## Tools
 
-The dashboard's **Tools** page manages web tools and native plugins. **Available**
-lists packages from your sources. Official [18-LAB tools](https://github.com/18-lab-dev/vosu-tools)
+The dashboard separates **Tools** (`/tools`) for browser-served web tools from
+**Plugins** (`/plugins`) for native plugins. Each page's **Available** section
+lists packages of that kind from your sources. Official [18-LAB tools](https://github.com/18-lab-dev/vosu-tools)
 ship separately; vosu embeds none. A catalog v2 install plan shows each
 package and dependency, its source, and any native runtime, trust, approval
 or declared access to the osu! client's install paths. Read the plan and
@@ -308,7 +309,7 @@ source needs explicit approval in its install plan; on Linux so does any
 plugin opting into user namespaces. vosu keeps that approval with the
 installed package, separate from development `--plugin` approvals.
 Eligible process plugins start after install and again on daemon restart.
-Use **Tools → Plugins** to review or revoke approval, stop a host, or restart
+Use the **Plugins** page (`/plugins`) to review or revoke approval, stop a host, or restart
 it after a failure. Repeated losses latch it as failed until a manual
 restart, which does not waive approval. Updating or uninstalling a process
 plugin stops the old host first. See [native plugin execution](docs/security.md#native-plugin-execution).
@@ -526,7 +527,7 @@ At startup, malformed canonical TOML leaves every source file untouched. During 
 | `ALLOWED_IPS` | `127.0.0.1,localhost,absolute` | Peer IPs/CIDRs, legacy IPv4 wildcard octets, and allowed Origin/Referer hostname tokens. Loopback peers are always allowed. `absolute` is a literal legacy hostname token, not a wildcard or authentication bypass. |
 | `MAX_PACKAGE_MIB` | `512` | Catalog package compressed/expanded cap in MiB; integer `1`–`4096`, shared by resolution and download. Oversized entries remain valid catalogs but cannot be installed at the current cap. |
 
-Plugin-owned settings no longer live in `vosu.toml`: they are stored as explicit overrides in `<config>/plugins/settings.json` and edited in the dashboard under **Tools → Plugins** (`GET`/`POST /api/plugins/<id>/settings`):
+Plugin-owned settings no longer live in `vosu.toml`: they are stored as explicit overrides in `<config>/plugins/settings.json` and edited in the dashboard on the **Plugins** page (`/plugins`, `GET`/`POST /api/plugins/<id>/settings`):
 
 - **`vosu.osu`:** `CALCULATE_PP` (`true`), `POLL_RATE` (`150` ms, range `100`–`60000`), `PRECISE_DATA_POLL_RATE` (`10` ms, range `1`–`60000`), `SHOW_MP_COMMANDS` (`false`), and `READ_MANIA_SCROLL_SPEED` (`true`).
 - **`vosu.overlayhost`:** `static_folder_path` (`""`, mapping to `<data>/static` when empty).
@@ -546,7 +547,7 @@ vosu keeps a tray icon whenever the Linux desktop's StatusNotifier host or Windo
 
 Launching vosu again checks the configured listener for vosu's identity, opens that instance's dashboard, and exits successfully. A different service on the same port is not treated as vosu and retains the normal bind-error behavior. Updater helper/candidate/rollback processes never perform this handoff or start a tray.
 
-**Dashboard off.** Set `ENABLE_DASHBOARD = false` in `vosu.toml`, or start vosu with `VOSU_DASHBOARD=off`, to run without the dashboard. `VOSU_DASHBOARD` accepts only `off`; any other value, including an empty one, stops startup with an error naming the variable. With the dashboard off, vosu binds no dashboard listener, opens no browser at startup, skips the second-launch dashboard check (a second launch then fails on the busy port as usual), and its tray offers only **Show logs** and **Quit**. On the overlay listener, `GET /api/dashboard` and the `/`, `/settings`, `/available` and `/tools` redirects return 404. Overlays, the legacy state APIs, API v1 and tool hosting keep working, and `vosu logs` still follows the log. The `vosu.dashboard` plugin stays registered but inactive (`dashboard_disabled`), as the startup log says. Nothing in the dashboard can turn it off: `/api/settingsSave` rejects `ENABLE_DASHBOARD` with 400. To turn the dashboard back on, set the key to `true`, leave `VOSU_DASHBOARD` unset and restart vosu; a live edit of the key is only logged as needing a restart.
+**Dashboard off.** Set `ENABLE_DASHBOARD = false` in `vosu.toml`, or start vosu with `VOSU_DASHBOARD=off`, to run without the dashboard. `VOSU_DASHBOARD` accepts only `off`; any other value, including an empty one, stops startup with an error naming the variable. With the dashboard off, vosu binds no dashboard listener, opens no browser at startup, skips the second-launch dashboard check (a second launch then fails on the busy port as usual), and its tray offers only **Show logs** and **Quit**. On the overlay listener, `GET /api/dashboard` and the `/`, `/settings`, `/available`, `/tools` and `/plugins` redirects return 404. Overlays, the legacy state APIs, API v1 and tool hosting keep working, and `vosu logs` still follows the log. The `vosu.dashboard` plugin stays registered but inactive (`dashboard_disabled`), as the startup log says. Nothing in the dashboard can turn it off: `/api/settingsSave` rejects `ENABLE_DASHBOARD` with 400. To turn the dashboard back on, set the key to `true`, leave `VOSU_DASHBOARD` unset and restart vosu; a live edit of the key is only logged as needing a restart.
 
 The dashboard reads host status and settings from its own origin. Live
 session summaries come from overlay-origin `GET /api/v1/sessions`, without

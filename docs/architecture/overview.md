@@ -281,7 +281,7 @@ uses `vosu-net`. They depend neither on core nor on one another. The
 lists the adapter, counter, plugin, tool and catalog routes.
 
 - `vosu-dashboard` (`vosu.dashboard`) registers dashboard `GET` shells
-  `/`, `/settings`, `/available` and `/tools` and its assets. Core injects
+  `/`, `/settings`, `/available`, `/tools` and `/plugins` and its assets. Core injects
   page context and serves `GET /api/settings` and
   `GET /api/dashboard/status`; the host receives no settings values or
   credentials. Browser status also reads public session summaries from

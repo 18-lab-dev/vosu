@@ -1,7 +1,8 @@
-// Catalog v2 listings: tools and plugins on the Tools page, overlays on the
-// Available page, game-support offers, and the installed catalog packages
-// with uninstall and keep (promote). Every install goes through a reviewed
-// plan (dashboard-catalog-flow.js); nothing here installs directly.
+// Catalog v2 listings: tools on the Tools page, plugins and game-support
+// offers on the Plugins page, overlays on the Available page, and installed
+// catalog web packages with uninstall and keep (promote). Every install goes
+// through a reviewed plan (dashboard-catalog-flow.js); nothing here installs
+// directly.
 import { button, cardBanner, cardIcon, catalogArt, image, node, sourceFailures } from './dashboard-catalog.js';
 import { installFlow, promote, reviewPlan, uninstallFlow } from './dashboard-catalog-flow.js';
 
@@ -90,8 +91,20 @@ async function fetchEntries(requestJson, refresh) {
   return { entries: entries.entries ?? [], sources: sources.sources ?? [] };
 }
 
-// Tools page: catalog tools and plugins, game offers and installed packages.
-export function mountCatalogBrowser({ anchor, requestJson, notify, errorText, setBusy, rovingGrid = () => null, matches = () => true }) {
+// Tools or Plugins page: catalog entries of `kind` (`'tool'`, `'plugin'`, or
+// `null` for both), optional game offers and optional installed web packages.
+export function mountCatalogBrowser({
+  anchor,
+  kind = null,
+  includeOffers = true,
+  includeInstalled = true,
+  requestJson,
+  notify,
+  errorText,
+  setBusy,
+  rovingGrid = () => null,
+  matches = () => true,
+}) {
   const context = { requestJson, notify, errorText };
   const offers = node('section', undefined, 'catalog-offers');
   offers.setAttribute('aria-labelledby', 'catalog-offers-title');
@@ -111,22 +124,29 @@ export function mountCatalogBrowser({ anchor, requestJson, notify, errorText, se
   available.setAttribute('aria-labelledby', 'tools-available-title');
   available.append(header, status, cards);
 
-  // Plugins are managed in the Plugins section (dashboard-plugins.js).
+  // Installed plugins are managed on the Plugins page (dashboard-plugins.js).
   const installedTitle = node('h2', 'Web tools and overlays from catalogs'); installedTitle.id = 'catalog-installed-title';
   const installedList = node('ul', undefined, 'catalog-installed__list');
   const installed = node('section', undefined, 'catalog-installed');
   installed.setAttribute('aria-labelledby', 'catalog-installed-title');
   installed.append(installedTitle, installedList);
-  anchor.after(offers, available, installed);
+  const sections = [];
+  if (includeOffers) sections.push(offers);
+  sections.push(available);
+  if (includeInstalled) sections.push(installed);
+  anchor.after(...sections);
   const grid = rovingGrid(cards, '.tool-card');
 
+  const noun = kind === 'tool' ? 'tools' : kind === 'plugin' ? 'plugins' : 'tools or plugins';
+  const installedLabel = kind === 'plugin' ? 'Installed plugins' : 'Installed tools';
   let entries = [];
   let records = [];
   let query = '';
   function render() {
-    const shown = entries.filter((entry) => entry.kind !== 'overlay' && matches(entry, query));
+    const scoped = entries.filter((entry) => (kind ? entry.kind === kind : entry.kind !== 'overlay'));
+    const shown = scoped.filter((entry) => matches(entry, query));
     cards.replaceChildren(...shown.map((entry) => entryCard(entry, context)));
-    if (!shown.length) cards.append(node('p', entries.length ? 'No matching catalog tools or plugins.' : 'No catalog tools or plugins are available from the enabled sources.', 'tools-loading'));
+    if (!shown.length) cards.append(node('p', scoped.length ? `No matching catalog ${noun}.` : `No catalog ${noun} are available from the enabled sources.`, 'tools-loading'));
     grid?.refresh();
   }
   function renderInstalled() {
@@ -190,11 +210,14 @@ export function mountCatalogBrowser({ anchor, requestJson, notify, errorText, se
       status.replaceChildren(...[sourceFailures(payload.sources, () => load(true))].filter(Boolean));
       render();
     } catch (error) {
-      const failure = node('p', `Couldn't load the catalog: ${errorText(error)}. Installed tools still work. `, 'catalog-failures');
+      const failure = node('p', `Couldn't load the catalog: ${errorText(error)}. ${installedLabel} still work. `, 'catalog-failures');
       failure.append(button('Retry', () => load(true), { className: 'link-button' }));
       status.replaceChildren(failure);
     } finally { setBusy(refresh, false); }
-    await Promise.all([loadInstalled(), loadOffers()]);
+    await Promise.all([
+      includeInstalled ? loadInstalled() : Promise.resolve(),
+      includeOffers ? loadOffers() : Promise.resolve(),
+    ]);
   }
   window.addEventListener('vosu:catalog-changed', () => load(false));
   load(false);

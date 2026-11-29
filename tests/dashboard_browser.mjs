@@ -216,6 +216,31 @@ for (const theme of ['dark', 'light']) {
   check(await drawer.locator('.tool-dependency[data-satisfied="false"]').count() > 0, `${theme}: Details must list the unmet requirement`);
   check(await page.locator('[data-tool-action="start"], [data-tool-action="stop"], [data-tool-action="restart"], [data-tool-action="logs"], [data-tool-action="data"]').count() === 0,
     `${theme}: no service controls`);
+  check(await page.locator('section.plugins').count() === 0, `${theme}: /tools must not render the Plugins section`);
+  await context.close();
+}
+
+// Separate Plugins tab (/plugins): renders installed/bundled plugins, updates
+// the Plugins tab badge and filters rows without mixing in web tools.
+for (const theme of ['dark', 'light']) {
+  const { context, page } = await open('/plugins', { theme, width: 1440, height: 1080 });
+  await page.waitForSelector('#plugins-root section.plugins .plugin-row[data-plugin-id="test.api.fixture"]');
+  check(await page.locator('.nav-link[data-page="plugins"][aria-current="page"]').count() === 1,
+    `${theme}: /plugins must mark the Plugins nav tab current`);
+  check(await page.locator('#tools-root').count() === 0, `${theme}: /plugins must not render #tools-root`);
+  const bundled = page.locator('#plugins-root details.plugins-bundled');
+  check(await bundled.isVisible(), `${theme}: /plugins must show bundled plugins disclosure`);
+  await bundled.locator('summary').click();
+  check(await bundled.locator('.plugin-row[data-plugin-id="vosu.osu"]').count() === 1,
+    `${theme}: bundled plugins must include vosu.osu`);
+  const pluginCount = Number(await page.locator('[data-count="plugins"]').textContent());
+  check(Number.isInteger(pluginCount) && pluginCount >= 2, `${theme}: plugins count badge must reflect loaded plugins, got ${pluginCount}`);
+  await page.locator('#counter-search').fill('test.api.fixture');
+  check(await page.locator('#plugins-root .plugin-row[data-plugin-id="test.api.fixture"]').isVisible(),
+    `${theme}: plugin search must keep matching plugin visible`);
+  check(await bundled.isHidden(), `${theme}: plugin search must hide non-matching bundled plugins`);
+  await page.locator('#counter-search').fill('');
+  await page.screenshot({ path: `${evidence}/plugins-${theme}-1440.png`, fullPage: true });
   await context.close();
 }
 
@@ -265,7 +290,7 @@ for (const theme of ['dark', 'light']) {
 // Settings starts its content as close under the head as the others.
 for (const width of [1280, 1920]) {
   const heads = [];
-  for (const path of ['/', '/available', '/tools', '/settings']) {
+  for (const path of ['/', '/available', '/tools', '/plugins', '/settings']) {
     const { context, page } = await open(path, { width });
     heads.push({ path, ...await page.evaluate(() => {
       const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();

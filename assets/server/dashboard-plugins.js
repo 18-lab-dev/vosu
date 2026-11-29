@@ -1,11 +1,11 @@
-// Tools page, Plugins section: every plugin vosu loads, kept apart from the
-// web tools below it. Renders `GET /api/plugins` (bundled and `--plugin`
-// packages) and drives the approval, restart and stop routes of
-// docs/v2/catalog-v2.md "Process-plugin approval and management" (A5.5);
-// lists catalog-installed plugins from `/api/catalog/installed` with their
-// source trust, runtime, approval and load outcome, and the A6b.7
-// "revocation pending restart" state; and opens each plugin's settings
-// (`/api/plugins/<id>/settings`, A7.1).
+// Plugins page: every plugin vosu loads, kept apart from web tools on /tools.
+// Renders `GET /api/plugins` (bundled and `--plugin` packages) and drives the
+// approval, restart and stop routes of docs/v2/catalog-v2.md
+// "Process-plugin approval and management" (A5.5); lists catalog-installed
+// plugins from `/api/catalog/installed` with their source trust, runtime,
+// approval and load outcome, and the A6b.7 "revocation pending restart" state;
+// opens each plugin's settings (`/api/plugins/<id>/settings`, A7.1); and
+// mounts the catalog plugin browser and game-support offers below it.
 //
 // The approval prompt is not an installer: it shows what will run (id,
 // where it came from, runtime, both digests, the capabilities it provides
@@ -15,6 +15,7 @@
 // on a newer generation. vosu never restarts itself or a plugin to finish a
 // revocation: the row says a restart of vosu is needed and leaves it there.
 import { LINUX_USER_NAMESPACES, promote, uninstallFlow } from './dashboard-catalog-flow.js';
+import { mountCatalogBrowser } from './dashboard-catalog-browse.js';
 
 const POLL_MS = 3000;
 
@@ -105,25 +106,59 @@ function stateLine(plugin) {
   }
 }
 
-// Insert the section's stylesheet once; the section only exists on Tools.
+// Insert the page's stylesheet once; it only exists on Plugins.
 function ensureStyles() {
   if (document.querySelector('link[data-plugins-css]')) return;
   document.head.append(el('link', { attrs: { rel: 'stylesheet', href: '/assets/dashboard-plugins.css', 'data-plugins-css': true } }));
 }
 
-export function mountPlugins({ before, requestJson, notify, setBusy, errorText, confirmAction, createActionDialog, openPluginSettings }) {
-  if (!before) return;
+export function mountPlugins({
+  root,
+  results,
+  requestJson,
+  notify,
+  setBusy,
+  errorText,
+  confirmAction,
+  createActionDialog,
+  rovingGrid = () => null,
+  setCount,
+  openPluginSettings,
+}) {
+  if (!root) return null;
+  results?.removeAttribute('aria-live');
   ensureStyles();
-  const state = { plugins: [], catalog: [], signature: '', pending: new Set(), timer: 0, loaded: false };
+  const state = { plugins: [], catalog: [], signature: '', pending: new Set(), timer: 0, loaded: false, query: '', bundledOpen: false };
   const status = el('p', { className: 'tools-loading', text: 'Reading plugins…', attrs: { role: 'status' } });
   const rows = el('ul', { className: 'plugin-list', attrs: { 'aria-labelledby': 'plugins-title' } });
   const bundled = el('details', { className: 'plugins-bundled' });
   const section = el('section', { className: 'plugins', attrs: { 'aria-labelledby': 'plugins-title', 'aria-busy': 'true' } },
-    el('header', { className: 'tools-catalog__header' }, el('h2', { text: 'Plugins', attrs: { id: 'plugins-title' } })),
-    el('p', { className: 'plugins__intro', text: 'Native code vosu loads to read games and provide data. Web tools are listed separately below.' }),
+    el('header', { className: 'tools-catalog__header' }, el('h2', { text: 'Installed plugins', attrs: { id: 'plugins-title' } })),
+    el('p', { className: 'plugins__intro', text: 'Native code vosu loads to read games and provide data.' }),
     status, rows, bundled);
-  before.before(section);
+  root.replaceChildren(section);
   const context = { requestJson, notify, errorText };
+
+  function tokensOf(query) {
+    return String(query).toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  }
+
+  function entryMatches(entry, tokens) {
+    if (tokens.length === 0) return true;
+    const text = [entry.name, entry.id, entry.author, entry.description, entry.source, entry.runtime, entry.kind]
+      .map((value) => String(value ?? '').toLocaleLowerCase()).join(' ');
+    return tokens.every((token) => text.includes(token));
+  }
+
+  const catalog = mountCatalogBrowser({
+    anchor: root, kind: 'plugin', includeOffers: true, includeInstalled: false,
+    requestJson, notify, errorText, setBusy, rovingGrid,
+    matches: (entry, query) => entryMatches(entry, tokensOf(query)),
+  });
+
+  bundled.addEventListener('toggle', () => {
+    if (tokensOf(state.query).length === 0) state.bundledOpen = bundled.open;
+  });
 
   const api = (id, action) => `/api/plugins/${encodeURIComponent(id)}/${action}`;
 
@@ -262,7 +297,11 @@ export function mountPlugins({ before, requestJson, notify, setBusy, errorText, 
     const shown = STATES[plugin.state] ?? { label: plugin.state, dot: 'idle' };
     const meta = [plugin.id, RUNTIME[plugin.runtime], TRUST[plugin.trust]].filter(Boolean).join(' · ');
     const line = stateLine(plugin);
-    return el('li', { className: 'plugin-row', attrs: { 'data-plugin-id': plugin.id ?? '', 'data-state': plugin.state } },
+    const searchText = [
+      nameOf(plugin), plugin.id, plugin.runtime, RUNTIME[plugin.runtime],
+      plugin.trust, TRUST[plugin.trust], plugin.state, shown.label, plugin.reason, plugin.detail,
+    ].filter(Boolean).join(' ').toLocaleLowerCase();
+    return el('li', { className: 'plugin-row', attrs: { 'data-plugin-id': plugin.id ?? '', 'data-state': plugin.state, 'data-search-text': searchText } },
       el('div', { className: 'plugin-row__main' },
         el('p', { className: 'plugin-row__title' },
           el('span', { className: 'plugin-row__name', text: nameOf(plugin) }),
@@ -304,7 +343,11 @@ export function mountPlugins({ before, requestJson, notify, setBusy, errorText, 
     const remove = button('Uninstall…', `Uninstall ${name}`, { danger: true });
     remove.addEventListener('click', () => uninstallFlow({ target: record, name, ...context }));
     wrap.append(remove);
-    return el('li', { className: 'plugin-row', attrs: { 'data-plugin-id': record.id, 'data-catalog-plugin': record.id, 'data-state': key } },
+    const searchText = [
+      name, record.source, record.runtime, RUNTIME[record.runtime], trust, approval,
+      key, shown.label, process?.name, process?.detail, load?.detail,
+    ].filter(Boolean).join(' ').toLocaleLowerCase();
+    return el('li', { className: 'plugin-row', attrs: { 'data-plugin-id': record.id, 'data-catalog-plugin': record.id, 'data-state': key, 'data-search-text': searchText } },
       el('div', { className: 'plugin-row__main' },
         el('p', { className: 'plugin-row__title' },
           el('span', { className: 'plugin-row__name', text: name }),
@@ -319,6 +362,42 @@ export function mountPlugins({ before, requestJson, notify, setBusy, errorText, 
       wrap);
   }
 
+  function applyFilter() {
+    const tokens = tokensOf(state.query);
+    let visibleRows = 0;
+    const externalItems = [...rows.querySelectorAll(':scope > .plugin-row')];
+    for (const item of externalItems) {
+      const match = tokens.every((token) => (item.dataset.searchText ?? '').includes(token));
+      item.hidden = !match;
+      if (match) visibleRows += 1;
+    }
+    const bundledItems = [...bundled.querySelectorAll('.plugin-list > .plugin-row')];
+    let visibleBundled = 0;
+    for (const item of bundledItems) {
+      const match = tokens.every((token) => (item.dataset.searchText ?? '').includes(token));
+      item.hidden = !match;
+      if (match) visibleBundled += 1;
+    }
+    if (tokens.length > 0) {
+      bundled.hidden = visibleBundled === 0;
+      if (visibleBundled > 0) bundled.open = true;
+    } else {
+      bundled.hidden = bundledItems.length === 0;
+      bundled.open = state.bundledOpen;
+    }
+    const total = externalItems.length + bundledItems.length;
+    const showEmpty = tokens.length > 0 && total > 0 && visibleRows === 0 && visibleBundled === 0;
+    let empty = section.querySelector(':scope > .no-results');
+    if (showEmpty && !empty) {
+      empty = el('div', { className: 'no-results' },
+        el('h2', { text: 'No matching plugins' }),
+        el('p', { text: 'Try fewer words, a plugin ID, or a status such as running.' }));
+      section.append(empty);
+    } else if (!showEmpty) {
+      empty?.remove();
+    }
+  }
+
   function render() {
     const matches = new Map(state.plugins.filter((plugin) => plugin.provenance?.kind === 'installed')
       .map((plugin) => [plugin.id, plugin]));
@@ -326,6 +405,7 @@ export function mountPlugins({ before, requestJson, notify, setBusy, errorText, 
     const external = state.plugins.filter((plugin) => plugin.trust !== 'bundled'
       && !(plugin.provenance?.kind === 'installed' && ids.has(plugin.id)));
     const builtIn = state.plugins.filter((plugin) => plugin.trust === 'bundled');
+    setCount?.(external.length + state.catalog.length + builtIn.length);
     rows.replaceChildren(...external.map(row), ...state.catalog.map((entry) => catalogRow(entry, matches.get(entry.record.id))));
     status.textContent = external.length || state.catalog.length
       ? ''
@@ -334,7 +414,7 @@ export function mountPlugins({ before, requestJson, notify, setBusy, errorText, 
     bundled.replaceChildren(
       el('summary', { text: `${builtIn.length} bundled plugin${builtIn.length === 1 ? '' : 's'} · ${failing.length ? `${failing.length} not running` : 'all running'}` }),
       el('ul', { className: 'plugin-list' }, ...builtIn.map(row)));
-    bundled.hidden = builtIn.length === 0;
+    applyFilter();
   }
 
   async function refresh() {
@@ -351,7 +431,10 @@ export function mountPlugins({ before, requestJson, notify, setBusy, errorText, 
       state.loaded = true;
       section.removeAttribute('aria-busy');
     } catch (error) {
-      if (!state.loaded) status.textContent = `Couldn't read plugins: ${errorText(error)}`;
+      if (!state.loaded) {
+        status.textContent = `Couldn't read plugins: ${errorText(error)}`;
+        section.removeAttribute('aria-busy');
+      }
     } finally {
       if (!document.hidden) state.timer = window.setTimeout(refresh, POLL_MS);
     }
@@ -381,10 +464,16 @@ export function mountPlugins({ before, requestJson, notify, setBusy, errorText, 
     if (state.loaded) render();
   }
 
-  window.addEventListener('vosu:catalog-changed', refreshCatalog);
+  window.addEventListener('vosu:catalog-changed', () => { refreshCatalog(); refresh(); });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) refresh();
   });
   refreshCatalog();
   refresh();
+
+  return (query) => {
+    state.query = query;
+    applyFilter();
+    catalog.filter(query);
+  };
 }

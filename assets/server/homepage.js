@@ -28,6 +28,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
     installed: 'total-installed-overlays',
     available: 'total-available-overlays',
     tools: 'total-tools',
+    plugins: 'total-plugins',
   };
   const INSTALLED_COUNT_KEY = COUNT_KEYS.installed;
   const AVAILABLE_COUNT_KEY = COUNT_KEYS.available;
@@ -236,6 +237,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
   function pageKey() {
     if (window.location.pathname === '/available') return 'available';
     if (window.location.pathname === '/tools') return 'tools';
+    if (window.location.pathname === '/plugins') return 'plugins';
     if (window.location.pathname === '/settings') return 'settings';
     return 'installed';
   }
@@ -279,6 +281,27 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
       if (Array.isArray(tools)) setCount('tools', tools.length);
     } catch (_error) {
       // The badge is informational; the Tools page reports real failures.
+    }
+  }
+
+  // The Plugins page keeps its own count current; elsewhere one lookup keeps
+  // the badge honest and matches dashboard-plugins.js's deduplicated count.
+  async function refreshPluginCount() {
+    if (pageKey() === 'plugins') return;
+    try {
+      const [loaded, installed] = await Promise.all([
+        requestJson('/api/plugins'),
+        requestJson('/api/catalog/installed').catch(() => ({ packages: [] })),
+      ]);
+      if (!Array.isArray(loaded.plugins)) return;
+      const catalogPlugins = Array.isArray(installed.packages)
+        ? installed.packages.filter((record) => record?.kind === 'plugin' && typeof record.id === 'string')
+        : [];
+      const catalogIds = new Set(catalogPlugins.map((record) => record.id));
+      const direct = loaded.plugins.filter((plugin) => !(plugin?.provenance?.kind === 'installed' && catalogIds.has(plugin.id)));
+      setCount('plugins', direct.length + catalogPlugins.length);
+    } catch (_error) {
+      // The badge is informational; the Plugins page reports real failures.
     }
   }
 
@@ -658,7 +681,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
   // and `RESERVED`): pattern, reserved routes, overlay folders and other
   // aliases, with the server's messages.
   const ALIAS_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-  const RESERVED_ALIASES = new Set(['api', 'assets', 'available', 'backgroundimage', 'favicon.ico', 'files', 'json', 'settings', 'songs', 'tokens', 'tools', 'websocket', 'ws']);
+  const RESERVED_ALIASES = new Set(['api', 'assets', 'available', 'backgroundimage', 'favicon.ico', 'files', 'json', 'plugins', 'settings', 'songs', 'tokens', 'tools', 'websocket', 'ws']);
   function aliasProblem(value, folder) {
     if (!ALIAS_PATTERN.test(value)) return "URL alias must be 1-48 lowercase letters, digits, '-' or '_', starting with a letter or digit";
     if (RESERVED_ALIASES.has(value)) return `/${value} is reserved by vosu`;
@@ -937,6 +960,10 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
     }
     if (pageKey() === 'tools') {
       state.filterTools?.(searchInput?.value ?? '');
+      return;
+    }
+    if (pageKey() === 'plugins') {
+      state.filterPlugins?.(searchInput?.value ?? '');
       return;
     }
     window.clearTimeout(state.searchTimer);
@@ -1977,6 +2004,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
     }
     if (event.key === AVAILABLE_COUNT_KEY) setCount('available', Number(event.newValue));
     if (event.key === COUNT_KEYS.tools) setCount('tools', Number(event.newValue));
+    if (event.key === COUNT_KEYS.plugins) setCount('plugins', Number(event.newValue));
     if (event.key === THEME_KEY) applyTheme(storedTheme() ?? (lightQuery?.matches ? 'light' : 'dark'));
   });
 
@@ -2000,7 +2028,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
       renderRemovedRoutes(status.removed_routes);
     },
   });
-  refreshToolCount(); mountCatalogStatus({ requestJson });
+  refreshToolCount(); refreshPluginCount(); mountCatalogStatus({ requestJson });
   const listed = (pageKey() === 'installed' || pageKey() === 'available') && !requestedOverlay;
   // The shell carries no list or settings values: they arrive from the
   // overlay host's search fragment and core's SettingsView first.
@@ -2056,9 +2084,28 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
         setCount: (value) => setCount('tools', value),
         // Same dialog as an overlay card's Settings button.
         openToolSettings: (id, name) => loadToolSettings(id, { name }),
-        openPluginSettings: (id, name) => loadPluginSettings(id, { name }),
       });
       if (searchInput?.value) state.filterTools?.(searchInput.value);
     }).catch((error) => notify(`Could not load the Tools page: ${errorText(error)}`, 'error', 0));
+  }
+
+  // Loaded only on the Plugins page so other pages do not parse it.
+  if (pageKey() === 'plugins') {
+    import('./dashboard-plugins.js').then(({ mountPlugins }) => {
+      state.filterPlugins = mountPlugins({
+        root: document.querySelector('#plugins-root'),
+        results,
+        requestJson,
+        notify,
+        setBusy,
+        errorText,
+        confirmAction: confirmOverlay,
+        createActionDialog,
+        rovingGrid,
+        setCount: (value) => setCount('plugins', value),
+        openPluginSettings: (id, name) => loadPluginSettings(id, { name }),
+      });
+      if (searchInput?.value) state.filterPlugins?.(searchInput.value);
+    }).catch((error) => notify(`Could not load the Plugins page: ${errorText(error)}`, 'error', 0));
   }
 })();

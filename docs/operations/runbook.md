@@ -59,7 +59,7 @@ DASHBOARD_PORT = 24051.0
 MAX_PACKAGE_MIB = 512.0
 ```
 
-Plugin-owned settings (`vosu.osu`'s `CALCULATE_PP`, `POLL_RATE`, `PRECISE_DATA_POLL_RATE`, `SHOW_MP_COMMANDS`, `READ_MANIA_SCROLL_SPEED`, and `vosu.overlayhost`'s `static_folder_path`) live in `<config>/plugins/settings.json` and are edited in the dashboard under **Tools → Plugins** (`GET`/`POST /api/plugins/<id>/settings`).
+Plugin-owned settings (`vosu.osu`'s `CALCULATE_PP`, `POLL_RATE`, `PRECISE_DATA_POLL_RATE`, `SHOW_MP_COMMANDS`, `READ_MANIA_SCROLL_SPEED`, and `vosu.overlayhost`'s `static_folder_path`) live in `<config>/plugins/settings.json` and are edited in the dashboard on the **Plugins** page (`/plugins`, `GET`/`POST /api/plugins/<id>/settings`).
 
 Open the trusted dashboard on port **24051**; overlay URLs remain on **24050** so OBS sources and browser storage do not move. `GET /api/dashboard` on the overlay origin discovers the effective dashboard origin. Wildcard dashboard binds map to loopback for local discovery. Startup and successful rebind logs print full clickable `http://` URLs for both listeners. Redirected old dashboard bookmarks preserve path and query and do not trust arbitrary Host headers.
 

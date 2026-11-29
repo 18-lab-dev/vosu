@@ -79,6 +79,12 @@ def main():
                 print('curl GET /tools -> 302 (dashboard redirect)')
                 status, page = curl('/tools', dashboard=True)
                 assert status == 200 and 'tools-root' in page
+                status, _ = curl('/plugins')
+                assert status == 302
+                print('curl GET /plugins -> 302 (dashboard redirect)')
+                status, plugins_page = curl('/plugins', dashboard=True)
+                assert status == 200 and 'plugins-root' in plugins_page
+                print('curl GET dashboard /plugins -> 200 (plugins-root)')
                 context = json.loads(re.search(r'<script[^>]*id="vosu-context"[^>]*>(.*?)</script>', page, re.S).group(1))
                 management = {'Origin': DASHBOARD, 'X-Vosu-CSRF': context['csrf']}
 

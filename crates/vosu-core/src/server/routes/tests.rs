@@ -555,6 +555,7 @@ async fn redirects_preserve_path_query_without_trusting_attacker_host() {
             "/available?x=1",
             "/settings?overlay=sample&profile=other&embed=1",
             "/tools",
+            "/plugins",
             "/settings?tool=fixture",
         ] {
             let (providers, _) = split_providers(false);
@@ -693,6 +694,8 @@ async fn dashboard_html_has_inert_context_csp_and_never_allows_framing() {
     }
     for (path, framed) in [
         ("/", false),
+        ("/tools", false),
+        ("/plugins", false),
         ("/settings", false),
         ("/settings?embed=1", false),
         ("/settings?embed=1&overlay=", false),
