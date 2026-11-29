@@ -129,9 +129,7 @@ impl RemovalRuntime for RootRemoval {
             if let Some(runtime) = self.runtime.get().and_then(Weak::upgrade) {
                 if let Some(executor) = runtime.executor() {
                     for removal in &plan.removals {
-                        if removal.kind == InstalledKind::Plugin {
-                            executor.update_plugin_report(&removal.id, None);
-                        }
+                        executor.update_report(removal.kind, &removal.id, None);
                     }
                 }
                 runtime.refresh_offers();

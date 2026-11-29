@@ -653,3 +653,115 @@ async fn plugin_settings_are_write_only_validated_and_delivered_once() {
         logger.shutdown().await.unwrap();
     });
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn catalog_in_process_plugin_appears_in_plugins_list_with_metadata_and_settings() {
+    vosu_proptest::bounded!(async {
+        let root = tempfile::tempdir().unwrap();
+        let logger = crate::logging::Logger::new(
+            root.path(),
+            crate::logging::LoggerOptions::default(),
+            Arc::new(crate::logging::StdoutConsole),
+        )
+        .unwrap();
+        let host = PluginHost::new(
+            logger.clone(),
+            Arc::new(plugin::settings::PluginSettingsService::new(Arc::new(
+                plugin::settings::PluginSettingsStore::open(root.path()),
+            ))),
+            tokio::runtime::Handle::current(),
+        );
+        let loaded = plugin::load_bundled(
+            &semver::Version::parse("2.0.0-alpha.2").unwrap(),
+            &plugin::ValidationSnapshot::default(),
+            &[plugin::BundledPlugin {
+                manifest: concat!(
+                    "kind='plugin'\nmanifest_version=1\nid='test.catalog.inproc'\n",
+                    "name='Catalog In-Process Plugin'\nversion='1.4.0'\n",
+                    "host='>=2.0.0-alpha.1, <3.0.0'\nabi_version=1\nruntime='in-process'\n",
+                    "settings_schema='settings.json'\n",
+                ),
+                settings_schema: Some(
+                    r#"[{"type":"text","uniqueID":"LABEL","title":"Label","value":"hello"}]"#,
+                ),
+                namespace_schemas: &[],
+                action_schemas: &[],
+                vtable: vosu_plugin_testkit::echo::vosu_plugin_vtable,
+            }],
+        )
+        .unwrap();
+        let instance = PluginInstanceId::new(1 << 32);
+        host.create_instance(instance, &loaded[0], root.path().join("data"), None)
+            .unwrap();
+        let provenance = Provenance::Installed {
+            source: "18-lab-dev/vosu-tools".into(),
+            fixture: false,
+            version: "1.4.0".into(),
+            package_sha256: Sha256Digest([0x11; 32]),
+        };
+        let managed = Arc::new(ManagedPlugin::installed_in_process(
+            instance,
+            &loaded[0],
+            Some(provenance),
+            None,
+        ));
+        let handoff = Arc::new(super::super::catalog::RootHandoff::for_test(
+            Arc::clone(&host),
+            root.path().join("data"),
+            semver::Version::parse("2.0.0-alpha.2").unwrap(),
+        ));
+        handoff.insert_in_process_for_test("test.catalog.inproc".into(), managed);
+        let runtime = Arc::new(crate::catalog::runtime::CatalogRuntime::open(
+            Arc::clone(&host),
+            crate::catalog::runtime::CatalogHost {
+                application: semver::Version::parse("2.0.0-alpha.2").unwrap(),
+                target: "x86_64-unknown-linux-gnu".into(),
+            },
+            &root.path().join("config"),
+            crate::catalog::install::InstallLayout::new(
+                root.path().join("state"),
+                root.path().join("plugins"),
+                root.path().join("tools"),
+                root.path().join("overlays"),
+                root.path().join("downloads"),
+            ),
+            Arc::new(crate::catalog::install::PublicPackageTransport::new(
+                vosu_net::streaming::StreamingClient::production(),
+            )),
+            handoff.clone(),
+            tokio::runtime::Handle::current(),
+        ));
+        let mut management = PluginManagement::new(
+            Arc::clone(&host),
+            Arc::new(ApprovalStore::open(root.path())),
+            Roster::default(),
+        );
+        management.attach_catalog(runtime.clone(), handoff);
+        let management = Arc::new(management);
+
+        let (status, body) = send(&management, Method::GET, "/api/plugins", Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let list: Value = serde_json::from_str(&body).unwrap();
+        let entry = list["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "test.catalog.inproc")
+            .expect("catalog in-process plugin missing from /api/plugins");
+        assert_eq!(entry["name"], "Catalog In-Process Plugin");
+        assert_eq!(entry["version"], "1.4.0");
+        assert_eq!(entry["runtime"], "in-process");
+        assert_eq!(entry["source"], "catalog");
+        assert_eq!(entry["has_settings"], true);
+        assert_eq!(entry["state"], "running");
+        assert_eq!(entry["provenance"]["kind"], "installed");
+        assert_eq!(entry["provenance"]["source"], "18-lab-dev/vosu-tools");
+
+        runtime.shutdown().await;
+        let destroy = Arc::clone(&host);
+        tokio::task::spawn_blocking(move || destroy.destroy_all(Duration::from_secs(2)))
+            .await
+            .unwrap();
+        logger.shutdown().await.unwrap();
+    });
+}

@@ -284,8 +284,7 @@ impl InstallExecutor {
             runtime,
         }
     }
-    /// Load outcomes of the most recent committed operation, or of
-    /// [`Self::load_committed`] until the next operation commits.
+    /// Per-package load outcomes across startup and committed operations.
     pub fn load_reports(&self) -> Vec<LoadReport> {
         self.shared
             .reports
@@ -295,6 +294,10 @@ impl InstallExecutor {
     }
 
     pub(crate) fn update_plugin_report(&self, id: &str, status: Option<LoadStatus>) {
+        self.update_report(InstalledKind::Plugin, id, status);
+    }
+
+    pub(crate) fn update_report(&self, kind: InstalledKind, id: &str, status: Option<LoadStatus>) {
         let mut reports = self
             .shared
             .reports
@@ -302,14 +305,14 @@ impl InstallExecutor {
             .unwrap_or_else(PoisonError::into_inner);
         let matching = reports
             .iter()
-            .position(|report| report.kind == InstalledKind::Plugin && report.id == id);
+            .position(|report| report.kind == kind && report.id == id);
         match (matching, status) {
             (Some(index), Some(status)) => reports[index].status = status,
             (Some(index), None) => {
                 reports.remove(index);
             }
             (None, Some(status)) => reports.push(LoadReport {
-                kind: InstalledKind::Plugin,
+                kind,
                 id: id.to_owned(),
                 status,
             }),
@@ -482,11 +485,133 @@ async fn execute(
     shared.handoff.installed_changed();
     operation.progress("loading", "");
     let reports = hand_off(shared, &layout, &committed).await;
-    *shared
-        .reports
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = reports;
+    merge_reports(
+        &mut shared
+            .reports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+        reports,
+    );
     Ok(())
+}
+
+fn merge_reports(existing: &mut Vec<LoadReport>, incoming: Vec<LoadReport>) {
+    for report in incoming {
+        if let Some(slot) = existing
+            .iter_mut()
+            .find(|entry| entry.kind == report.kind && entry.id == report.id)
+        {
+            slot.status = report.status;
+        } else {
+            existing.push(report);
+        }
+    }
+}
+
+struct PluginDeps {
+    id: String,
+    provides: Vec<String>,
+    deps: Vec<String>,
+}
+
+fn capability_namespace_matches_plugin(capability_id: &str, plugin_id: &str) -> bool {
+    let Some((prefix, suffix)) = capability_id.split_once(':') else {
+        return false;
+    };
+    if !matches!(prefix, "field" | "resource" | "action") {
+        return false;
+    }
+    suffix == plugin_id
+        || suffix
+            .strip_prefix(plugin_id)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+fn plugin_depends_on(consumer: &PluginDeps, provider: &PluginDeps) -> bool {
+    consumer.deps.iter().any(|cap_id| {
+        provider
+            .provides
+            .iter()
+            .any(|provided| vosu_plugin_api::covers(provided, cap_id))
+            || capability_namespace_matches_plugin(cap_id, &provider.id)
+    })
+}
+
+/// Topologically sort plugin entries so required and present optional providers
+/// load before their consumers, preserving deterministic original order on ties
+/// and cycles.
+fn topological_plugin_order(entries: &[PluginDeps]) -> Vec<usize> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    let n = entries.len();
+    if n <= 1 {
+        return (0..n).collect();
+    }
+    let mut in_degree = vec![0usize; n];
+    let mut dependents = vec![Vec::<usize>::new(); n];
+    for provider in 0..n {
+        for consumer in 0..n {
+            if provider != consumer && plugin_depends_on(&entries[consumer], &entries[provider]) {
+                dependents[provider].push(consumer);
+                in_degree[consumer] += 1;
+            }
+        }
+    }
+    let mut ready = BinaryHeap::new();
+    for (index, &deg) in in_degree.iter().enumerate() {
+        if deg == 0 {
+            ready.push(Reverse(index));
+        }
+    }
+    let mut order = Vec::with_capacity(n);
+    let mut visited = vec![false; n];
+    while let Some(Reverse(provider)) = ready.pop() {
+        visited[provider] = true;
+        order.push(provider);
+        for &consumer in &dependents[provider] {
+            in_degree[consumer] -= 1;
+            if in_degree[consumer] == 0 {
+                ready.push(Reverse(consumer));
+            }
+        }
+    }
+    if order.len() < n {
+        for (index, &was_visited) in visited.iter().enumerate() {
+            if !was_visited {
+                order.push(index);
+            }
+        }
+    }
+    order
+}
+
+fn order_plugins(layout: &InstallLayout, plugins: &[InstalledRecord]) -> Vec<usize> {
+    let entries: Vec<PluginDeps> = plugins
+        .iter()
+        .map(|record| {
+            let (provides, deps) = read_manifest(layout, record)
+                .ok()
+                .map(|manifest| {
+                    let fields = manifest.fields();
+                    let provides = fields.provides.iter().map(|c| c.id.clone()).collect();
+                    let deps = fields
+                        .requires
+                        .iter()
+                        .chain(fields.optional.iter())
+                        .map(|c| c.id.clone())
+                        .collect();
+                    (provides, deps)
+                })
+                .unwrap_or_default();
+            PluginDeps {
+                id: record.id.clone(),
+                provides,
+                deps,
+            }
+        })
+        .collect();
+    topological_plugin_order(&entries)
 }
 
 async fn hand_off(
@@ -496,6 +621,7 @@ async fn hand_off(
 ) -> Vec<LoadReport> {
     let current = shared.policy.current();
     let mut reports = Vec::with_capacity(records.len());
+    let mut plugins = Vec::new();
     let mut web = Vec::new();
     for record in records {
         let matches_fixture = record.matches_fixture_source();
@@ -509,11 +635,25 @@ async fn hand_off(
                 "found installed catalog fixture"
             );
         }
-        let kind = record.package_kind();
-        if kind != PackageKind::Plugin {
+        if record.package_kind() != PackageKind::Plugin {
             web.push(record);
-            continue;
+        } else {
+            plugins.push(record.clone());
         }
+    }
+    let plugin_order = if plugins.len() > 1 {
+        let layout_for_sort = layout.clone();
+        let plugins_for_sort = plugins.clone();
+        tokio::task::spawn_blocking(move || order_plugins(&layout_for_sort, &plugins_for_sort))
+            .await
+            .unwrap_or_else(|_| (0..plugins.len()).collect())
+    } else {
+        (0..plugins.len()).collect()
+    };
+    for index in plugin_order {
+        let record = &plugins[index];
+        let kind = record.package_kind();
+        let matches_fixture = record.matches_fixture_source();
         if !matches_fixture {
             reports.push(LoadReport {
                 kind: record.kind,

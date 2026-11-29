@@ -120,6 +120,10 @@ impl crate::tools::capabilities::InstalledCapabilities for InstalledProviders {
     fn provider(&self, capability: &str) -> Option<String> {
         self.0.upgrade()?.installed_capability_provider(capability)
     }
+
+    fn unavailable_reason(&self, capability: &str) -> Option<String> {
+        self.0.upgrade()?.unavailable_capability_reason(capability)
+    }
 }
 #[cfg(test)]
 #[path = "tests/api_v1.rs"]

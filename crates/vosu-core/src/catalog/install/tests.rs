@@ -883,3 +883,115 @@ fn installed_for_promotes_requests_and_never_demotes() {
         InstalledFor::Requested
     );
 }
+
+#[test]
+fn topological_plugin_order_loads_providers_before_consumers_and_preserves_ties() {
+    let entries = vec![
+        PluginDeps {
+            id: "acme.consumer".into(),
+            provides: vec![],
+            deps: vec!["action:acme.provider.import".into()],
+        },
+        PluginDeps {
+            id: "acme.independent".into(),
+            provides: vec![],
+            deps: vec![],
+        },
+        PluginDeps {
+            id: "acme.provider".into(),
+            provides: vec!["action:acme.provider.import".into()],
+            deps: vec![],
+        },
+    ];
+    // acme.independent (1) and acme.provider (2) have no deps; original order
+    // puts 1 before 2, and consumer (0) only unlocks after provider (2).
+    assert_eq!(topological_plugin_order(&entries), vec![1, 2, 0]);
+
+    // Cycles preserve original deterministic order without dropping any plugin.
+    let cyclic = vec![
+        PluginDeps {
+            id: "acme.a".into(),
+            provides: vec![],
+            deps: vec!["field:acme.b".into()],
+        },
+        PluginDeps {
+            id: "acme.b".into(),
+            provides: vec![],
+            deps: vec!["field:acme.a".into()],
+        },
+    ];
+    assert_eq!(topological_plugin_order(&cyclic), vec![0, 1]);
+}
+
+#[tokio::test]
+async fn load_committed_loads_optional_provider_before_consumer_and_install_merges_reports() {
+    let fixture = Fixture::new(vec![record(OFFICIAL, true)]).await;
+    // Install consumer first (with optional dependency on provider), then provider.
+    let mut consumer = plugin("acme.downloader", "1.0.0", "process", json!([]));
+    let optional = json!([{"id": "field:acme.library", "version": "^1.0.0"}]);
+    consumer.manifest["optional"] = optional.clone();
+    consumer.entry["optional"] = optional;
+    consumer.files[0].1 = toml::to_string(&consumer.manifest).unwrap().into_bytes();
+    consumer.publish(&fixture.server, "/downloader.zip");
+    let mut provider = plugin("acme.library", "1.0.0", "process", json!([]));
+    provider.publish(&fixture.server, "/library.zip");
+
+    let cat = catalog(&[&consumer, &provider], &[]);
+    let first = fixture
+        .install(
+            plan(
+                &cat,
+                &record(OFFICIAL, true),
+                PackageKind::Plugin,
+                "acme.downloader",
+            ),
+            &[],
+        )
+        .await;
+    assert_eq!(first.status, "completed", "{:?}", first.error);
+    let second = fixture
+        .install(
+            plan(
+                &cat,
+                &record(OFFICIAL, true),
+                PackageKind::Plugin,
+                "acme.library",
+            ),
+            &[],
+        )
+        .await;
+    assert_eq!(second.status, "completed", "{:?}", second.error);
+
+    // B4: installing acme.library must NOT wipe acme.downloader's report.
+    let ids: Vec<String> = fixture
+        .executor
+        .load_reports()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids, vec!["acme.downloader", "acme.library"]);
+
+    // Verify catalog-installed.json has consumer before provider, then run
+    // load_committed and verify provider is handed off BEFORE consumer.
+    let stored_ids: Vec<String> = fixture
+        .executor
+        .shared
+        .store
+        .snapshot()
+        .records
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(stored_ids, vec!["acme.downloader", "acme.library"]);
+    fixture.recorder.calls.lock().unwrap().clear();
+    fixture.executor.load_committed().await;
+    let load_order: Vec<String> = fixture
+        .recorder
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
+    assert_eq!(load_order, vec!["acme.library", "acme.downloader"]);
+}

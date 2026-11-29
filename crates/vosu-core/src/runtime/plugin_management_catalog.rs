@@ -32,7 +32,78 @@ fn not_saved(error: impl std::fmt::Display) -> Response {
     )
 }
 
+impl ManagedPlugin {
+    pub(in crate::runtime) fn installed(instance: PluginInstanceId, plugin: &LoadedPlugin) -> Self {
+        Self {
+            instance,
+            trust: Trust::Installed,
+            directory: None,
+            installed_provenance: None,
+            package: Some(Package::of(plugin)),
+            failure: None,
+            inactive: None,
+        }
+    }
+
+    pub(in crate::runtime) fn installed_in_process(
+        instance: PluginInstanceId,
+        plugin: &LoadedPlugin,
+        provenance: Option<Provenance>,
+        failure: Option<String>,
+    ) -> Self {
+        Self {
+            instance,
+            trust: Trust::Installed,
+            directory: None,
+            installed_provenance: provenance,
+            package: Some(Package::of(plugin)),
+            failure,
+            inactive: None,
+        }
+    }
+
+    pub(in crate::runtime) fn installed_in_process_failed(
+        instance: PluginInstanceId,
+        record: &InstalledRecord,
+        failure: String,
+    ) -> Self {
+        Self {
+            instance,
+            trust: Trust::Installed,
+            directory: None,
+            installed_provenance: record.provenance(),
+            package: Some(Package {
+                id: record.id.clone(),
+                name: record.id.clone(),
+                version: record.version.clone(),
+                runtime: Runtime::InProcess,
+                linux_user_namespaces: false,
+                provides: Vec::new(),
+                requires: Vec::new(),
+                optional: Vec::new(),
+                process: None,
+                library_digest: Mutex::new(None),
+                settings_schema: None,
+            }),
+            failure: Some(failure),
+            inactive: None,
+        }
+    }
+}
+
 impl PluginManagement {
+    pub(super) fn installed_provenance(&self, plugin: &ManagedPlugin) -> Value {
+        if let Some(provenance) = plugin
+            .package
+            .as_ref()
+            .and_then(|package| package.process.as_ref())
+            .and_then(ProcessPackage::installed_provenance)
+        {
+            return json!(provenance);
+        }
+        json!(plugin.installed_provenance)
+    }
+
     pub(super) fn report_installed_start(&self, id: &str, result: &Result<(), HostError>) {
         if let Some((runtime, _)) = &self.catalog
             && let Some(executor) = runtime.executor()
@@ -76,7 +147,7 @@ impl PluginManagement {
         }
         let (runtime, _) = self.catalog.as_ref()?;
         let record = runtime.installed()?.plugin(&plugin.package.as_ref()?.id)?;
-        Some(match runtime.process_requirement(&record)?.trust {
+        Some(match runtime.plugin_requirement(&record)?.trust {
             TrustTier::Official => "official",
             TrustTier::OfficialFixture => "official-fixture",
             TrustTier::Trusted => "trusted",
