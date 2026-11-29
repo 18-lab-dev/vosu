@@ -2029,6 +2029,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
     },
   });
   refreshToolCount(); refreshPluginCount(); mountCatalogStatus({ requestJson });
+  window.addEventListener('vosu:catalog-changed', () => { refreshToolCount(); refreshPluginCount(); });
   const listed = (pageKey() === 'installed' || pageKey() === 'available') && !requestedOverlay;
   // The shell carries no list or settings values: they arrive from the
   // overlay host's search fragment and core's SettingsView first.
