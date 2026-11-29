@@ -145,6 +145,12 @@ pub(crate) fn form(version: &str) -> String {
             ),
         ],
     );
+    let plugins = concat!(
+        r#"<fieldset class="settings-group settings-group--plugins" id="plugin-settings" data-title="Plugin settings"><legend>Plugin settings</legend>"#,
+        r#"<div class="settings-item settings-item--static"><span class="settings-item__copy"><span class="settings-item__name">osu!</span><span class="settings-item__description">Configure osu! reader options under 04 Plugins: poll rate, precise poll interval, pp and performance calculation, mp commands, and mania scroll speed.</span></span><span class="settings-item__control"><a class="button" href="/plugins">Open Plugins</a></span></div>"#,
+        r#"<div class="settings-item settings-item--static"><span class="settings-item__copy"><span class="settings-item__name">Overlay hosting and commands</span><span class="settings-item__description">Configure the overlays folder (static folder) and vosulay hosting options under 04 Plugins.</span></span><span class="settings-item__control"><a class="button" href="/plugins">Open Plugins</a></span></div>"#,
+        "</fieldset>",
+    );
     // The affiliation notice and version live here instead of a page footer.
     let about = format!(
         concat!(
@@ -158,6 +164,6 @@ pub(crate) fn form(version: &str) -> String {
         version = version,
     );
     format!(
-        r#"<form class="settings" id="runtime-settings" aria-busy="true" inert>{general}{server}{advanced}{about}<p class="settings-empty" hidden>No settings match your search.</p></form>"#
+        r#"<div class="settings-body"><form class="settings" id="runtime-settings" aria-busy="true" inert>{general}{server}{advanced}</form><div class="settings-extras" id="settings-extras">{plugins}{about}</div><p class="settings-empty" hidden>No settings match your search.</p></div>"#
     )
 }

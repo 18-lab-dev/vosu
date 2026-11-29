@@ -114,3 +114,92 @@ export function mountCatalogStatus({ requestJson }) {
   window.addEventListener('vosu:catalog-changed', load);
   load();
 }
+
+const ATTENTION_STATES = new Set(['approval_required', 'failed', 'backoff', 'refused']);
+
+// Global plugin attention indicator on the 04 Plugins tab and a subtle banner
+// linking to /plugins whenever any plugin needs approval, failed, is backing
+// off, or was refused. Clears cleanly when zero plugins need attention.
+export function mountPluginAttention({ requestJson }) {
+  const navLink = document.querySelector('.nav-link[data-page="plugins"]');
+  let badge = navLink?.querySelector('[data-attention="plugins"]') ?? null;
+  if (navLink && !badge) {
+    badge = node('span', '', 'nav-attention');
+    badge.dataset.attention = 'plugins';
+    badge.hidden = true;
+    navLink.append(badge);
+  }
+  const banner = node('div', undefined, 'plugin-attention');
+  banner.id = 'plugin-attention';
+  banner.setAttribute('role', 'status');
+  banner.hidden = true;
+  document.querySelector('#update-notice')?.after(banner);
+
+  let lastSignature = '';
+  async function load() {
+    const [pluginsResult, statusResult] = await Promise.allSettled([
+      requestJson('/api/plugins'),
+      requestJson('/api/catalog/status'),
+    ]);
+    if (pluginsResult.status !== 'fulfilled' && statusResult.status !== 'fulfilled') return;
+    const live = new Map();
+    if (pluginsResult.status === 'fulfilled' && Array.isArray(pluginsResult.value?.plugins)) {
+      for (const plugin of pluginsResult.value.plugins) {
+        if (plugin?.id) live.set(plugin.id, plugin);
+      }
+    }
+    const items = [];
+    for (const plugin of live.values()) {
+      if (ATTENTION_STATES.has(plugin.state)) items.push({ id: plugin.id, name: plugin.name || plugin.id, state: plugin.state });
+    }
+    if (statusResult.status === 'fulfilled' && Array.isArray(statusResult.value?.load_reports)) {
+      for (const report of statusResult.value.load_reports) {
+        if (report?.kind !== 'plugin' || !report.id || live.has(report.id)) continue;
+        if (ATTENTION_STATES.has(report.status)) items.push({ id: report.id, name: report.name || report.id, state: report.status });
+      }
+    }
+    const signature = JSON.stringify(items);
+    if (signature === lastSignature) return;
+    lastSignature = signature;
+    if (!items.length) {
+      if (badge) {
+        badge.hidden = true;
+        badge.textContent = '';
+        badge.removeAttribute('aria-label');
+        badge.removeAttribute('title');
+      }
+      delete navLink?.dataset.attention;
+      banner.hidden = true;
+      banner.replaceChildren();
+      return;
+    }
+    const count = items.length;
+    const label = `${count} ${count === 1 ? 'plugin needs' : 'plugins need'} attention`;
+    if (badge) {
+      badge.textContent = String(count);
+      badge.hidden = false;
+      badge.setAttribute('aria-label', label);
+      badge.title = label;
+    }
+    if (navLink) navLink.dataset.attention = 'true';
+    const approvals = items.filter((item) => item.state === 'approval_required').length;
+    const issues = count - approvals;
+    const detail = approvals && issues
+      ? `${approvals} waiting for approval, ${issues} ${issues === 1 ? 'needs' : 'need'} review.`
+      : approvals
+        ? `${approvals} ${approvals === 1 ? 'plugin is' : 'plugins are'} waiting for approval before running.`
+        : `${count} ${count === 1 ? 'plugin is' : 'plugins are'} halted or failed.`;
+    const line = node('p');
+    line.append(node('strong', 'Plugins need attention: '), `${detail} `);
+    const link = node('a', 'Review in Plugins', 'plugin-attention__link');
+    link.href = '/plugins';
+    line.append(link);
+    banner.replaceChildren(line);
+    banner.hidden = false;
+  }
+
+  window.addEventListener('vosu:catalog-changed', load);
+  window.addEventListener('vosu:plugins-changed', load);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+  load();
+}

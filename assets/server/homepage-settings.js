@@ -607,8 +607,8 @@ export function createSettingsEditor({
       document.title = `${title} settings · vosu`;
       const back = document.createElement('a');
       back.className = 'settings-back';
-      back.href = isTool ? '/tools' : '/';
-      back.textContent = isTool ? '← Tools' : '← Overlays';
+      back.href = isPlugin ? '/plugins' : isTool ? '/tools' : '/';
+      back.textContent = isPlugin ? '← Plugins' : isTool ? '← Tools' : '← Overlays';
       container.appendChild(back);
     }
 
@@ -787,10 +787,13 @@ export function createSettingsEditor({
     text.textContent = errorText(error);
     message.append(heading, text);
     if (inline) {
+      const params = new URLSearchParams(window.location.search);
+      const isPluginQuery = params.has('plugin');
+      const isToolQuery = params.has('tool');
       const back = document.createElement('a');
       back.className = 'button';
-      back.href = window.location.search.includes('tool=') ? '/tools' : '/';
-      back.textContent = window.location.search.includes('tool=') ? 'Back to Tools' : 'Back to Overlays';
+      back.href = isPluginQuery ? '/plugins' : isToolQuery ? '/tools' : '/';
+      back.textContent = isPluginQuery ? 'Back to Plugins' : isToolQuery ? 'Back to Tools' : 'Back to Overlays';
       message.append(back);
     }
     container.appendChild(message);

@@ -38,16 +38,31 @@ function absolutizeOverlayUrls(root, overlayOrigin) {
   });
   root.querySelectorAll('[data-copy-value]').forEach((element) => {
     if (relative(element.dataset.copyValue)) element.dataset.copyValue = new URL(element.dataset.copyValue, overlayOrigin).href;
+    if (element.dataset.copyLabel?.toLowerCase() === 'url' && element.dataset.copyValue) {
+      element.title = `${element.dataset.copyValue} · Shift+Click to open in a new tab`;
+    }
   });
   root.querySelectorAll('[data-action="open-url"][data-url]').forEach((element) => {
     if (relative(element.dataset.url)) element.dataset.url = new URL(element.dataset.url, overlayOrigin).href;
   });
 }
 
-// Resolves to the number of cards shown, or null when the list could not be read.
+// Replaces only the community listing inside `#counter-results` on Available,
+// keeping official catalog-v2 cards and the live `.catalog-notice` untouched.
+export function setCommunityResults(results, ...nodes) {
+  for (const child of [...results.children]) {
+    if (child.matches('.catalog-card--source, .catalog-notice')) continue;
+    child.remove();
+  }
+  results.append(...nodes);
+}
+
+// Resolves to `{ count, html }` where `count` is the number of cards shown
+// (or null when the list could not be read) and `html` is the community markup.
 export async function loadOverlayList({ results, source, csrf, overlayOrigin, emptyState }) {
-  if (!results) return null;
+  if (!results) return { count: null, html: '' };
   results.setAttribute('aria-busy', 'true');
+  const place = (...nodes) => (source === 'available' ? setCommunityResults(results, ...nodes) : results.replaceChildren(...nodes));
   try {
     const response = await fetch(`/api/counters/search/?source=${source === 'available' ? 'available' : 'installed'}`, {
       headers: { Accept: 'text/html', 'X-Vosu-CSRF': csrf },
@@ -62,30 +77,42 @@ export async function loadOverlayList({ results, source, csrf, overlayOrigin, em
     const count = [...template.content.children].filter((element) => element.matches('.counter-card')).length;
     absolutizeOverlayUrls(template.content, overlayOrigin);
     if (count > 0) {
-      results.replaceChildren(template.content);
+      place(template.content);
     } else if (source === 'available') {
-      const done = document.createElement('div');
-      done.className = 'empty-state';
-      done.innerHTML = '<h2>Everything is installed</h2><a class="button" href="/">View installed overlays</a>';
-      results.replaceChildren(done);
+      const hasCatalog = results.querySelectorAll(':scope > .catalog-card--source').length > 0;
+      if (hasCatalog) {
+        place();
+      } else {
+        const done = document.createElement('div');
+        done.className = 'empty-state';
+        done.innerHTML = '<h2>Everything is installed</h2><a class="button" href="/">View installed overlays</a>';
+        place(done);
+      }
     } else {
-      results.replaceChildren(emptyState());
+      place(emptyState());
     }
-    return count;
+    const communityHtml = source === 'available'
+      ? [...results.children].filter((child) => !child.matches('.catalog-card--source, .catalog-notice')).map((child) => child.outerHTML).join('')
+      : results.innerHTML;
+    return { count, html: communityHtml };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (source === 'available') {
-      results.replaceChildren(alertState("Couldn't reach the community catalog", message, [retryLink('/available')]));
-      results.firstElementChild.classList.add('catalog-unavailable');
+      const alert = alertState("Couldn't reach the community catalog", message, [retryLink('/available')]);
+      alert.classList.add('catalog-unavailable');
+      place(alert);
     } else {
       const open = document.createElement('button');
       open.type = 'button';
       open.className = 'button';
       open.dataset.action = 'open-overlays-root';
       open.textContent = 'Open overlays folder';
-      results.replaceChildren(alertState("Couldn't read the overlays folder", message, [retryLink('/'), open]));
+      place(alertState("Couldn't read the overlays folder", message, [retryLink('/'), open]));
     }
-    return null;
+    const communityHtml = source === 'available'
+      ? [...results.children].filter((child) => !child.matches('.catalog-card--source, .catalog-notice')).map((child) => child.outerHTML).join('')
+      : results.innerHTML;
+    return { count: null, html: communityHtml };
   } finally {
     results.setAttribute('aria-busy', 'false');
   }

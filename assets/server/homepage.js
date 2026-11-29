@@ -1,9 +1,9 @@
 import { createSettingsEditor, createActionDialog, createOverflow, showModal } from './homepage-settings.js';
-import { mountCatalogSources, mountCatalogOverlays, mountCatalogStatus } from './dashboard-catalog.js';
+import { mountCatalogSources, mountCatalogOverlays, mountCatalogStatus, mountPluginAttention } from './dashboard-catalog.js';
 import { createAppUpdater } from './dashboard-update.js';
 import { mountDashboardStatus } from './dashboard-status.js';
 import { mountRemovedRouteNotices } from './dashboard-notices.js';
-import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashboard-pages.js';
+import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings, setCommunityResults } from './dashboard-pages.js';
 
 (() => {
   'use strict';
@@ -153,9 +153,11 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
         throw new Error(`Unexpected response from vosu (${response.status})`);
       }
     }
-    if (!response.ok) throw new Error(errorText(payload.error ?? response.statusText));
-    if (payload.error !== undefined && payload.error !== null) {
-      throw new Error(errorText(payload.error));
+    if (!response.ok || (payload.error !== undefined && payload.error !== null)) {
+      const failure = new Error(errorText(payload.error ?? response.statusText));
+      failure.status = response.status;
+      if (payload.detail !== undefined) failure.detail = payload.detail;
+      throw failure;
     }
     return payload;
   }
@@ -298,7 +300,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
         ? installed.packages.filter((record) => record?.kind === 'plugin' && typeof record.id === 'string')
         : [];
       const catalogIds = new Set(catalogPlugins.map((record) => record.id));
-      const direct = loaded.plugins.filter((plugin) => !(plugin?.provenance?.kind === 'installed' && catalogIds.has(plugin.id)));
+      const direct = loaded.plugins.filter((plugin) => !((plugin?.provenance?.kind === 'installed' || plugin?.source === 'catalog') && catalogIds.has(plugin.id)));
       setCount('plugins', direct.length + catalogPlugins.length);
     } catch (_error) {
       // The badge is informational; the Plugins page reports real failures.
@@ -817,7 +819,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
       base.search = '';
       const value = saved.alias ? `${base.origin}/${saved.alias}/` : base.href;
       url.dataset.copyValue = value;
-      url.title = value;
+      url.title = `${value} · Shift+Click to open in a new tab`;
       url.setAttribute('aria-label', `Copy URL ${value}`);
       url.querySelector('code').textContent = saved.alias ? `/${saved.alias}/` : `/${folder}/`;
       const open = card.querySelector('[data-action="open-url"]');
@@ -897,6 +899,12 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
     }
   }
 
+  function applyCommunityHtml(html) {
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    setCommunityResults(results, template.content);
+  }
+
   function restoreSearchResults() {
     if (!results) return;
     window.clearTimeout(state.searchTimer);
@@ -904,7 +912,8 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
     state.searchRequest += 1;
     state.searchController?.abort();
     state.searchController = null;
-    results.innerHTML = state.originalResults;
+    if (pageKey() === 'available') applyCommunityHtml(state.originalResults);
+    else results.innerHTML = state.originalResults;
     results.setAttribute('aria-busy', 'false');
     searchInput?.removeAttribute('aria-busy');
     afterResultsChange('');
@@ -932,7 +941,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
         || state.searchController !== controller
         || searchInput.value.trim() !== query
       ) return;
-      results.innerHTML = html;
+      applyCommunityHtml(html);
       afterResultsChange(query);
     } catch (error) {
       if (
@@ -989,14 +998,22 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
   // Settings narrow with every word (AND), unlike overlay search, because the
   // list is short and users type a specific option name.
   function filterSettings() {
-    const form = document.querySelector('#runtime-settings');
-    if (!form) return;
+    const scope = document.querySelector('.settings-body') ?? document.querySelector('#runtime-settings');
+    if (!scope) return;
     const words = normalizeSearchText(searchInput?.value ?? '').split(/\s+/).filter(Boolean);
     let anyVisible = false;
-    form.querySelectorAll('.settings-group').forEach((group) => {
+    scope.querySelectorAll('.settings-group').forEach((group) => {
       const legend = normalizeSearchText(group.querySelector('legend')?.textContent);
+      const items = group.querySelectorAll('.settings-item');
+      if (items.length === 0) {
+        const text = `${legend} ${normalizeSearchText(group.textContent)}`;
+        const match = words.every((word) => text.includes(word));
+        group.hidden = !match;
+        if (match) anyVisible = true;
+        return;
+      }
       let visible = 0;
-      group.querySelectorAll('.settings-item').forEach((item) => {
+      items.forEach((item) => {
         const text = `${legend} ${normalizeSearchText(item.textContent)}`;
         const match = words.every((word) => text.includes(word));
         item.hidden = !match;
@@ -1005,7 +1022,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
       group.hidden = visible === 0;
       if (visible > 0) anyVisible = true;
     });
-    const empty = form.querySelector('.settings-empty');
+    const empty = scope.querySelector('.settings-empty');
     if (empty) empty.hidden = anyVisible;
     document.querySelectorAll('.settings-index a').forEach((link) => {
       link.hidden = Boolean(document.getElementById(link.hash.slice(1))?.hidden);
@@ -1015,12 +1032,12 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
   // The section index is a left rail (before the form in DOM and Tab order)
   // and marks the section being read.
   function initializeSettingsIndex() {
-    const form = document.querySelector('#runtime-settings');
-    if (!form || !results) return;
+    const scope = document.querySelector('.settings-body') ?? document.querySelector('#runtime-settings');
+    if (!scope || !results) return;
     const index = document.createElement('nav');
     index.className = 'settings-index';
     index.setAttribute('aria-label', 'Settings sections');
-    const groups = [...form.querySelectorAll(':scope > .settings-group')];
+    const groups = [...scope.querySelectorAll('.settings-group')];
     const links = new Map();
     groups.forEach((group, position) => {
       group.id ||= `settings-group-${position + 1}`;
@@ -1031,7 +1048,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
       links.set(group, link);
     });
     if (!index.childElementCount) return;
-    form.before(index);
+    scope.before(index);
     let frame = 0;
     const update = () => {
       frame = 0;
@@ -1058,8 +1075,8 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
   }
 
   async function initializeApiKeys() {
-    const runtime = document.querySelector('#runtime-settings');
-    if (!runtime) return;
+    const host = document.querySelector('#settings-extras') ?? document.querySelector('#runtime-settings');
+    if (!host) return;
     const section = document.createElement('fieldset');
     section.className = 'settings-group';
     section.dataset.title = 'API keys';
@@ -1203,9 +1220,9 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
         return post({ action: 'create', name, scopes });
       }), 'button button-primary')), list, status);
     // Before About, which stays last.
-    runtime.querySelector('.settings-group--about')?.before(section);
-    if (!section.isConnected) runtime.querySelector('.settings-empty')?.before(section);
-    if (!section.isConnected) runtime.append(section);
+    host.querySelector('.settings-group--about')?.before(section);
+    if (!section.isConnected) host.querySelector('.settings-empty')?.before(section);
+    if (!section.isConnected) host.append(section);
     try { await refresh(); } catch (error) { status.textContent = errorText(error); }
   }
 
@@ -1374,9 +1391,10 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
     }
 
     // Errors, then unsaved sections (Catalog sources, network fields).
+    const settingsScope = document.querySelector('.settings-body') ?? form;
     function pendingStatus() {
-      if (form.querySelector('.settings-item.has-error')) return ['Some changes were not saved', 'error'];
-      if (form.querySelector('[data-unsaved]')) return ['Unsaved changes', 'warn'];
+      if (settingsScope.querySelector('.settings-item.has-error')) return ['Some changes were not saved', 'error'];
+      if (settingsScope.querySelector('[data-unsaved]')) return ['Unsaved changes', 'warn'];
       return null;
     }
     function setSavedStatus() {
@@ -1384,7 +1402,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
       if (pending) setStatus(...pending);
       else setStatus('Saved', 'success', { fade: true });
     }
-    form.addEventListener('vosu:unsaved', () => {
+    settingsScope.addEventListener('vosu:unsaved', () => {
       if (status?.textContent === 'Saving…') return;
       const pending = pendingStatus();
       if (pending) setStatus(...pending);
@@ -2028,35 +2046,49 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings } from './dashb
       renderRemovedRoutes(status.removed_routes);
     },
   });
-  refreshToolCount(); refreshPluginCount(); mountCatalogStatus({ requestJson });
+  refreshToolCount(); refreshPluginCount(); mountCatalogStatus({ requestJson }); mountPluginAttention({ requestJson });
   window.addEventListener('vosu:catalog-changed', () => { refreshToolCount(); refreshPluginCount(); });
   const listed = (pageKey() === 'installed' || pageKey() === 'available') && !requestedOverlay;
+  // On Available, mount catalog-v2 overlays concurrently with the community
+  // listing and track their counts independently so a failed community fetch
+  // neither stalls official overlays nor double-counts the badge.
+  let communityCount = null;
+  let catalogOverlayCount = null;
+  const syncAvailableCount = () => {
+    if (communityCount !== null || catalogOverlayCount !== null) setCount('available', (communityCount ?? 0) + (catalogOverlayCount ?? 0));
+  };
+  if (pageKey() === 'available') {
+    state.placeSourceOverlays = mountCatalogOverlays({
+      root: results, requestJson, notify, errorText, setBusy, confirmAction: confirmOverlay,
+      setCount: (value) => { catalogOverlayCount = value; syncAvailableCount(); },
+      initialTokens: queryTokens(searchInput?.value ?? ''),
+    });
+  }
   // The shell carries no list or settings values: they arrive from the
   // overlay host's search fragment and core's SettingsView first.
   const content = listed
     ? loadOverlayList({ results, source: pageKey(), csrf, overlayOrigin: context.overlayOrigin, emptyState: createInstalledEmptyState })
-      .then((count) => { if (count !== null) setCount(pageKey(), count); state.originalResults = results?.innerHTML ?? ''; })
+      .then(({ count, html }) => {
+        if (pageKey() === 'available') { communityCount = count; syncAvailableCount(); }
+        else if (count !== null) setCount(pageKey(), count);
+        state.originalResults = html;
+      })
     : loadRuntimeSettings({ form: pageKey() === 'settings' ? document.querySelector('#runtime-settings') : null, requestJson, errorText });
   content.then(() => {
     initializePins({ sanitize: pageKey() === 'installed' && !window.location.search });
     if (pageKey() === 'installed' && searchInput?.value) filterInstalled();
     observePreviews();
     initializeRuntimeSettings();
-    initializeApiKeys();
-    const runtime = document.querySelector('#runtime-settings');
-    if (runtime && !requestedOverlay && !requestedTool) mountCatalogSources({ root: runtime, requestJson, notify, errorText, setBusy });
+    const extras = !requestedOverlay && !requestedTool ? document.querySelector('#settings-extras') : null;
+    if (extras) {
+      initializeApiKeys();
+      mountCatalogSources({ root: extras, requestJson, notify, errorText, setBusy });
+    }
     initializeSettingsIndex();
     initializePresentation();
     initializePinDrag();
     if (listed) state.roving = rovingGrid(results, '.counter-card');
     refreshCounterUpdates();
-    if (pageKey() === 'available') {
-      state.placeSourceOverlays = mountCatalogOverlays({
-        root: results, requestJson, notify, errorText, setBusy, confirmAction: confirmOverlay,
-        setCount: (value) => setCount('available', value),
-        initialTokens: queryTokens(searchInput?.value ?? ''),
-      });
-    }
   });
 
   if (requestedOverlay) {

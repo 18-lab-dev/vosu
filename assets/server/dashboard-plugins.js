@@ -245,12 +245,17 @@ export function mountPlugins({
     return control;
   }
 
-  function actions(plugin) {
+  function actions(plugin, { catalog = false } = {}) {
     const name = nameOf(plugin);
     const wrap = el('div', { className: 'plugin-row__actions' });
     if (!plugin.id) return wrap;
-    const hasSettings = plugin.has_settings ?? (plugin.trust !== 'bundled');
-    const settings = hasSettings && plugin.state !== 'inactive' ? settingsButton(plugin.id, name) : null;
+    const hasSettings = catalog
+      ? plugin.has_settings === true
+      : (plugin.has_settings ?? (plugin.trust !== 'bundled'));
+    const loaded = catalog
+      ? !['approval_required', 'refused', 'failed', 'inactive'].includes(plugin.state)
+      : plugin.state !== 'inactive';
+    const settings = hasSettings && loaded ? settingsButton(plugin.id, name) : null;
     if (plugin.runtime !== 'process') {
       if (settings) wrap.append(settings);
       return wrap;
@@ -317,7 +322,10 @@ export function mountPlugins({
   // source, runtime, approval presence), the source's current trust, the
   // last operation's load outcome and the A6b.7 pending-restart marker.
   function catalogRow({ record, source, load, pending }, process) {
-    const name = record.id;
+    const displayName = process?.name || record.name || record.id;
+    const showRawId = displayName !== record.id;
+    const runtime = process?.runtime ?? record.runtime;
+    const version = process?.version || record.version;
     const key = pending ? 'pending_restart' : (process?.state ?? load?.status ?? 'installed');
     const shown = pending
       ? { label: 'Revocation pending restart', dot: 'warn' }
@@ -325,33 +333,36 @@ export function mountPlugins({
     const trust = record.fixture ? 'Official fixture' : record.official ? 'Official source'
       : !source ? 'Source removed'
         : source.trusted ? 'Trusted source' : 'Untrusted source';
-    const approval = !process && record.runtime === 'process' ? (record.approved ? 'Approved' : 'Not approved') : null;
-    const meta = [record.id, RUNTIME[record.runtime], trust, approval,
+    const approval = !process && runtime === 'process' ? (record.approved ? 'Approved' : 'Not approved') : null;
+    const meta = [showRawId ? null : record.id, RUNTIME[runtime], trust, approval,
       record.installed_for === 'dependency' ? 'Dependency' : null].filter(Boolean).join(' · ');
     const from = el('p', { className: 'plugin-row__line' }, 'From ', el('code', { text: record.source }));
-    const wrap = process ? actions(process) : el('div', { className: 'plugin-row__actions' });
-    const unloaded = ['approval_required', 'refused', 'failed'].includes(load?.status);
-    if (!process && !unloaded) {
-      const settings = settingsButton(record.id, name);
+    const wrap = process ? actions(process, { catalog: true }) : el('div', { className: 'plugin-row__actions' });
+    // When `/api/plugins` omits a loaded in-process catalog plugin (pre-v2
+    // handoff), fall back only when `load_reports` confirms it loaded and
+    // `has_settings` was not explicitly false.
+    if (!process && load?.status === 'loaded' && runtime === 'in-process' && record.has_settings !== false) {
+      const settings = settingsButton(record.id, displayName);
       if (settings) wrap.append(settings);
     }
     if (record.installed_for === 'dependency') {
-      const keep = button('Keep', `Keep ${name} even when nothing needs it`);
-      keep.addEventListener('click', () => promote({ target: record, ...context }));
+      const keep = button('Keep', `Keep ${displayName} even when nothing needs it`);
+      keep.addEventListener('click', () => promote({ target: record, name: displayName, ...context }));
       wrap.append(keep);
     }
-    const remove = button('Uninstall…', `Uninstall ${name}`, { danger: true });
-    remove.addEventListener('click', () => uninstallFlow({ target: record, name, ...context }));
+    const remove = button('Uninstall…', `Uninstall ${displayName}`, { danger: true });
+    remove.addEventListener('click', () => uninstallFlow({ target: record, name: displayName, ...context }));
     wrap.append(remove);
     const searchText = [
-      name, record.source, record.runtime, RUNTIME[record.runtime], trust, approval,
+      displayName, record.id, record.source, runtime, RUNTIME[runtime], trust, approval,
       key, shown.label, process?.name, process?.detail, load?.detail,
     ].filter(Boolean).join(' ').toLocaleLowerCase();
     return el('li', { className: 'plugin-row', attrs: { 'data-plugin-id': record.id, 'data-catalog-plugin': record.id, 'data-state': key, 'data-search-text': searchText } },
       el('div', { className: 'plugin-row__main' },
         el('p', { className: 'plugin-row__title' },
-          el('span', { className: 'plugin-row__name', text: name }),
-          el('span', { className: 'tool-card__version', text: `v${record.version}` }),
+          el('span', { className: 'plugin-row__name', text: displayName }),
+          showRawId ? el('code', { className: 'plugin-row__id', text: record.id }) : null,
+          version ? el('span', { className: 'tool-card__version', text: `v${version}` }) : null,
           stateBadge(key, shown)),
         el('p', { className: 'plugin-row__meta', text: meta }),
         from,
@@ -399,17 +410,18 @@ export function mountPlugins({
   }
 
   function render() {
-    const matches = new Map(state.plugins.filter((plugin) => plugin.provenance?.kind === 'installed')
+    const isCatalogView = (plugin) => plugin.provenance?.kind === 'installed' || plugin.source === 'catalog';
+    const matches = new Map(state.plugins.filter(isCatalogView)
       .map((plugin) => [plugin.id, plugin]));
     const ids = new Set(state.catalog.map(({ record }) => record.id));
     const external = state.plugins.filter((plugin) => plugin.trust !== 'bundled'
-      && !(plugin.provenance?.kind === 'installed' && ids.has(plugin.id)));
+      && !(isCatalogView(plugin) && ids.has(plugin.id)));
     const builtIn = state.plugins.filter((plugin) => plugin.trust === 'bundled');
     setCount?.(external.length + state.catalog.length + builtIn.length);
     rows.replaceChildren(...external.map(row), ...state.catalog.map((entry) => catalogRow(entry, matches.get(entry.record.id))));
     status.textContent = external.length || state.catalog.length
       ? ''
-      : 'No plugins installed. Install one from Available below, or start vosu with --plugin <folder>.';
+      : `${builtIn.length ? 'No additional plugins installed.' : 'No plugins installed.'} Install one from Available below, or start vosu with --plugin <folder>.`;
     const failing = builtIn.filter((plugin) => plugin.state !== 'running');
     bundled.replaceChildren(
       el('summary', { text: `${builtIn.length} bundled plugin${builtIn.length === 1 ? '' : 's'} · ${failing.length ? `${failing.length} not running` : 'all running'}` }),
@@ -427,6 +439,7 @@ export function mountPlugins({
       if (signature !== state.signature || !state.loaded) {
         state.signature = signature;
         render();
+        window.dispatchEvent(new CustomEvent('vosu:plugins-changed'));
       }
       state.loaded = true;
       section.removeAttribute('aria-busy');

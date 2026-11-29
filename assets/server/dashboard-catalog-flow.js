@@ -55,9 +55,17 @@ const LOAD_LABELS = {
   failed: 'Load failed',
 };
 
+function packageHeading(item) {
+  const name = item.name && item.name !== item.id ? item.name : null;
+  if (!name) return [node('strong', item.id)];
+  return [node('strong', name), ' ', node('code', item.id)];
+}
+
 // The job envelope says whether the commit succeeded; each package's load
 // outcome comes from the status' `load_reports`.
-async function outcome(requestJson, job, ids) {
+async function outcome(requestJson, job, adds) {
+  const ids = adds.map((add) => add.id);
+  const names = new Map(adds.map((add) => [add.id, add.name]));
   const box = node('div', undefined, 'catalog-outcome');
   box.setAttribute('role', 'status');
   if (job.status !== 'completed') {
@@ -69,15 +77,26 @@ async function outcome(requestJson, job, ids) {
   box.append(node('p', 'Installed.'));
   let reports = [];
   try { reports = (await requestJson('/api/catalog/status')).load_reports ?? []; } catch (_error) { /* outcome still shown */ }
+  const matched = reports.filter((entry) => ids.includes(entry.id));
   const list = node('ul', undefined, 'catalog-outcome__list');
-  for (const report of reports.filter((entry) => ids.includes(entry.id))) {
+  for (const report of matched) {
     const item = node('li');
     item.dataset.load = report.status;
-    item.append(node('code', report.id), ` — ${LOAD_LABELS[report.status] ?? report.status}`);
+    const display = names.get(report.id);
+    if (display && display !== report.id) item.append(node('strong', display), ' ', node('code', report.id));
+    else item.append(node('code', report.id));
+    item.append(` — ${LOAD_LABELS[report.status] ?? report.status}`);
     if (report.detail) item.append(node('span', `: ${report.detail}`, 'field-help'));
     list.append(item);
   }
   if (list.childElementCount) box.append(list);
+  if (matched.some((report) => report.status === 'approval_required' || report.status === 'failed')) {
+    const review = node('p', undefined, 'catalog-outcome__action');
+    const link = node('a', 'Review in Plugins', 'button button--sm');
+    link.href = '/plugins';
+    review.append(link);
+    box.append(review);
+  }
   return box;
 }
 
@@ -85,7 +104,7 @@ function addRow(add, approvals) {
   const row = node('li', undefined, 'catalog-plan__add');
   row.dataset.planAdd = add.id;
   const head = node('p', undefined, 'catalog-plan__head');
-  head.append(node('strong', add.id), ` ${add.kind} v${add.version}`);
+  head.append(...packageHeading(add), ` ${add.kind} v${add.version}`);
   const reason = node('span', add.reason === 'requested' ? 'Requested' : 'Dependency', 'badge');
   head.append(' ', reason);
   row.append(head);
@@ -173,7 +192,7 @@ export function reviewPlan({ plan, title, requestJson, notify, errorText }) {
         const job = await pollJob(requestJson, response.job_id, (state) => { progress.textContent = `${state.phase}${state.tool ? ` ${state.tool}` : ''}…`; });
         result = job;
         progress.textContent = '';
-        body.insertBefore(await outcome(requestJson, job, adds.map((add) => add.id)), progress);
+        body.insertBefore(await outcome(requestJson, job, adds), progress);
         if (job.status === 'completed') notify('Catalog installation finished.', 'success');
       } catch (error) {
         progress.textContent = '';
@@ -205,10 +224,28 @@ export async function installFlow({ entry, requestJson, notify, errorText }) {
   return reviewPlan({ plan, title: `Install ${entry.name || entry.id}?`, requestJson, notify, errorText });
 }
 
+function dependentsList(error) {
+  const dependents = Array.isArray(error?.detail?.dependents) ? error.detail.dependents : [];
+  if (!dependents.length) return null;
+  const list = node('ul', undefined, 'catalog-dependents');
+  for (const dep of dependents) {
+    const item = node('li');
+    const title = dep.name && dep.name !== dep.id ? `${dep.name} (${dep.id})` : (dep.id ?? String(dep));
+    item.append(
+      node('strong', title),
+      dep.kind ? ` (${dep.kind})` : '',
+      dep.capability ? ` — requires ${dep.capability}${dep.range && dep.range !== '*' ? ` ${dep.range}` : ''}` : '',
+    );
+    list.append(item);
+  }
+  return list;
+}
+
 // Preview, then one explicit keep/remove-data choice, then the job.
 export async function uninstallFlow({ target, name, requestJson, notify, errorText }) {
+  const label = name || target.name || target.id;
   const request = { kind: target.kind, id: target.id, source: target.source };
-  const { dialog, body } = createActionDialog(`Uninstall ${name}?`, { dismiss: 'explicit' });
+  const { dialog, body } = createActionDialog(`Uninstall ${label}?`, { dismiss: 'explicit' });
   dialog.classList.add('catalog-dialog', 'catalog-uninstall');
   const cancel = button('Cancel', () => dialog.close());
   let preview;
@@ -217,7 +254,9 @@ export async function uninstallFlow({ target, name, requestJson, notify, errorTe
   } catch (error) {
     const failure = node('div', undefined, 'catalog-failures');
     failure.setAttribute('role', 'alert');
-    failure.append(node('p', `Can't uninstall ${name}: ${errorText(error)}`));
+    failure.append(node('p', `Can't uninstall ${label}: ${errorText(error)}`));
+    const deps = dependentsList(error);
+    if (deps) failure.append(deps);
     body.append(failure, actions(cancel));
     cancel.textContent = 'Close'; cancel.focus();
     return null;
@@ -226,7 +265,7 @@ export async function uninstallFlow({ target, name, requestJson, notify, errorTe
   for (const removal of preview.removals ?? []) {
     const item = node('li', undefined, 'catalog-plan__add');
     item.dataset.removal = removal.id;
-    item.append(node('strong', removal.id), ` ${removal.kind} v${removal.version} `,
+    item.append(...packageHeading(removal), ` ${removal.kind} v${removal.version} `,
       node('span', removal.reason === 'explicit' ? 'Selected' : 'No longer needed', 'badge'));
     if (removal.fixture) item.append(' ', node('span', 'Official fixture', 'badge'));
     list.append(item);
@@ -247,10 +286,12 @@ export async function uninstallFlow({ target, name, requestJson, notify, errorTe
       const response = await requestJson('/api/catalog/uninstall', { method: 'POST', body: JSON.stringify({ ...request, remove_data: removeData }) });
       const job = await pollJob(requestJson, response.job_id, (state) => { progress.textContent = `${state.phase}…`; });
       if (job.status !== 'completed') throw new Error(job.error || 'uninstall failed');
-      notify(`${name} was uninstalled.`, 'success');
+      notify(`${label} was uninstalled.`, 'success');
       dialog.close();
     } catch (error) {
       progress.textContent = `Not uninstalled: ${errorText(error)}`;
+      const deps = dependentsList(error);
+      if (deps) progress.after(deps);
       for (const control of body.querySelectorAll('button')) control.disabled = false;
     } finally { changed(); }
   };
@@ -262,12 +303,13 @@ export async function uninstallFlow({ target, name, requestJson, notify, errorTe
 }
 
 // Records-only: an installed dependency becomes explicitly requested.
-export async function promote({ target, requestJson, notify, errorText }) {
+export async function promote({ target, name, requestJson, notify, errorText }) {
+  const label = name || target.name || target.id;
   try {
     await requestJson('/api/catalog/promote', {
       method: 'POST', body: JSON.stringify({ kind: target.kind, id: target.id, source: target.source }),
     });
-    notify(`${target.id} is kept even when nothing needs it.`, 'success');
-  } catch (error) { notify(`${target.id}: ${errorText(error)}`, 'error'); }
+    notify(`${label} is kept even when nothing needs it.`, 'success');
+  } catch (error) { notify(`${label}: ${errorText(error)}`, 'error'); }
   changed();
 }
