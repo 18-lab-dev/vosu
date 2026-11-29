@@ -57,6 +57,8 @@ async fn owner(root: &Path, bundle: &'static Bundle) -> (ProductionRuntime, Arc<
             )),
             update_handed_off: AtomicBool::new(false),
             update_notice: None,
+            capability_warning: None,
+            startup_ready: Arc::new(AtomicBool::new(false)),
             removed_routes: Arc::default(),
             overlay: AsyncMutex::new(None),
             plugin_settings,
