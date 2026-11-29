@@ -165,6 +165,9 @@ impl CatalogFetchService {
 fn source_failure(error: FetchError) -> SourceFailure {
     match error {
         FetchError::Unavailable | FetchError::Cancelled => SourceFailure::Unavailable,
+        FetchError::NetworkUnavailable => SourceFailure::NetworkUnavailable,
+        FetchError::NotFoundOrNoReleases => SourceFailure::NotFoundOrNoReleases,
+        FetchError::NoCatalogAsset => SourceFailure::NoCatalogAsset,
         FetchError::CredentialRequired => SourceFailure::CredentialRequired,
         FetchError::CredentialRejected | FetchError::CredentialKind => {
             SourceFailure::CredentialRejected
@@ -183,10 +186,13 @@ pub struct FetchContext<'a> {
     pub target: &'a str,
 }
 fn network_error(error: NetworkError) -> FetchError {
-    if matches!(error, NetworkError::Cancelled) {
-        FetchError::Cancelled
-    } else {
-        FetchError::Unavailable
+    match error {
+        NetworkError::Cancelled => FetchError::Cancelled,
+        NetworkError::Resolve(_)
+        | NetworkError::Request(_)
+        | NetworkError::Timeout
+        | NetworkError::Io(_) => FetchError::NetworkUnavailable,
+        _ => FetchError::Unavailable,
     }
 }
 async fn retrieve(

@@ -22,6 +22,12 @@ const CATALOG_NAME: &str = "catalog-v2.json";
 pub enum FetchError {
     #[error("source unavailable; check source spelling, access and credential settings")]
     Unavailable,
+    #[error("offline or host unreachable")]
+    NetworkUnavailable,
+    #[error("repository or releases not found")]
+    NotFoundOrNoReleases,
+    #[error("latest release has no catalog-v2.json")]
+    NoCatalogAsset,
     #[error("source credential required or rejected")]
     CredentialRejected,
     #[error("credential may be required; source existence unconfirmed")]
@@ -47,6 +53,7 @@ fn status(status: u16) -> Result<(), FetchError> {
         200 => Ok(()),
         401 => Err(FetchError::CredentialRequired),
         403 => Err(FetchError::CredentialRejected),
+        404 => Err(FetchError::NotFoundOrNoReleases),
         _ => Err(FetchError::Unavailable),
     }
 }
@@ -95,7 +102,7 @@ fn select<'a>(
     source: &DetectedSource,
 ) -> Result<Url, FetchError> {
     let mut matches = items.filter(|(name, _)| *name == CATALOG_NAME);
-    let (_, value) = matches.next().ok_or(FetchError::CatalogAsset)?;
+    let (_, value) = matches.next().ok_or(FetchError::NoCatalogAsset)?;
     if matches.next().is_some() {
         return Err(FetchError::CatalogAsset);
     }
