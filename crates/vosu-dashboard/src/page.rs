@@ -83,7 +83,10 @@ pub fn render(page: Page, version: &str) -> String {
     let search = search.map(search_form).unwrap_or_default();
     let list = match page {
         Page::Overlays => loading("Loading overlays…"),
-        Page::Available => loading("Loading the community catalog…"),
+        Page::Available => format!(
+            "{CATALOG_NOTICE}{}",
+            loading("Loading the community catalog…")
+        ),
         Page::Tools => r#"<div id="tools-root" class="tools-root"></div>"#.to_owned(),
         Page::Plugins => r#"<div id="plugins-root" class="plugins-root"></div>"#.to_owned(),
         Page::Settings => crate::settings::form(&version),
@@ -110,7 +113,6 @@ pub fn render(page: Page, version: &str) -> String {
             "PAGE_STATUS" if page == Page::Settings => r#"<p class="settings-status" hidden></p>"#,
             "PAGE_STATUS" => "",
             "SEARCH" => &search,
-            "NOTICE" if page == Page::Available => CATALOG_NOTICE,
             "NOTICE" => "",
             "LIST" => &list,
             "CURRENT_VERSION" => &version,

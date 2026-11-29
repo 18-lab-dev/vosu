@@ -8,10 +8,16 @@ import { installFlow, promote, reviewPlan, uninstallFlow } from './dashboard-cat
 
 const KIND_LABELS = { tool: 'Tool', plugin: 'Plugin', overlay: 'Overlay' };
 
-function installable(entry) {
-  if (!entry.host_supported) return 'Needs a different vosu version';
-  if (!entry.target_supported) return 'Not available for this platform';
-  if (entry.too_large) return 'Too large to install; raise the package limit in Settings';
+function installableNotice(entry) {
+  if (!entry.host_supported) return node('span', 'Needs a different vosu version', 'field-help');
+  if (!entry.target_supported) return node('span', 'Not available for this platform', 'field-help');
+  if (entry.too_large) {
+    const note = node('span', 'Too large to install; raise the package limit in ', 'field-help');
+    const link = node('a', 'Settings');
+    link.href = '/settings';
+    note.append(link);
+    return note;
+  }
   return null;
 }
 
@@ -66,7 +72,7 @@ function entryCard(entry, context) {
   if (entry.description) card.append(node('p', entry.description, 'tool-card__description'));
   const actions = node('div', undefined, 'tool-card__actions');
   const action = offer(entry);
-  const blocked = installable(entry);
+  const blocked = installableNotice(entry);
   if (action) {
     const label = action === 'update' ? 'Update' : 'Install';
     const control = button(`${label}…`, () => startInstall(entry, control, context), {
@@ -76,7 +82,7 @@ function entryCard(entry, context) {
     });
     actions.append(control);
   }
-  if (blocked) actions.append(node('span', blocked, 'field-help'));
+  if (blocked) actions.append(blocked);
   card.append(actions);
   return card;
 }
@@ -155,19 +161,26 @@ export function mountCatalogBrowser({
     installedList.replaceChildren(...web.map((record) => {
       const item = node('li', undefined, 'catalog-installed__item');
       item.dataset.installed = record.id;
+      const matched = entries.find((entry) => entry.kind === record.kind && entry.id === record.id);
+      const displayName = record.name || matched?.name || record.id;
       const label = node('p');
-      label.append(node('strong', record.id), ` ${KIND_LABELS[record.kind] ?? record.kind} v${record.version} `,
+      if (displayName !== record.id) {
+        label.append(node('strong', displayName), ' ', node('code', record.id));
+      } else {
+        label.append(node('strong', record.id));
+      }
+      label.append(` ${KIND_LABELS[record.kind] ?? record.kind} v${record.version} `,
         node('span', record.installed_for === 'dependency' ? 'Dependency' : 'Requested', 'badge'));
       const source = node('p', undefined, 'field-help'); source.append('From ', node('code', record.source));
       if (record.fixture) source.append(' (official fixture)');
       const actions = node('div', undefined, 'tool-card__actions');
       if (record.installed_for === 'dependency') {
-        actions.append(button('Keep', () => promote({ target: record, ...context }), {
-          describe: `Keep ${record.id} even when nothing needs it`,
+        actions.append(button('Keep', () => promote({ target: record, name: displayName, ...context }), {
+          describe: `Keep ${displayName} even when nothing needs it`,
         }));
       }
-      actions.append(button('Uninstall…', () => uninstallFlow({ target: record, name: record.id, ...context }), {
-        className: 'button button-danger', describe: `Uninstall ${record.id}`,
+      actions.append(button('Uninstall…', () => uninstallFlow({ target: record, name: displayName, ...context }), {
+        className: 'button button-danger', describe: `Uninstall ${displayName}`,
       }));
       item.append(label, source, actions);
       return item;
@@ -229,14 +242,19 @@ export function mountCatalogBrowser({
 }
 
 // Available page: catalog overlays as the same cards as the community
-// catalog's, official sources first. Returns place(tokens) to re-insert the
-// matching cards after a search replaced the list.
+// catalog's, official sources first, placed above the community disclosure.
+// Returns place(tokens) to re-insert the matching cards after a search.
 export function mountCatalogOverlays({ root, requestJson, notify, errorText, setCount, initialTokens = [] }) {
   if (!root) return () => {};
   const context = { requestJson, notify, errorText };
   const status = node('div', undefined, 'catalog-sources-status');
-  root.before(status);
-  const baseCount = Number(document.querySelector('[data-count="available"]')?.textContent?.match(/\d+/)?.[0] ?? 0);
+  const syncStatus = (...children) => {
+    const items = children.filter(Boolean);
+    status.replaceChildren(...items);
+    if (items.length) {
+      if (!status.isConnected) root.before(status);
+    } else status.remove();
+  };
   let cards = [];
   let tokens = initialTokens;
 
@@ -282,7 +300,7 @@ export function mountCatalogOverlays({ root, requestJson, notify, errorText, set
     if (overlay.installed && action === 'update') tags.append(node('span', 'Update available', 'badge badge-warning'));
     else if (overlay.installed) tags.append(node('span', 'Installed', 'badge'));
     const actions = node('div', undefined, 'counter-actions');
-    const blocked = installable(overlay);
+    const blocked = installableNotice(overlay);
     if (action) {
       const label = action === 'update' ? 'Update' : 'Install';
       const control = button(`${label}…`, () => startInstall(overlay, control, context), {
@@ -294,7 +312,7 @@ export function mountCatalogOverlays({ root, requestJson, notify, errorText, set
       const link = node('a', 'Open in Overlays', 'button'); link.href = '/';
       actions.append(link);
     }
-    if (blocked) actions.append(node('span', blocked, 'field-help'));
+    if (blocked) actions.append(blocked);
     footer.append(tags, actions);
     main.append(footer);
     article.append(gallery, main);
@@ -309,7 +327,7 @@ export function mountCatalogOverlays({ root, requestJson, notify, errorText, set
     root.querySelectorAll(':scope > .catalog-card--source').forEach((element) => element.remove());
     const shown = cards.filter(matches);
     root.prepend(...shown);
-    if (shown.length) root.querySelectorAll(':scope > .empty-state:not([role="alert"])').forEach((element) => element.remove());
+    if (shown.length) root.querySelectorAll(':scope > .empty-state:not([role="alert"]):not(.results-loading)').forEach((element) => element.remove());
   }
   async function load(force = false) {
     try {
@@ -317,14 +335,14 @@ export function mountCatalogOverlays({ root, requestJson, notify, errorText, set
       const overlays = payload.entries.filter((entry) => entry.kind === 'overlay');
       overlays.sort((a, b) => Number(b.official) - Number(a.official));
       cards = overlays.map(card);
-      status.replaceChildren(...[sourceFailures(payload.sources, () => load(true))].filter(Boolean));
-      setCount?.(baseCount + overlays.filter((overlay) => !overlay.installed).length);
+      syncStatus(sourceFailures(payload.sources, () => load(true)));
+      setCount?.(overlays.filter((overlay) => !overlay.installed).length);
       place();
     } catch (error) {
       const failure = node('p', `Couldn't load catalog sources: ${errorText(error)} `, 'catalog-failures');
       failure.setAttribute('role', 'status');
       failure.append(button('Retry', () => load(true), { className: 'link-button' }));
-      status.replaceChildren(failure);
+      syncStatus(failure);
     }
   }
   window.addEventListener('vosu:catalog-changed', () => load(false));

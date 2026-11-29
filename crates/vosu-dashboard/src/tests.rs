@@ -66,8 +66,14 @@ fn page_shells_carry_chrome_but_no_core_data() {
         overlay_settings.contains(r#"<h1 id="page-title" tabindex="-1">Overlay settings</h1>"#)
     );
     let available = page::render(Page::Available, "v");
-    // The third-party disclosure never depends on a reachable catalog.
+    // The third-party disclosure never depends on a reachable catalog, and
+    // sits inside #counter-results so official catalog overlays can appear above it.
     assert!(available.contains(r#"class="catalog-notice""#));
+    assert!(
+        available.find(r#"id="counter-results""#).unwrap()
+            < available.find(r#"class="catalog-notice""#).unwrap(),
+        "catalog-notice must sit inside #counter-results, scoped to community overlays"
+    );
     assert!(available.contains(r#"placeholder="Search available overlays""#));
     let hostile = page::render(Page::Overlays, "<p>{{LIST}} {{UNKNOWN</p>");
     assert!(
@@ -145,6 +151,32 @@ fn settings_shell_has_every_control_and_bound_but_no_value() {
     assert!(settings.contains(
         r#"<span class="settings-item__control settings-item__value">vosu 2.0.0</span>"#
     ));
+    // Searchable Plugin settings pointer sits outside #runtime-settings in #settings-extras.
+    assert!(settings.contains(r#"id="settings-extras""#));
+    assert!(settings.contains(r#"<legend>Plugin settings</legend>"#));
+    assert!(settings.contains(r#"href="/plugins""#));
+    for keyword in [
+        "poll rate",
+        "precise poll",
+        "pp",
+        "performance",
+        "mp commands",
+        "mania",
+        "scroll speed",
+        "overlays folder",
+        "static folder",
+        "osu!",
+        "vosulay",
+    ] {
+        assert!(
+            settings.to_ascii_lowercase().contains(keyword),
+            "Plugin settings pointer should match search keyword {keyword:?}"
+        );
+    }
+    assert!(
+        settings.find("</form>").unwrap() < settings.find(r#"id="settings-extras""#).unwrap(),
+        "#settings-extras must sit outside <form id=\"runtime-settings\">"
+    );
 }
 
 #[test]

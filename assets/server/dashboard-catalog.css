@@ -27,6 +27,84 @@
   color: var(--caution);
 }
 
+/* Global plugin attention strip and Linux capability permission notice. */
+.plugin-attention,
+.capability-warning {
+  width: calc(100% - 2 * var(--gutter));
+  max-width: calc(var(--max) - 2 * var(--gutter));
+  margin: var(--space-3) auto 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--fg);
+  font-size: var(--step--1);
+  background: var(--bg-raised);
+  border: var(--hair) solid var(--rule-strong);
+  border-left: 3px solid var(--caution);
+  border-radius: var(--radius);
+}
+
+.plugin-attention[hidden],
+.capability-warning[hidden] {
+  display: none;
+}
+
+.plugin-attention p,
+.capability-warning p {
+  margin: 0;
+}
+
+.plugin-attention strong,
+.capability-warning strong {
+  color: var(--caution);
+}
+
+.plugin-attention__link {
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.nav-attention {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.15rem;
+  padding: 0 0.3rem;
+  color: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  background: var(--caution);
+  border-radius: var(--radius);
+}
+
+.nav-attention[hidden] {
+  display: none;
+}
+
+.catalog-outcome__action {
+  margin-top: var(--space-2);
+}
+
+.catalog-dependents {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+  color: var(--fg-dim);
+}
+
+.catalog-sources__dirty-hint {
+  color: var(--caution);
+  margin-bottom: var(--space-2);
+}
+
+.results > .catalog-notice {
+  grid-column: 1 / -1;
+  margin: var(--space-2) 0;
+}
+
+.results > .catalog-notice:first-child {
+  margin-top: 0;
+}
+
 .catalog-source-row__flags {
   display: flex;
   flex-wrap: wrap;

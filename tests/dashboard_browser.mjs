@@ -214,6 +214,12 @@ for (const theme of ['dark', 'light']) {
   const drawer = page.locator('dialog.tool-details');
   check(await drawer.locator('.tool-status').textContent() === 'Blocked', `${theme}: Details must show the blocked status`);
   check(await drawer.locator('.tool-dependency[data-satisfied="false"]').count() > 0, `${theme}: Details must list the unmet requirement`);
+  check(await drawer.locator('a[href="/plugins"]').count() > 0, `${theme}: Details must link to Review in Plugins for unmet requirements`);
+  check(await card('fixture-v2-blocked').locator('.tool-card__blocker').isVisible(), `${theme}: blocked card must show 1-line blocker summary`);
+  check(await card('fixture-v2-blocked').locator('a[href="/plugins"]').count() === 1, `${theme}: blocked card must show Review in Plugins link`);
+  check((await card('fixture').locator('.tool-card__blocker').textContent()) === 'Needs a 2.0 update from the catalog',
+    `${theme}: legacy card must format needs-2.0-update cleanly`);
+  check(await card('fixture').locator('a[href="/plugins"]').count() === 0, `${theme}: legacy card must not show Review in Plugins link`);
   check(await page.locator('[data-tool-action="start"], [data-tool-action="stop"], [data-tool-action="restart"], [data-tool-action="logs"], [data-tool-action="data"]').count() === 0,
     `${theme}: no service controls`);
   check(await page.locator('section.plugins').count() === 0, `${theme}: /tools must not render the Plugins section`);
@@ -251,7 +257,10 @@ for (const theme of ['dark', 'light']) {
   const labels = { running: 'Ready', blocked: 'Blocked', untrusted: 'Untrusted', disabled: 'Disabled', invalid: 'Invalid' };
   const tools = Object.keys(labels).map((status) => ({
     ...base, id: `status-${status}`, name: `web ${status}`, status,
+    fixture: false, status_detail: null,
     trusted: status !== 'untrusted', enabled: status !== 'disabled',
+    requires: [{ id: 'field:vosu.osu.beatmap', version: '^1', satisfied: status !== 'blocked' }],
+    optional: [{ id: 'action:test.run', version: '^1', satisfied: true }],
   }));
   await page.route('**/api/tools', (route) => route.fulfill({ json: { tools } }));
   await page.reload();
@@ -261,6 +270,12 @@ for (const theme of ['dark', 'light']) {
     check(await card.locator('.tool-card__status > span').nth(1).textContent() === labels[view.status], `${view.id}: expected ${labels[view.status]}`);
     check(await card.getAttribute('data-status') === view.status, `${view.id}: raw status changed`);
   }
+  // B2: trust confirmation modal formats capabilities one per line.
+  await page.locator('#tools-root > [data-tool-id="status-untrusted"] [data-tool-action="trust"]').click();
+  const confirmText = await page.locator('#confirm-dialog .confirm-description').textContent();
+  check(confirmText.includes('\n• Read data · vosu.osu.beatmap') && confirmText.includes('\n• Run action · test.run'),
+    `trust modal must format capabilities one per line, got ${JSON.stringify(confirmText)}`);
+  await page.locator('#confirm-dialog [value="cancel"]').click();
   await context.close();
 }
 
@@ -443,9 +458,25 @@ for (const [width, reducedMotion] of [[390, 'no-preference'], [1280, 'no-prefere
   const failed = await settle(() => document.querySelector('[data-status-cell="client"] .status-value').textContent.includes('PID 404'), 'summaries unavailable');
   check(failed.client === 'stable 2026.1 · PID 404' && failed.poll === null, `status: failed summaries ${JSON.stringify(failed)}`);
   // Detach: nothing from the previous poll remains.
-  scene = { status: { available: true, connections: {}, instances: [] }, sessions: { sessions: [] } };
+  scene = { status: { available: true, connections: {}, instances: [], capability_warning: 'Missing CAP_SYS_PTRACE permission.' }, sessions: { sessions: [] } };
   const detached = await settle(() => document.querySelector('[data-status-cell="client"]').hidden, 'detached');
   check(detached.client === null && detached.poll === null && detached.attachment.startsWith('Not detected'), `status: detach ${JSON.stringify(detached)}`);
+  const capBanner = page.locator('#capability-warning');
+  await capBanner.waitFor({ state: 'visible', timeout: 6000 }).catch(() => {});
+  const capText = await capBanner.textContent();
+  check(await capBanner.isVisible() && capText.includes('CAP_SYS_PTRACE') && capText.includes('vosu --setup'),
+    `status: capability_warning must show actionable banner, got ${JSON.stringify(capText)}`);
+  scene = { status: { available: true, connections: {}, instances: [] }, sessions: { sessions: [] } };
+  const capCleared = await page.waitForFunction(() => document.querySelector('#capability-warning')?.hidden === true, null, { timeout: 6000 }).then(() => true, () => false);
+  check(capCleared, 'status: clearing capability_warning must hide the banner');
+  // M1: status values keep sentence case while status keys stay uppercase.
+  const typography = await page.evaluate(() => ({
+    key: getComputedStyle(document.querySelector('.status-cell:not([hidden]) .status-key:not(.status-key--name)') ?? document.querySelector('.status-key')).textTransform,
+    value: getComputedStyle(document.querySelector('#attachment-status')).textTransform,
+    copyTitle: document.querySelector('.counter-card__url')?.title ?? '',
+  }));
+  check(typography.value === 'none', `M1: status-value must not force uppercase, got ${JSON.stringify(typography)}`);
+  check(typography.copyTitle.includes('Shift+Click to open in a new tab'), `M5: Copy URL title must hint Shift+Click, got ${JSON.stringify(typography.copyTitle)}`);
   check(sockets.length === 0, `status: the dashboard must open no state subscription ${JSON.stringify(sockets)}`);
   await context.close();
 }
@@ -542,7 +573,49 @@ async function openRouted(path, routes) {
   await install.click();
   await requested;
   check(updates.length === 1 && JSON.parse(updates[0] ?? '{}').consent === true, `update: consent must send one consenting request ${JSON.stringify(updates)}`);
+  await page.waitForFunction(() => document.querySelector('#toast .toast__message')?.textContent === 'vosu is already up to date.', null, { timeout: 4000 }).catch(() => {});
+  check((await page.locator('#toast .toast__message').textContent()) === 'vosu is already up to date.',
+    'update: latest status must notify user accurately');
+  check(await page.locator('#update-notice').isHidden() && await page.locator('.status-update').isHidden(),
+    'update: latest status must hide notice and chip');
   await page.screenshot({ path: `${evidence}/update-notice.png`, clip: { x: 0, y: 0, width: 1280, height: 260 } });
+  await context.close();
+}
+
+// Audit A #1: noFiles warning and updated restart polling in dashboard-update.js.
+{
+  let mode = 'noFiles';
+  let statusCalls = 0;
+  const { context, page } = await openRouted('/', [
+    [`${DASHBOARD}/api/dashboard/status`, (route) => {
+      statusCalls += 1;
+      if (mode === 'restarting' && statusCalls === 1) return route.abort('connectionrefused');
+      return route.fulfill({ json: { available: true, connections: {}, instances: [], update: { version: '9.2.0', major: false, release_url: null } } });
+    }],
+    [`${DASHBOARD}/api/runUpdates`, (route) => route.fulfill({ json: { status: mode === 'noFiles' ? 'noFiles' : 'updated' } })],
+  ]);
+  await page.waitForFunction(() => document.querySelector('#update-notice')?.dataset.version === '9.2.0', null, { timeout: 6000 });
+  await page.locator('#update-notice [data-action="app-update"]').click();
+  const noFilesToast = await page.waitForFunction(
+    () => document.querySelector('#toast .toast__message')?.textContent === 'No update package found for this platform.',
+    null, { timeout: 5000 },
+  ).then(() => true, () => false);
+  check(noFilesToast && (await page.locator('#toast').getAttribute('data-tone')) === 'warn',
+    'update: noFiles must show a warn toast');
+  mode = 'restarting';
+  statusCalls = 0;
+  await page.locator('#update-notice [data-action="app-update"]').click();
+  const restarting = await page.waitForFunction(
+    () => document.querySelector('#toast .toast__message')?.textContent === 'Installing update and restarting vosu…',
+    null, { timeout: 5000 },
+  ).then(() => true, () => false);
+  check(restarting, 'update: updated status must show restarting toast');
+  const restarted = await page.waitForFunction(
+    () => document.querySelector('#toast .toast__message')?.textContent === 'vosu has restarted.',
+    null, { timeout: 8000 },
+  ).then(() => true, () => false);
+  check(restarted && (await page.locator('#toast .toast__action').textContent()) === 'Reload',
+    'update: restart polling must notify and offer Reload once daemon responds');
   await context.close();
 }
 
@@ -622,17 +695,247 @@ async function openRouted(path, routes) {
       const alert = [...document.querySelectorAll('.empty-state[role="alert"]')].find((element) => element.querySelector('h2')?.textContent === "Couldn't load settings");
       return {
         form: Boolean(document.querySelector('#runtime-settings')),
+        sources: Boolean(document.querySelector('#catalog-sources')),
+        pluginPointer: Boolean(document.querySelector('#plugin-settings')),
         message: alert?.querySelector('p')?.textContent ?? null,
         retry: alert?.querySelector('a')?.getAttribute('href') ?? null,
       };
     });
     report.settings[`failure ${label}`] = failure;
     check(alerted && !failure.form && failure.retry === '/settings', `settings (${label}): a failed read must replace the form with a retry alert ${JSON.stringify(failure)}`);
+    check(failure.sources && failure.pluginPointer, `settings (${label}): Catalog sources and Plugin settings must survive /api/settings failure ${JSON.stringify(failure)}`);
     if (label === '500') check(failure.message === 'settings store unavailable', `settings: the alert names the error ${JSON.stringify(failure)}`);
     check(saves.length === 0, `settings (${label}): a failed read must save nothing ${JSON.stringify(saves)}`);
     if (label === '500') await page.screenshot({ path: `${evidence}/settings-load-failure.png` });
     await context.close();
   }
+}
+
+// UX audit checks: B3 attention badge/banner, B4 catalog in-process plugin
+// names & has_settings gating, H1 searchable Plugin settings, H3a/H3b/H4/H5.
+{
+  // B3: post-install outcome includes "Review in Plugins" when approval_required.
+  {
+    const { context, page } = await openRouted('/tools', [
+      [`${DASHBOARD}/api/catalog/entries`, (route) => route.fulfill({
+        json: { fetched: true, entries: [{ kind: 'tool', id: 'demo.needs', name: 'Needs Approval Tool', version: '1.0.0', source: 'user/catalog', official: false, host_supported: true, target_supported: true }] },
+      })],
+      [`${DASHBOARD}/api/catalog/sources`, (route) => route.fulfill({ json: { sources: [{ source: 'user/catalog', enabled: true, official: false, trusted: false, status: 'ok', entries: 1 }] } })],
+      [`${DASHBOARD}/api/catalog/install`, (route) => route.fulfill({
+        json: { plan_id: 'plan-1', errors: [], adds: [{ id: 'demo.plugin', name: 'Demo Plugin', kind: 'plugin', version: '1.0.0', source: 'user/catalog', reason: 'dependency', native: true, runtime: 'process', trust: 'user', needs_approval: false }] },
+      })],
+      [`${DASHBOARD}/api/catalog/plans/plan-1/confirm`, (route) => route.fulfill({ json: { job_id: 'job-1' } })],
+      [`${DASHBOARD}/api/catalog/jobs/job-1`, (route) => route.fulfill({ json: { status: 'completed', phase: 'done' } })],
+      [`${DASHBOARD}/api/catalog/status`, (route) => route.fulfill({ json: { load_reports: [{ kind: 'plugin', id: 'demo.plugin', status: 'approval_required' }], pending_restart: [], restart_required: [], disabled: [] } })],
+    ]);
+    const entry = page.locator('.tools-catalog [data-catalog-entry="demo.needs"]');
+    await entry.waitFor({ timeout: 6000 });
+    await entry.getByRole('button', { name: /^Install/ }).click();
+    const dialog = page.locator('dialog.catalog-plan[open]');
+    await dialog.waitFor({ timeout: 6000 });
+    check((await dialog.textContent()).includes('Demo Plugin'), 'H5: install plan must display human name alongside ID');
+    await dialog.getByRole('button', { name: /^Install/ }).click();
+    const reviewLink = dialog.locator('.catalog-outcome a[href="/plugins"]');
+    await reviewLink.waitFor({ timeout: 6000 });
+    check((await reviewLink.textContent()) === 'Review in Plugins', 'B3: approval_required install outcome must include Review in Plugins link');
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await context.close();
+  }
+
+  // B3: global plugin attention indicator & banner across tabs, clears when resolved.
+  let pluginState = 'approval_required';
+  const { context, page } = await openRouted('/', [
+    [`${DASHBOARD}/api/plugins`, (route) => route.fulfill({ json: { plugins: [{ id: 'acme.wait', name: 'Wait Plugin', runtime: 'process', trust: 'user', state: pluginState }] } })],
+    [`${DASHBOARD}/api/catalog/status`, (route) => route.fulfill({ json: { load_reports: [], pending_restart: [], restart_required: [], disabled: [] } })],
+  ]);
+  const badgeVisible = await page.waitForFunction(() => document.querySelector('[data-attention="plugins"]')?.textContent === '1', null, { timeout: 5000 }).then(() => true, () => false);
+  check(badgeVisible && await page.locator('#plugin-attention a[href="/plugins"]').isVisible(),
+    'B3: attention badge and global banner must show when a plugin requires approval');
+  pluginState = 'running';
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('vosu:catalog-changed')));
+  const badgeCleared = await page.waitForFunction(() => document.querySelector('[data-attention="plugins"]')?.hidden === true
+    && document.querySelector('#plugin-attention')?.hidden === true, null, { timeout: 5000 }).then(() => true, () => false);
+  check(badgeCleared, 'B3: attention badge and banner must clear when plugins are healthy');
+  await context.close();
+}
+
+{
+  // B4 & H5: catalog in-process display names, has_settings gating, empty-state copy,
+  // too_large Settings link, and 409 uninstall dependents list.
+  const { context, page } = await openRouted('/plugins', [
+    [`${DASHBOARD}/api/plugins`, (route) => route.fulfill({
+      json: {
+        plugins: [
+          { id: 'vosu.osu', name: 'osu!', version: '2.0.0', runtime: 'in-process', trust: 'bundled', state: 'running', has_settings: true },
+          { id: 'acme.alpha', name: 'Alpha Helper', version: '1.2.0', runtime: 'in-process', source: 'catalog', state: 'running', has_settings: true },
+          { id: 'acme.beta', name: 'Beta Silent', version: '1.0.0', runtime: 'in-process', source: 'catalog', state: 'running', has_settings: false },
+        ],
+      },
+    })],
+    [`${DASHBOARD}/api/catalog/installed`, (route) => route.fulfill({
+      json: {
+        packages: [
+          { kind: 'plugin', id: 'acme.alpha', version: '1.2.0', source: '18-lab-dev/vosu-plugins', official: true, installed_for: 'requested', runtime: 'in-process', approved: true },
+          { kind: 'plugin', id: 'acme.beta', version: '1.0.0', source: '18-lab-dev/vosu-plugins', official: true, installed_for: 'requested', runtime: 'in-process', approved: true },
+        ],
+      },
+    })],
+    [`${DASHBOARD}/api/catalog/status`, (route) => route.fulfill({ json: { load_reports: [{ kind: 'plugin', id: 'acme.alpha', status: 'loaded' }, { kind: 'plugin', id: 'acme.beta', status: 'loaded' }], pending_restart: [], restart_required: [], disabled: [] } })],
+    [`${DASHBOARD}/api/catalog/sources`, (route) => route.fulfill({ json: { sources: [{ source: '18-lab-dev/vosu-plugins', enabled: true, official: true, trusted: true, status: 'ok', entries: 1 }] } })],
+    [`${DASHBOARD}/api/catalog/entries`, (route) => route.fulfill({
+      json: {
+        fetched: true,
+        entries: [{ kind: 'plugin', id: 'acme.huge', name: 'Huge Plugin', version: '1.0.0', source: '18-lab-dev/vosu-plugins', official: true, runtime: 'process', host_supported: true, target_supported: true, too_large: true }],
+      },
+    })],
+    [`${DASHBOARD}/api/catalog/uninstall/preview`, (route) => route.fulfill({
+      status: 409,
+      json: {
+        error: 'acme.alpha is still required by demo.tool',
+        detail: { dependents: [{ kind: 'tool', id: 'demo.tool', capability: 'field:acme.alpha', range: '^1' }] },
+      },
+    })],
+  ]);
+  const alphaRow = page.locator('[data-catalog-plugin="acme.alpha"]');
+  const betaRow = page.locator('[data-catalog-plugin="acme.beta"]');
+  await alphaRow.waitFor({ timeout: 6000 });
+  check(await page.locator('[data-plugin-id="acme.alpha"]').count() === 1 && await page.locator('[data-plugin-id="acme.beta"]').count() === 1,
+    'B4: catalog in-process plugins in /api/plugins must not double-render');
+  check((await alphaRow.locator('.plugin-row__name').textContent()) === 'Alpha Helper'
+    && (await alphaRow.locator('.plugin-row__id').textContent()) === 'acme.alpha',
+    'B4: catalog plugin row must display human name with secondary monospaced ID');
+  check(await alphaRow.locator('[data-plugin-action="settings"]').count() === 1
+    && await betaRow.locator('[data-plugin-action="settings"]').count() === 0,
+    'B4: Settings button must be gated on has_settings === true');
+  check(await page.locator('[data-catalog-entry="acme.huge"] a[href="/settings"]').count() === 1,
+    'H5: oversized catalog entry must link Settings to /settings');
+  await alphaRow.getByRole('button', { name: 'Uninstall Alpha Helper' }).click();
+  const depText = await page.locator('dialog.catalog-uninstall .catalog-dependents').textContent();
+  check(depText.includes('demo.tool') && depText.includes('field:acme.alpha'),
+    `H5: 409 uninstall must list structured dependents, got ${JSON.stringify(depText)}`);
+  await page.locator('dialog.catalog-uninstall').getByRole('button', { name: 'Close' }).click();
+  await context.close();
+}
+
+{
+  // B4 empty-state copy when bundled plugins exist.
+  const { context, page } = await openRouted('/plugins', [
+    [`${DASHBOARD}/api/plugins`, (route) => route.fulfill({ json: { plugins: [{ id: 'vosu.osu', name: 'osu!', runtime: 'in-process', trust: 'bundled', state: 'running', has_settings: true }] } })],
+    [`${DASHBOARD}/api/catalog/installed`, (route) => route.fulfill({ json: { packages: [] } })],
+  ]);
+  const emptyText = await page.waitForFunction(() => document.querySelector('section.plugins .tools-loading')?.textContent?.includes('No additional plugins installed.'), null, { timeout: 6000 }).then(() => true, () => false);
+  check(emptyText, 'B4: empty state with bundled plugins must say "No additional plugins installed."');
+  await context.close();
+}
+
+{
+  // H3a: searching "invalid" on /tools must not match available catalog entries.
+  const { context, page } = await openRouted('/tools', [
+    [`${DASHBOARD}/api/catalog/entries`, (route) => route.fulfill({
+      json: { fetched: true, entries: [{ kind: 'tool', id: 'demo.clean', name: 'Clean Tool', summary: 'Healthy web tool', version: '1.0.0', source: '18-lab-dev/vosu-tools', official: true, host_supported: true, target_supported: true }] },
+    })],
+    [`${DASHBOARD}/api/catalog/sources`, (route) => route.fulfill({ json: { sources: [{ source: '18-lab-dev/vosu-tools', enabled: true, official: true, trusted: true, status: 'ok', entries: 1 }] } })],
+  ]);
+  await page.locator('.tools-catalog [data-catalog-entry="demo.clean"]').waitFor({ timeout: 6000 });
+  await page.locator('#counter-search').fill('invalid');
+  check(await page.locator('.tools-catalog [data-catalog-entry="demo.clean"]').count() === 0,
+    'H3a: searching "invalid" on /tools must not match valid catalog entries');
+  await context.close();
+}
+
+{
+  // H3b: Available decouples catalog-v2 overlays from community catalog failure
+  // and keeps official cards above the community disclosure with accurate count.
+  let releaseCommunity;
+  const communityGate = new Promise((resolve) => { releaseCommunity = resolve; });
+  const { context, page } = await openRouted('/available', [
+    [`${DASHBOARD}/api/counters/search/?source=available`, async (route) => {
+      await communityGate;
+      return route.fulfill({ status: 502, body: 'community down' });
+    }],
+    [`${DASHBOARD}/api/catalog/entries`, (route) => route.fulfill({
+      json: { fetched: true, entries: [{ kind: 'overlay', id: 'official.hud', name: 'Official HUD', version: '1.0.0', source: '18-lab-dev/vosu-overlays', official: true, host_supported: true, target_supported: true }] },
+    })],
+    [`${DASHBOARD}/api/catalog/sources`, (route) => route.fulfill({ json: { sources: [{ source: '18-lab-dev/vosu-overlays', enabled: true, official: true, trusted: true, status: 'ok', entries: 1 }] } })],
+  ]);
+  await page.locator('.catalog-card--source[data-source-overlay="official.hud"]').waitFor({ timeout: 6000 });
+  // Typing and clearing search before community finishes must not duplicate .catalog-notice.
+  await page.locator('#counter-search').fill('hud');
+  await page.locator('#counter-search').fill('');
+  check(await page.locator('.catalog-notice').count() === 1,
+    'H3b: clearing search before community load finishes must not duplicate .catalog-notice');
+  releaseCommunity();
+  await page.locator('.catalog-unavailable').waitFor({ timeout: 6000 });
+  const order = await page.evaluate(() => {
+    const kids = [...document.querySelector('#counter-results').children];
+    return {
+      officialIdx: kids.findIndex((el) => el.matches('.catalog-card--source')),
+      noticeIdx: kids.findIndex((el) => el.matches('.catalog-notice')),
+      alertIdx: kids.findIndex((el) => el.matches('.catalog-unavailable')),
+      notices: document.querySelectorAll('.catalog-notice').length,
+      count: document.querySelector('[data-count="available"]')?.textContent?.trim(),
+    };
+  });
+  check(order.officialIdx === 0 && order.noticeIdx > order.officialIdx && order.alertIdx > order.noticeIdx && order.notices === 1,
+    `H3b: official overlays must sit above .catalog-notice and community alert below it ${JSON.stringify(order)}`);
+  check(order.count === '1', `H3b: available count must equal official count without double-counting, got ${JSON.stringify(order)}`);
+  await context.close();
+}
+
+{
+  // H1 & H4: searchable Plugin settings pointer; Catalog sources Save disabled
+  // when clean, dirty hint on edit, Enter saves, pending_restart toast persists.
+  let savedPayloads = [];
+  const { context, page } = await openRouted('/settings', [
+    [`${DASHBOARD}/api/catalog/sources`, (route) => {
+      if (route.request().method() === 'POST') {
+        savedPayloads.push(route.request().postData());
+        return route.fulfill({ json: { sources: [], revocation: { pending_restart: ['acme.echo'], approvals_cleared: [] } } });
+      }
+      return route.fulfill({
+        json: {
+          sources: [
+            { source: 'https://example.invalid/catalog-v2.json', enabled: true, official: false, trusted: false, private_network: false, has_credential: false, form: 'static', status: 'ok', entries: 0, order: 0 },
+          ],
+        },
+      });
+    }],
+  ]);
+  await page.locator('#catalog-sources .catalog-source-row').first().waitFor({ timeout: 6000 });
+  // H1: search finds Plugin settings for osu! / poll rate / vosulay.
+  await page.locator('#counter-search').fill('poll rate');
+  check(await page.locator('#plugin-settings').isVisible(), 'H1: searching "poll rate" must match Plugin settings');
+  await page.locator('#counter-search').fill('vosulay');
+  check(await page.locator('#plugin-settings').isVisible(), 'H1: searching "vosulay" must match Plugin settings');
+  await page.locator('#counter-search').fill('');
+  // H4: Save disabled when clean; editing enables Save, shows dirty hint, Enter submits.
+  const saveBtn = page.locator('#catalog-sources').getByRole('button', { name: 'Save', exact: true });
+  check(await saveBtn.isDisabled(), 'H4: Catalog sources Save button must start disabled when clean');
+  const sourceRow = page.locator('#catalog-sources .catalog-source-row').first();
+  const sourceInput = sourceRow.locator('input[type="text"]');
+  const trustSwitch = sourceRow.getByRole('switch', { name: 'Trust https://example.invalid/catalog-v2.json' });
+  const credBtn = sourceRow.getByRole('button', { name: 'Credential for https://example.invalid/catalog-v2.json' });
+  await sourceInput.fill('https://example.invalid/next-catalog-v2.json');
+  check(!await saveBtn.isDisabled(), 'H4: Catalog sources Save button must enable when dirty');
+  check(await trustSwitch.isDisabled() && await credBtn.isDisabled(),
+    'H4: row trust and credential controls must disable while dirty');
+  check(await page.locator('#catalog-sources .catalog-sources__dirty-hint').isVisible(),
+    'H4: dirty hint must explain why row trust/credential controls are disabled');
+  // Reverting an edit back to the saved source must re-enable row controls.
+  await sourceInput.fill('https://example.invalid/catalog-v2.json');
+  check(await saveBtn.isDisabled() && !await trustSwitch.isDisabled() && !await credBtn.isDisabled(),
+    'H4: reverting a source edit must disable Save and re-enable trust and credential controls');
+  await sourceInput.fill('https://example.invalid/next-catalog-v2.json');
+  await sourceInput.press('Enter');
+  const persisted = await page.waitForFunction(
+    () => document.querySelector('#toast .toast__message')?.textContent?.includes('restart vosu'),
+    null, { timeout: 6000 },
+  ).then(() => true, () => false);
+  check(persisted && savedPayloads.length === 1 && (await page.locator('#toast').getAttribute('data-tone')) === 'info',
+    'H4: Enter in source input must save and keep pending_restart toast persistent with info tone');
+  await page.waitForTimeout(3600);
+  check(await page.locator('#toast').isVisible(), 'H4: pending_restart toast on Save must not auto-dismiss after 3.2s');
+  await context.close();
 }
 
 await browser.close();

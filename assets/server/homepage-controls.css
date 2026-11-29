@@ -119,7 +119,8 @@ textarea.setting-value,
    order, beside the form, which fills the rest so it ends where the search
    field does. Sticky offsets follow the pinned header's live height
    (--header-h, set by homepage.js). */
-.results:has(> .settings) {
+.results:has(> .settings),
+.results:has(> .settings-body) {
   display: grid;
   grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr);
   gap: var(--space-6);
@@ -156,7 +157,8 @@ textarea.setting-value,
 }
 
 @media (max-width: 64rem) {
-  .results:has(> .settings) {
+  .results:has(> .settings),
+  .results:has(> .settings-body) {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -169,44 +171,52 @@ textarea.setting-value,
    flow into balanced columns, numbered top to bottom, instead of one narrow
    column beside empty space. */
 @media (min-width: 90rem) {
-  .results:has(> .settings) {
+  .results:has(> .settings),
+  .results:has(> .settings-body) {
     grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr);
   }
 
-  #runtime-settings.settings {
+  #runtime-settings.settings,
+  .settings-extras {
     display: block;
     width: 100%;
     columns: 2 24rem;
     column-gap: var(--space-5);
   }
 
-  #runtime-settings > .settings-empty {
+  #runtime-settings > .settings-empty,
+  .settings-body > .settings-empty {
     column-span: all;
     margin-bottom: var(--space-5);
   }
 
-  #runtime-settings > .settings-group {
+  #runtime-settings > .settings-group,
+  .settings-extras > .settings-group {
     display: block;
     margin-bottom: var(--space-5);
     break-inside: avoid;
   }
 
   /* Half-width groups: fields take at most 45% so the copy keeps a readable measure. */
-  #runtime-settings .settings-item:not(:has(.settings-item__control > input[type="checkbox"]:only-child), .settings-item--stacked) {
+  .settings-body .settings-item:not(:has(.settings-item__control > input[type="checkbox"]:only-child), .settings-item--stacked) {
     grid-template-columns: minmax(0, 1fr) minmax(7rem, 45%);
   }
 }
 
 @media (min-width: 150rem) {
-  #runtime-settings.settings {
+  #runtime-settings.settings,
+  .settings-extras {
     columns: 3 24rem;
   }
 }
 
-.settings {
+.settings,
+.settings-body,
+.settings-extras {
   display: grid;
   gap: var(--space-5);
   width: 100%;
+  min-width: 0;
 }
 
 .inline-counter-settings h2 {
@@ -531,13 +541,18 @@ textarea.setting-value,
   }
 }
 
-/* A failed catalog: one line with Retry; per-source errors in Details. */
+/* A failed catalog: calm caution strip with Retry; per-source errors in Details. */
 .catalog-failures {
   display: grid;
   gap: var(--space-1);
   margin: 0;
-  color: var(--danger);
+  padding: var(--space-2) var(--space-3);
+  color: var(--fg);
   font-size: var(--step--1);
+  background: var(--bg-raised);
+  border: var(--hair) solid var(--rule-strong);
+  border-left: 3px solid var(--caution);
+  border-radius: var(--radius);
   overflow-wrap: anywhere;
 }
 
@@ -939,6 +954,10 @@ dialog[data-stacked]::backdrop {
   border-left-color: var(--ok);
 }
 
+.toast[data-tone="warn"] {
+  border-left-color: var(--caution);
+}
+
 .toast[data-tone="error"] {
   color: var(--fg);
   border-color: var(--danger);
@@ -1157,6 +1176,21 @@ dialog[data-stacked]::backdrop {
   text-overflow: ellipsis;
 }
 
+.tool-card__blocker {
+  margin: 0;
+  overflow: hidden;
+  color: var(--caution);
+  font-size: var(--step--1);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tool-dependencies__block {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
 .badge[data-source="dev"] {
   color: var(--note);
   border-color: var(--note);
@@ -1174,6 +1208,10 @@ dialog[data-stacked]::backdrop {
   align-items: center;
   color: var(--fg);
   font-size: var(--step--2);
+}
+
+.tool-status[data-status="running"] {
+  color: var(--ok);
 }
 
 .tool-status[data-status="failed"],

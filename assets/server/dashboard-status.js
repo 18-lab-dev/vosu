@@ -65,8 +65,36 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
   if (!header) return;
   const clientCell = document.querySelector('[data-status-cell="client"]');
   const pollCell = document.querySelector('[data-status-cell="poll"]');
+  const warningBanner = document.createElement('div');
+  warningBanner.id = 'capability-warning';
+  warningBanner.className = 'capability-warning';
+  warningBanner.setAttribute('role', 'status');
+  warningBanner.hidden = true;
+  document.querySelector('#update-notice')?.after(warningBanner);
+  let lastWarning = '';
   let timer = 0;
   let inFlight = false;
+  function renderCapabilityWarning(warning) {
+    const raw = text(warning);
+    if (!raw) {
+      if (lastWarning) {
+        lastWarning = '';
+        warningBanner.replaceChildren();
+        warningBanner.hidden = true;
+      }
+      return;
+    }
+    const hint = raw.includes('vosu --setup') ? '' : ' Run `vosu --setup` and restart vosu.';
+    const message = `${raw}${hint}`;
+    if (message === lastWarning) return;
+    lastWarning = message;
+    const line = document.createElement('p');
+    const title = document.createElement('strong');
+    title.textContent = 'Memory reading permission needed: ';
+    line.append(title, message);
+    warningBanner.replaceChildren(line);
+    warningBanner.hidden = false;
+  }
   // Rewriting identical text would make some screen readers re-announce the
   // live region every two seconds.
   function setText(element, value, title = value) {
@@ -89,6 +117,7 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
     setCell(pollCell, '');
   }
   function render(status, sessions) {
+    renderCapabilityWarning(status.capability_warning);
     const instances = Array.isArray(status.instances) ? status.instances : [];
     if (status.available === false) {
       showUnavailable();

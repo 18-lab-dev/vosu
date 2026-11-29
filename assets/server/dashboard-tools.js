@@ -33,8 +33,23 @@ const BUSY_LABELS = {
 };
 // `status_detail` of a package with only the 1.x `tool.toml`.
 const LEGACY_DETAIL = 'needs-2.0-update';
+const LEGACY_MESSAGE = 'Needs a 2.0 update from the catalog';
 const AUTHORING_DOCS = 'https://github.com/18-lab-dev/vosu/blob/main/docs/tools/protocol.md';
 const POLL_MS = 3000;
+
+function formatDetail(detail) {
+  if (!detail) return '';
+  return detail === LEGACY_DETAIL ? LEGACY_MESSAGE : String(detail);
+}
+
+function formatCapability(id) {
+  const value = String(id ?? '');
+  if (value.startsWith('field:')) return `Read data · ${value.slice(6)}`;
+  if (value.startsWith('action:')) return `Run action · ${value.slice(7)}`;
+  if (value.startsWith('game:')) return `Game support · ${value.slice(5)}`;
+  if (value.startsWith('resource:')) return `Read resource · ${value.slice(9)}`;
+  return value;
+}
 
 function el(tag, { className, text, attrs } = {}, ...children) {
   const node = document.createElement(tag);
@@ -108,7 +123,7 @@ export function mountTools({
   const catalog = mountCatalogBrowser({
     anchor: root, kind: 'tool', includeOffers: false, includeInstalled: true,
     requestJson, notify, errorText, setBusy, rovingGrid,
-    matches: (entry, query) => matches(entry, tokensOf(query)),
+    matches: (entry, query) => catalogMatches(entry, tokensOf(query)),
   });
   // A catalog install/uninstall changes the installed cards and the open
   // drawer's Uninstall action.
@@ -128,6 +143,16 @@ export function mountTools({
     return tokens.every((token) => text.includes(token));
   }
 
+  // Available catalog entries have no installed status; matching them through
+  // `cardStatus()` would evaluate `undefined` to "Invalid".
+  function catalogMatches(entry, tokens) {
+    if (tokens.length === 0) return true;
+    const text = [
+      entry.name, entry.id, entry.summary, entry.description, entry.author, entry.source, entry.kind,
+    ].map((value) => String(value ?? '').toLocaleLowerCase()).join(' ');
+    return tokens.every((token) => text.includes(token));
+  }
+
   function idList(items, render, empty) {
     if (items.length === 0) return document.createTextNode(empty);
     return el('ul', {}, ...items.map(render));
@@ -140,7 +165,8 @@ export function mountTools({
       text: STATUS_LABELS[status] ?? status,
       attrs: { 'data-status': status },
     }));
-    if (view.status_detail) value.append(el('span', { className: 'tool-detail', text: view.status_detail }));
+    const detail = formatDetail(view.status_detail);
+    if (detail) value.append(el('span', { className: 'tool-detail', text: detail }));
     return value;
   }
 
@@ -189,18 +215,32 @@ export function mountTools({
     card.append(el('div', { className: 'tool-card__top' }, cardIcon(name, view.icon_url),
       el('div', { className: 'tool-card__head' }, title, line)));
 
+    const legacy = view.status_detail === LEGACY_DETAIL;
+    if (status === 'blocked') {
+      const reason = formatDetail(view.status_detail) || 'Waiting for a required plugin';
+      card.append(el('p', { className: 'tool-card__blocker', text: reason, attrs: { title: reason } }));
+    } else if (legacy) {
+      card.append(el('p', { className: 'tool-card__blocker', text: LEGACY_MESSAGE, attrs: { title: LEGACY_MESSAGE } }));
+    }
+
     const actions = el('div', { className: 'tool-card__actions' });
     // A 1.x package can only be updated to 2.0; vosu refuses every action.
-    const legacy = view.status_detail === LEGACY_DETAIL;
     if (!view.trusted && !view.fixture && status !== 'invalid' && !legacy) {
       actions.append(actionButton('Trust…', 'trust', { primary: true, describe: `Trust ${name}` }));
     }
     // A disabled tool's next step is Enable. Open appears once the tool is
-    // servable; a blocked tool's Details names the unmet requirement.
+    // servable; a blocked tool's card and Details link directly to Plugins.
     const enable = !view.enabled && view.trusted && status !== 'invalid' && !legacy;
     if (enable) actions.append(actionButton('Enable', 'enable', { primary: true, describe: `Enable ${name}` }));
     if (view.ui_url && status === 'running') {
       actions.append(actionButton('Open', 'launch', { primary: true, describe: `Open ${name} in a new tab` }));
+    }
+    if (status === 'blocked' && !legacy) {
+      actions.append(el('a', {
+        className: 'button',
+        text: 'Review in Plugins',
+        attrs: { href: '/plugins', 'data-tool-action': 'review-plugins', 'aria-label': `Review plugins for ${name}` },
+      }));
     }
     if (view.has_settings) {
       actions.append(actionButton('Settings', 'settings', { describe: `Settings for ${name}` }));
@@ -213,6 +253,7 @@ export function mountTools({
   function detailsContent(view) {
     const name = view.name || view.id;
     const status = statusOf(view);
+    const legacy = view.status_detail === LEGACY_DETAIL;
     const homepage = absoluteHttpUrl(view.homepage);
     const facts = el('dl', { className: 'v-facts' });
     const add = (label, value) => { if (value !== null && value !== undefined) facts.append(el('dt', { text: label }), el('dd', {}, value)); };
@@ -220,7 +261,15 @@ export function mountTools({
     add('Version', view.version ? `v${view.version}` : null);
     add('Author', view.author || null);
     add('Source', sourceLabel(view) ?? null);
-    add('Requires', idList(list(view.requires), dependency, 'Nothing'));
+    const requires = list(view.requires);
+    const hasUnmet = requires.some((requirement) => !requirement.satisfied);
+    if (hasUnmet && !legacy) {
+      add('Requires', el('div', { className: 'tool-dependencies__block' },
+        idList(requires, dependency, 'Nothing'),
+        el('a', { className: 'button button--sm', text: 'Review in Plugins', attrs: { href: '/plugins' } })));
+    } else {
+      add('Requires', idList(requires, dependency, 'Nothing'));
+    }
     if (list(view.optional).length) add('Uses if present', idList(list(view.optional), dependency, 'Nothing'));
     if (homepage) add('Homepage', el('a', { text: new URL(homepage).host, attrs: { href: homepage, target: '_blank', rel: 'noopener noreferrer' } }));
 
@@ -435,12 +484,18 @@ export function mountTools({
     if (action !== 'trust') return true;
     const name = view.name || view.id;
     const declared = [...list(view.requires), ...list(view.optional)].map((requirement) => requirement.id);
+    const capabilities = declared.length
+      ? [
+        `vosu will serve ${name}'s pages, and a tab you open from this dashboard can read and run what it declares:`,
+        ...declared.map((id) => `• ${formatCapability(id)}`),
+      ].join('\n')
+      : `vosu will serve ${name}'s pages. It declares nothing beyond its own pages.`;
     return confirmAction(
       `Trust ${name}?`,
       [
         `${name}${view.version ? ` ${view.version}` : ''}${view.author ? ` by ${view.author}` : ''}`,
         '',
-        `vosu will serve ${name}'s pages, and a tab you open from this dashboard can read and run what it declares: ${declared.length ? declared.join(', ') : 'nothing beyond its own pages'}.`,
+        capabilities,
         '',
         'Trust tools only from authors you trust.',
       ].join('\n'),

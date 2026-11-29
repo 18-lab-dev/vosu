@@ -120,7 +120,6 @@ kbd {
 .nav-count,
 .brand-sub,
 .status-key,
-.status-strip,
 .badge,
 .fact-label,
 .tool-status,
@@ -349,6 +348,7 @@ kbd {
   max-width: var(--max);
   margin-inline: auto;
   padding: 0 var(--gutter);
+  font-family: var(--font-mono);
   font-size: var(--step--2);
   border-top: var(--hair) solid var(--rule);
 }

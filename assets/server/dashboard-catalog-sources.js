@@ -97,22 +97,28 @@ export function mountCatalogSources({ root, requestJson, notify, errorText, setB
     + 'Other sources start untrusted: their plugins run only as separate processes after you approve them.', 'settings-item__description catalog-sources__intro');
   const rows = node('div', undefined, 'catalog-source-list');
   const status = node('p', '', 'field-help'); status.setAttribute('role', 'status');
+  const dirtyHint = node('p', 'Save source changes before editing trust or credentials.', 'field-help catalog-sources__dirty-hint');
+  dirtyHint.hidden = true;
   const failures = node('div', undefined, 'catalog-sources__failures');
   let sources = [];
   let saved = '[]';
+  let saveButton = null;
   const elements = new Map();
   const snapshot = () => JSON.stringify(sources.map(({ source, enabled }) => ({ source, enabled })));
   const dirty = () => snapshot() !== saved;
   function markDirty() {
     const unsaved = dirty();
     status.textContent = unsaved ? 'Unsaved changes' : '';
+    dirtyHint.hidden = !unsaved;
+    if (saveButton && saveButton.getAttribute('aria-busy') !== 'true') saveButton.disabled = !unsaved;
     if (section.hasAttribute('data-unsaved') !== unsaved) {
       section.toggleAttribute('data-unsaved', unsaved);
       section.dispatchEvent(new CustomEvent('vosu:unsaved', { bubbles: true }));
     }
     for (const entry of elements.values()) {
       // Flags and credentials belong to saved sources only.
-      for (const control of entry.saved) control.disabled = unsaved || !entry.persisted;
+      const persisted = entry.savedSource !== null && entry.source.source === entry.savedSource;
+      for (const control of entry.saved) control.disabled = unsaved || !persisted;
     }
   }
   window.addEventListener('beforeunload', (event) => { if (dirty()) event.preventDefault(); });
@@ -136,7 +142,12 @@ export function mountCatalogSources({ root, requestJson, notify, errorText, setB
     enabled.addEventListener('change', () => { source.enabled = enabled.checked; markDirty(); });
     const input = node('input', undefined, 'settings-control settings-control--mono'); input.type = 'text';
     input.placeholder = 'owner/repo@tag, https://host/group/repo or https://…/catalog-v2.json'; input.spellcheck = false;
-    input.addEventListener('input', () => { source.source = input.value.trim(); entry.persisted = false; markDirty(); });
+    input.addEventListener('input', () => { source.source = input.value.trim(); markDirty(); });
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      if (dirty() && saveButton && !saveButton.disabled) saveButton.click();
+    });
     const up = button('Move up', () => move(source, -1), { className: 'button button--sm' });
     const down = button('Move down', () => move(source, 1), { className: 'button button--sm' });
     const remove = button('Remove', () => removeSource(source), { className: 'button button--sm button-danger' });
@@ -164,7 +175,7 @@ export function mountCatalogSources({ root, requestJson, notify, errorText, setB
     const credentialState = node('span', '', 'badge');
     flags.append(form, trustLabel, privLabel, credential, credentialState);
     row.append(enabled, input, actions, flags, detail);
-    entry = { row, enabled, input, up, down, remove, detail, trust, priv, credential, form, credentialState, persisted: Boolean(source.order !== undefined), saved: [trust, priv, credential] };
+    entry = { row, enabled, input, up, down, remove, detail, trust, priv, credential, form, credentialState, source, savedSource: source.order !== undefined ? source.source : null, saved: [trust, priv, credential] };
     elements.set(source, entry);
     return entry;
   }
@@ -240,11 +251,17 @@ export function mountCatalogSources({ root, requestJson, notify, errorText, setB
     try {
       const result = await requestJson('/api/catalog/sources', { method: 'POST', body: JSON.stringify({ sources: sources.map(({ source, enabled }) => ({ source, enabled })) }) });
       await load();
-      notify(revocationNotice('Catalog sources saved.', result.revocation), 'success');
+      // A pending restart stays on screen until dismissed, matching setFlag.
+      const pending = Boolean(result?.revocation?.pending_restart?.length);
+      notify(revocationNotice('Catalog sources saved.', result?.revocation), pending ? 'info' : 'success', pending ? 0 : 3200);
       window.dispatchEvent(new CustomEvent('vosu:catalog-changed'));
     } catch (error) { notify(errorText(error), 'error'); }
-    finally { setBusy(save, false); }
-  }, { className: 'button button-primary' });
+    finally {
+      setBusy(save, false);
+      markDirty();
+    }
+  }, { className: 'button button-primary', disabled: true });
+  saveButton = save;
   async function checkSources() {
     setBusy(check, true, 'Fetching…');
     try { await requestJson('/api/catalog/refresh', { method: 'POST' }); await load(); }
@@ -254,7 +271,7 @@ export function mountCatalogSources({ root, requestJson, notify, errorText, setB
   const check = button('Fetch sources', checkSources);
   const actions = node('div', undefined, 'network-actions');
   actions.append(add, check, save, status);
-  section.append(intro, failures, rows, actions);
+  section.append(intro, failures, rows, dirtyHint, actions);
   const anchor = root.querySelector('.settings-group--about');
   if (anchor) anchor.before(section); else root.append(section);
   load().catch((error) => { status.textContent = errorText(error); });
