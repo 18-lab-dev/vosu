@@ -178,11 +178,14 @@ async fn exact_listener_policy_drives_all_harness_endpoints_and_counter_lifecycl
         updater_requests[0].user_agent.as_deref(),
         Some(format!("vosu/{root_version}").as_str())
     );
-    let update_residue: Vec<_> = std::fs::read_dir(update_program.join(".cache"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .collect();
+    let update_residue: Vec<_> = match std::fs::read_dir(update_program.join(".cache")) {
+        Ok(entries) => entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("read updater cache: {error}"),
+    };
     assert!(
         update_residue.is_empty(),
         "updater transaction residue: {update_residue:?}"
