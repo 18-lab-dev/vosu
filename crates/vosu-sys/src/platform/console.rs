@@ -7,13 +7,36 @@ use windows_sys::Win32::System::{
 
 /// Older Windows versions create a private console on graphical launches.
 /// Never detach an inherited console: its shell owns waiting and Ctrl-C.
-pub fn detach_private_console() {
+/// Returns `true` only when this call detached a private GUI console.
+pub fn detach_private_console() -> bool {
     let mut processes = [0u32; 2];
     // SAFETY: the array is writable for the supplied element count.
     let count = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) };
     if count == 1 {
         // SAFETY: detaching the calling process requires no borrowed resources.
-        unsafe { FreeConsole() };
+        unsafe { FreeConsole() != 0 }
+    } else {
+        false
+    }
+}
+
+/// Displays a modal error dialog for graphical launches where the private
+/// console was detached and startup failed before the tray/dashboard started.
+pub fn show_startup_error_dialog(title: &str, message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+
+    let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let message_wide: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `title_wide` and `message_wide` are valid NUL-terminated UTF-16
+    // buffers that outlive the synchronous `MessageBoxW` call; a null owner
+    // window is explicitly documented as valid.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message_wide.as_ptr(),
+            title_wide.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
     }
 }
 

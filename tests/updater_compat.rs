@@ -79,10 +79,7 @@ fn latest_release_matrix_requires_stable_newer_exact_asset_and_sha256() {
     assert_eq!(update.asset_name, "vosu-linux-v0.2.0.zip");
     assert_eq!(update.digest, [0xab; 32]);
 
-    for (tag, expected) in [
-        ("v0.1.0", Version::parse("0.1.0").unwrap()),
-        ("v0.0.9", Version::parse("0.0.9").unwrap()),
-    ] {
+    for tag in ["v0.1.0", "v0.0.9"] {
         assert_eq!(
             parse_latest_release(
                 &release(tag, false, false, json_empty()),
@@ -91,7 +88,7 @@ fn latest_release_matrix_requires_stable_newer_exact_asset_and_sha256() {
                 false
             )
             .unwrap(),
-            ReleaseDecision::Latest(expected)
+            ReleaseDecision::Latest(current.clone())
         );
     }
     assert_eq!(
@@ -278,7 +275,7 @@ fn prerelease_build_never_downgrades_to_an_older_stable_release() {
                 assert_eq!(
                     parse_latest_release(&stable_with_assets(older), current, "linux", consent)
                         .unwrap(),
-                    ReleaseDecision::Latest(Version::parse(older).unwrap()),
+                    ReleaseDecision::Latest(current.clone()),
                     "{current} with consent={consent} must not offer stable {older}"
                 );
             }

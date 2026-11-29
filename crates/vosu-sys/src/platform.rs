@@ -9,7 +9,17 @@ mod linux;
 mod windows;
 pub use channel::BuildChannel;
 #[cfg(windows)]
-pub use console::{detach_private_console, open_log_console};
+pub use console::{detach_private_console, open_log_console, show_startup_error_dialog};
+
+/// Non-Windows platforms never allocate a Windows private GUI console.
+#[cfg(not(windows))]
+pub fn detach_private_console() -> bool {
+    false
+}
+
+/// No-op off Windows; Windows shows a modal error dialog for detached GUI launches.
+#[cfg(not(windows))]
+pub fn show_startup_error_dialog(_title: &str, _message: &str) {}
 
 /// Stable Windows volume/file identity for an open file, including across renames.
 #[cfg(windows)]
@@ -205,6 +215,20 @@ pub fn cap_sys_ptrace_warning(executable: &Path) -> Option<String> {
     cap_sys_ptrace_warning_for(linux::cap_sys_ptrace_effective(), executable)
 }
 
+/// Returns a warning when required Linux process-memory capabilities are
+/// missing; always `None` off Linux.
+pub fn linux_capability_warning() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let executable = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("vosu"));
+        cap_sys_ptrace_warning(&executable)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn cap_sys_ptrace_warning_for(capability: io::Result<bool>, executable: &Path) -> Option<String> {
     match capability {
@@ -321,6 +345,21 @@ pub async fn read_published_async(path: &Path) -> io::Result<Vec<u8>> {
     #[cfg(not(windows))]
     {
         tokio::fs::read(path).await
+    }
+}
+
+/// Opens a file previously published through [`atomic_replace`] with the same
+/// bounded Windows missing-name retry window as [`read_published_async`], so
+/// callers can inspect metadata and enforce a streaming byte cap before
+/// reading.
+pub async fn open_published_async(path: &Path) -> io::Result<tokio::fs::File> {
+    #[cfg(windows)]
+    {
+        windows::open_published_async(path).await
+    }
+    #[cfg(not(windows))]
+    {
+        tokio::fs::File::open(path).await
     }
 }
 

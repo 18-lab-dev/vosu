@@ -464,6 +464,21 @@ pub(super) async fn read_published_async(path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
+pub(super) async fn open_published_async(path: &Path) -> io::Result<tokio::fs::File> {
+    let mut attempt = 1;
+    loop {
+        match tokio::fs::File::open(path).await {
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound && attempt < READ_RETRY_ATTEMPTS =>
+            {
+                attempt += 1;
+                tokio::time::sleep(READ_RETRY_DELAY).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }

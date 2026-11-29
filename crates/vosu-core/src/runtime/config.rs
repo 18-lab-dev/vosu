@@ -737,6 +737,7 @@ pub(super) struct RuntimeReportInput {
     pub(super) overlay: Arc<dyn OverlayComposition>,
     pub(super) logs: PathBuf,
     pub(super) update: Option<UpdateNotice>,
+    pub(super) capability_warning: Option<String>,
 }
 
 impl ReportInputProvider for RuntimeReportInput {
@@ -757,11 +758,15 @@ impl ReportInputProvider for RuntimeReportInput {
                 })
             })
             .collect();
-        serde_json::json!({
+        let mut status = serde_json::json!({
             "instances": instances,
             "available": true,
             "update": self.update.as_ref().map(UpdateNotice::view),
-        })
+        });
+        if let Some(warning) = &self.capability_warning {
+            status["capability_warning"] = serde_json::json!(warning);
+        }
+        status
     }
     fn capture(&self) -> Result<ReportInput, String> {
         let instances = self

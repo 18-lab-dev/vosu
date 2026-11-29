@@ -467,7 +467,7 @@ mod platform {
             state.icon.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
             state.icon.hWnd = window;
             state.icon.uID = 1;
-            state.icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            state.icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
             state.icon.uCallbackMessage = CALLBACK;
             state.icon.hIcon = icon;
             state.icon.szTip[..5].copy_from_slice(&[118, 111, 115, 117, 0]);

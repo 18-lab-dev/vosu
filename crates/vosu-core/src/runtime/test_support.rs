@@ -288,6 +288,7 @@ pub async fn start_test_production_composition(
                 overlay,
                 logs: options.logs_root,
                 update: None,
+                capability_warning: None,
             }),
             options.updater,
             websocket,

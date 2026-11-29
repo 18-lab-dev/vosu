@@ -117,11 +117,16 @@ async fn mock_private_404_never_asserts_repository_existence_or_requests_asset()
         }))
     })
     .await;
-    assert_eq!(result, Err(FetchError::Unavailable));
+    assert_eq!(result, Err(FetchError::NotFoundOrNoReleases));
     assert_eq!(calls, 1);
     assert_eq!(
         source_failure(result.unwrap_err()),
-        SourceFailure::Unavailable
+        SourceFailure::NotFoundOrNoReleases
+    );
+    assert!(
+        !SourceFailure::NotFoundOrNoReleases
+            .to_string()
+            .contains("private secret")
     );
 }
 #[tokio::test]
@@ -227,6 +232,44 @@ async fn coordinator_preserves_credential_store_unavailable() {
 async fn coordinator_preserves_malformed_release() {
     preserves_failure(FetchError::InvalidMetadata, SourceFailure::MalformedRelease).await;
     preserves_failure(FetchError::CatalogAsset, SourceFailure::MalformedRelease).await;
+}
+#[tokio::test]
+async fn coordinator_preserves_distinct_redacted_network_not_found_and_no_asset_failures() {
+    preserves_failure(
+        FetchError::NetworkUnavailable,
+        SourceFailure::NetworkUnavailable,
+    )
+    .await;
+    preserves_failure(
+        FetchError::NotFoundOrNoReleases,
+        SourceFailure::NotFoundOrNoReleases,
+    )
+    .await;
+    preserves_failure(FetchError::NoCatalogAsset, SourceFailure::NoCatalogAsset).await;
+    assert_eq!(
+        SourceFailure::NetworkUnavailable.to_string(),
+        "offline or host unreachable"
+    );
+    assert_eq!(
+        SourceFailure::NotFoundOrNoReleases.to_string(),
+        "repository or releases not found"
+    );
+    assert_eq!(
+        SourceFailure::NoCatalogAsset.to_string(),
+        "latest release has no catalog-v2.json"
+    );
+    assert_eq!(
+        network_error(NetworkError::Timeout),
+        FetchError::NetworkUnavailable
+    );
+    assert_eq!(
+        network_error(NetworkError::Resolve(std::io::Error::other("dns"))),
+        FetchError::NetworkUnavailable
+    );
+    assert_eq!(
+        network_error(NetworkError::Destination("private".into())),
+        FetchError::Unavailable
+    );
 }
 #[tokio::test]
 async fn coordinator_preserves_unsafe_asset() {

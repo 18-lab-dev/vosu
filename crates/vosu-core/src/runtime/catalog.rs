@@ -87,6 +87,7 @@ pub(super) struct RootHandoff {
     next_instance: AtomicU64,
     version: semver::Version,
     processes: parking_lot::RwLock<BTreeMap<String, Arc<ManagedPlugin>>>,
+    in_process: parking_lot::RwLock<BTreeMap<String, Arc<ManagedPlugin>>>,
     tools: OnceLock<Arc<crate::tools::ToolRegistry>>,
     overlay: OnceLock<Arc<dyn OverlayComposition>>,
 }
@@ -155,10 +156,51 @@ impl RootHandoff {
         self.processes.read().values().cloned().collect()
     }
 
+    pub(super) fn in_process(&self, id: &str) -> Option<Arc<ManagedPlugin>> {
+        self.in_process.read().get(id).cloned()
+    }
+
+    pub(super) fn in_process_plugins(&self) -> Vec<Arc<ManagedPlugin>> {
+        self.in_process.read().values().cloned().collect()
+    }
+
+    pub(super) fn installed_plugin(&self, id: &str) -> Option<Arc<ManagedPlugin>> {
+        self.process(id).or_else(|| self.in_process(id))
+    }
+
+    #[cfg(all(test, feature = "test-harness"))]
+    pub(super) fn for_test(
+        host: Arc<PluginHost>,
+        plugin_data: PathBuf,
+        version: semver::Version,
+    ) -> Self {
+        Self {
+            host,
+            plugin_data,
+            overlays: None,
+            pool: WorkerPool::new(CATALOG_CONCURRENT_WORKERS, DEFAULT_QUEUE_CAPACITY),
+            next_instance: AtomicU64::new(FIRST_CATALOG_INSTANCE),
+            version,
+            processes: parking_lot::RwLock::default(),
+            in_process: parking_lot::RwLock::default(),
+            tools: OnceLock::new(),
+            overlay: OnceLock::new(),
+        }
+    }
+
+    #[cfg(all(test, feature = "test-harness"))]
+    pub(super) fn insert_in_process_for_test(&self, id: String, plugin: Arc<ManagedPlugin>) {
+        self.in_process.write().insert(id, plugin);
+    }
+
     pub(super) fn remove_process(&self, id: &str) {
         if let Some(plugin) = self.processes.write().remove(id) {
             self.host.forget_stopped_process(plugin.instance());
         }
+    }
+
+    pub(super) fn remove_in_process(&self, id: &str) {
+        self.in_process.write().remove(id);
     }
 
     pub(super) fn validate_process(
@@ -220,14 +262,45 @@ impl RootHandoff {
             request.requirement.trust.is_official(),
         ) {
             Ok(plugin) => plugin,
-            Err(error) => return LoadStatus::Failed(error.to_string()),
+            Err(error) => {
+                let message = error.to_string();
+                let instance =
+                    PluginInstanceId::new(self.next_instance.fetch_add(1, Ordering::Relaxed));
+                self.remove_process(&request.record.id);
+                self.in_process.write().insert(
+                    request.record.id.clone(),
+                    Arc::new(ManagedPlugin::installed_in_process_failed(
+                        instance,
+                        &request.record,
+                        message.clone(),
+                    )),
+                );
+                return LoadStatus::Failed(message);
+            }
         };
-        self.create(&loaded).1
+        let (instance, status) = self.create(&loaded);
+        let failure = match &status {
+            LoadStatus::Loaded => None,
+            LoadStatus::Failed(message) => Some(message.clone()),
+            _ => None,
+        };
+        self.remove_process(&loaded.manifest().id);
+        self.in_process.write().insert(
+            loaded.manifest().id.clone(),
+            Arc::new(ManagedPlugin::installed_in_process(
+                instance,
+                &loaded,
+                request.record.provenance(),
+                failure,
+            )),
+        );
+        status
     }
 
     pub(super) fn start_process(&self, loaded: &LoadedPlugin) -> (Arc<ManagedPlugin>, LoadStatus) {
         let (instance, status) = self.create(loaded);
         let plugin = Arc::new(ManagedPlugin::installed(instance, loaded));
+        self.remove_in_process(&loaded.manifest().id);
         self.processes
             .write()
             .insert(loaded.manifest().id.clone(), Arc::clone(&plugin));
@@ -295,6 +368,7 @@ impl CatalogComposition {
             next_instance: AtomicU64::new(FIRST_CATALOG_INSTANCE),
             version: bundle.version(),
             processes: parking_lot::RwLock::default(),
+            in_process: parking_lot::RwLock::default(),
             tools: OnceLock::new(),
             overlay: OnceLock::new(),
         });

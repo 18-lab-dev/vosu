@@ -597,3 +597,73 @@ async fn validation_context_cache_hits_on_unchanged_topology_and_invalidates_imm
     );
     bounded!(host.shutdown());
 }
+
+#[tokio::test]
+async fn blocked_tool_reports_human_readable_reason_instead_of_unknown_namespace() {
+    struct ReasonRegistry {
+        inner: Registry,
+        reason: Mutex<Option<String>>,
+    }
+    impl ActionRegistry for ReasonRegistry {
+        fn get(&self, action: &str) -> Option<Arc<ActionDescriptor>> {
+            self.inner.get(action)
+        }
+    }
+    impl capabilities::InstalledCapabilities for ReasonRegistry {
+        fn version(&self, id: &str) -> Option<semver::Version> {
+            self.inner.version(id)
+        }
+        fn validation_snapshot(&self) -> crate::plugin::ValidationSnapshot {
+            self.inner.validation_snapshot()
+        }
+        fn unavailable_reason(&self, _capability: &str) -> Option<String> {
+            self.reason.lock().clone()
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let path = put(root.path(), &fixture());
+    let host = bounded!(host(root.path(), vec![path]));
+    let registry = Arc::new(ReasonRegistry {
+        inner: Registry::default(),
+        reason: Mutex::new(None),
+    });
+    host.set_action_providers(registry.clone(), registry.clone());
+
+    // 1. Provider not installed/running: clear human message, not manifest.unknown-namespace.
+    let view = host.tool_view(&host.entry("action-web").unwrap());
+    assert_eq!(view["status"], "blocked");
+    let detail = view["status_detail"].as_str().unwrap();
+    assert!(!detail.contains("manifest.unknown-namespace"), "{detail}");
+    assert_eq!(
+        detail,
+        format!("Requires capability action:{ACTION} (provider not running)")
+    );
+
+    // 2. Provider registered in host but awaiting approval.
+    *registry.reason.lock() = Some("Requires plugin Fixture Game (needs approval)".into());
+    let view = host.tool_view(&host.entry("action-web").unwrap());
+    assert_eq!(view["status"], "blocked");
+    assert_eq!(
+        view["status_detail"],
+        "Requires plugin Fixture Game (needs approval)"
+    );
+
+    // 3. Provider running at incompatible version.
+    *registry.reason.lock() = None;
+    registry.inner.insert(ACTION, "2.0.0");
+    let view = host.tool_view(&host.entry("action-web").unwrap());
+    assert_eq!(view["status"], "blocked");
+    assert_eq!(
+        view["status_detail"],
+        format!("Requires capability action:{ACTION} ^1.0.0 (provider has 2.0.0)")
+    );
+
+    // 4. Required capability satisfied while optional capability provider is absent -> running!
+    registry.inner.insert(ACTION, "1.0.0");
+    let view = host.tool_view(&host.entry("action-web").unwrap());
+    assert_eq!(view["status"], "running");
+    assert_eq!(view["status_detail"], serde_json::Value::Null);
+
+    bounded!(host.shutdown());
+}

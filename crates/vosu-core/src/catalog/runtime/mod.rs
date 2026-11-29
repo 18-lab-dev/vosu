@@ -327,10 +327,20 @@ impl CatalogRuntime {
         &self,
         record: &super::install::InstalledRecord,
     ) -> Option<Requirement> {
+        let artifact = record.artifact.as_ref()?;
+        if artifact.runtime != vosu_plugin_api::Runtime::Process {
+            return None;
+        }
+        self.plugin_requirement(record)
+    }
+
+    pub(crate) fn plugin_requirement(
+        &self,
+        record: &super::install::InstalledRecord,
+    ) -> Option<Requirement> {
         let (generation, sources) = self.fetch.as_ref()?.sources().snapshot().ok()?;
         let artifact = record.artifact.as_ref()?;
-        if artifact.runtime != vosu_plugin_api::Runtime::Process || !record.matches_fixture_source()
-        {
+        if !record.matches_fixture_source() {
             return None;
         }
         CurrentPolicy {

@@ -41,11 +41,15 @@ fn show_platform(_logs_dir: &Path) -> io::Result<()> {
 fn terminal_command(terminal: &std::ffi::OsStr, executable: &Path) -> Command {
     let mut command = Command::new(terminal);
     let name = Path::new(terminal).file_name().unwrap_or(terminal);
-    command.arg(if name == "gnome-terminal" || name == "kgx" {
-        "--"
+    if name == "wezterm" {
+        command.args(["start", "--"]);
+    } else if name == "gnome-terminal" || name == "kgx" || name == "ptyxis" {
+        command.arg("--");
+    } else if name == "xfce4-terminal" || name == "mate-terminal" {
+        command.arg("-x");
     } else {
-        "-e"
-    });
+        command.arg("-e");
+    }
     command.arg(executable).args(["logs", "--follow"]);
     command
 }
@@ -74,11 +78,18 @@ fn show_platform(logs_dir: &Path) -> io::Result<()> {
         return Ok(());
     }
     for terminal in [
+        "ghostty",
         "foot",
         "kitty",
         "alacritty",
+        "wezterm",
+        "ptyxis",
         "gnome-terminal",
         "konsole",
+        "xfce4-terminal",
+        "mate-terminal",
+        "tilix",
+        "lxterminal",
         "xterm",
     ] {
         if launch(&mut terminal_command(terminal.as_ref(), &executable)).is_ok() {
@@ -107,6 +118,12 @@ mod tests {
         for (terminal, separator) in [
             ("/usr/bin/gnome-terminal", "--"),
             ("kgx", "--"),
+            ("ptyxis", "--"),
+            ("xfce4-terminal", "-x"),
+            ("mate-terminal", "-x"),
+            ("ghostty", "-e"),
+            ("tilix", "-e"),
+            ("lxterminal", "-e"),
             ("kitty", "-e"),
             ("xterm", "-e"),
         ] {
@@ -122,5 +139,17 @@ mod tests {
                 ]
             );
         }
+        let wezterm = terminal_command(OsStr::new("wezterm"), executable);
+        assert_eq!(wezterm.get_program(), OsStr::new("wezterm"));
+        assert_eq!(
+            wezterm.get_args().collect::<Vec<_>>(),
+            [
+                OsStr::new("start"),
+                OsStr::new("--"),
+                executable.as_os_str(),
+                OsStr::new("logs"),
+                OsStr::new("--follow"),
+            ]
+        );
     }
 }

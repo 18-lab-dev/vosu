@@ -500,6 +500,40 @@ impl Supervisor {
         })
     }
 
+    /// Human-readable explanation when a registered but non-running supervised
+    /// process plugin provides `capability`.
+    pub fn unavailable_capability_reason(&self, capability: &str) -> Option<String> {
+        let inner = self.lock();
+        for entry in inner.entries.values() {
+            let manifest = entry.template.plugin.manifest();
+            let provides = manifest
+                .provides
+                .iter()
+                .any(|cap| cap.id == capability || vosu_plugin_api::covers(&cap.id, capability));
+            if !provides {
+                continue;
+            }
+            let state = match entry.phase {
+                ProcessPhase::Running => continue,
+                ProcessPhase::Starting => "starting",
+                ProcessPhase::Backoff { .. } => "restarting",
+                ProcessPhase::Failed | ProcessPhase::Stopped
+                    if matches!(
+                        &entry.last_failure,
+                        Some(FailureReason::Startup(failure))
+                            if failure.stage == crate::plugin::process::control::StartupStage::Approval
+                    ) =>
+                {
+                    "needs approval"
+                }
+                ProcessPhase::Failed => "failed",
+                ProcessPhase::Stopped => "stopped",
+            };
+            return Some(format!("Requires plugin {} ({state})", manifest.name));
+        }
+        None
+    }
+
     /// Daemon shutdown: no start begins and no delay survives. Every entry
     /// not already failed becomes `Stopped`.
     pub fn shutdown(&self) {

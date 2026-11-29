@@ -239,16 +239,29 @@ impl ToolRegistry {
     pub(super) fn blocked_capabilities(&self, entry: &Entry) -> Option<String> {
         let manifest = entry.manifest.as_ref()?;
         let (actions, installed, tool_gen) = self.action_providers_snapshot();
-        if let Err(error) =
-            self.validate_entry_context(entry, manifest, installed.as_ref(), tool_gen)
-        {
-            return Some(error);
-        }
-        manifest
+        if let Some(missing) = manifest
             .requires
             .iter()
             .find(|r| !r.resolved(actions.as_ref(), installed.as_ref()))
-            .map(|r| format!("missing capability {}", r.id))
+        {
+            if let Some(reason) = installed.unavailable_reason(&missing.id) {
+                return Some(reason);
+            }
+            let present_version = missing
+                .id
+                .strip_prefix("action:")
+                .and_then(|action| actions.get(action).map(|d| d.version.clone()))
+                .or_else(|| installed.version(&missing.id));
+            return Some(match present_version {
+                Some(version) => format!(
+                    "Requires capability {} {} (provider has {})",
+                    missing.id, missing.raw_version, version
+                ),
+                None => format!("Requires capability {} (provider not running)", missing.id),
+            });
+        }
+        self.validate_entry_context(entry, manifest, installed.as_ref(), tool_gen)
+            .err()
     }
 
     pub(super) fn capability_view(

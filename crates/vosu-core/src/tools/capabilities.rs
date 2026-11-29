@@ -23,6 +23,12 @@ pub trait InstalledCapabilities: Send + Sync {
     fn provider(&self, _capability: &str) -> Option<String> {
         None
     }
+    /// Optional human-readable explanation when a known but non-running
+    /// provider declares `capability` (e.g. awaiting approval, stopped, or
+    /// failed).
+    fn unavailable_reason(&self, _capability: &str) -> Option<String> {
+        None
+    }
 }
 
 pub(super) struct EmptyRegistry;

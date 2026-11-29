@@ -103,6 +103,7 @@ pub(super) struct ManagedPlugin {
     instance: PluginInstanceId,
     trust: Trust,
     directory: Option<PathBuf>,
+    installed_provenance: Option<Provenance>,
     package: Option<Package>,
     /// Why it never became a supervised instance: a load refusal, or an
     /// in-process `create` failure.
@@ -113,17 +114,6 @@ pub(super) struct ManagedPlugin {
 }
 
 impl ManagedPlugin {
-    pub(super) fn installed(instance: PluginInstanceId, plugin: &LoadedPlugin) -> Self {
-        Self {
-            instance,
-            trust: Trust::Installed,
-            directory: None,
-            package: Some(Package::of(plugin)),
-            failure: None,
-            inactive: None,
-        }
-    }
-
     pub(super) fn instance(&self) -> PluginInstanceId {
         self.instance
     }
@@ -176,6 +166,7 @@ impl Roster {
             instance,
             trust,
             directory,
+            installed_provenance: None,
             package: Some(package),
             failure,
             inactive: None,
@@ -194,6 +185,7 @@ impl Roster {
             instance,
             trust,
             directory: None,
+            installed_provenance: None,
             package: Some(Package::of(plugin)),
             failure: None,
             inactive: Some(reason),
@@ -212,6 +204,7 @@ impl Roster {
             instance,
             trust,
             directory,
+            installed_provenance: None,
             package: None,
             failure: Some(error),
             inactive: None,
@@ -472,13 +465,7 @@ impl PluginManagement {
             None
         };
         let provenance = match (plugin.trust, &plugin.directory) {
-            (Trust::Installed, _) => json!(
-                plugin
-                    .package
-                    .as_ref()
-                    .and_then(|package| package.process.as_ref())
-                    .and_then(ProcessPackage::installed_provenance)
-            ),
+            (Trust::Installed, _) => self.installed_provenance(plugin),
             (Trust::Bundled, _) => json!({"kind": "bundled"}),
             #[cfg(feature = "test-harness")]
             (Trust::FixtureOfficial, _) => json!({"kind": "fixture-official"}),
@@ -507,6 +494,9 @@ impl PluginManagement {
             "approval": null,
             "has_settings": false,
         });
+        if plugin.trust == Trust::Installed {
+            view["source"] = json!("catalog");
+        }
         let Some(package) = reviewed.as_ref().or(plugin.package.as_ref()) else {
             view["reason"] = json!("load");
             view["detail"] = json!(plugin.failure);
@@ -614,6 +604,7 @@ impl PluginManagement {
                 handoff
                     .processes()
                     .iter()
+                    .chain(handoff.in_process_plugins().iter())
                     .map(|plugin| self.view(plugin, None)),
             );
         }
@@ -853,7 +844,7 @@ impl PluginManagement {
             installed = self
                 .catalog
                 .as_ref()
-                .and_then(|(_, handoff)| handoff.process(&id));
+                .and_then(|(_, handoff)| handoff.installed_plugin(&id));
             let Some(plugin) = installed.as_deref() else {
                 return refusal(StatusCode::NOT_FOUND, "unknown_plugin", "no such plugin");
             };
@@ -881,7 +872,7 @@ impl PluginManagement {
         if let Some(plugin) = self
             .catalog
             .as_ref()
-            .and_then(|(_, handoff)| handoff.process(id))
+            .and_then(|(_, handoff)| handoff.installed_plugin(id))
         {
             return plugin
                 .package

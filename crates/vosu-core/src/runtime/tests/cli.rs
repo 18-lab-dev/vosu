@@ -85,31 +85,90 @@ fn public_commands_reject_values_and_combined_short_forms() {
 }
 
 #[test]
-fn unrecognized_and_legacy_arguments_remain_daemon_arguments() {
+fn valid_daemon_flags_run_daemon_and_unknown_flags_or_subcommands_are_rejected() {
     for arguments in [
+        vec![],
+        vec!["--update"],
+        vec!["--no-update"],
         vec!["--update=false"],
-        vec!["--helpful"],
-        vec!["--versions"],
-        vec!["--setup-mode=automatic"],
-        vec!["--generate-offsets-later"],
-        vec!["--update-helper", "--update-token=token"],
+        vec!["--update=true"],
+        vec!["--onedrive"],
+        vec!["--onedrive=true"],
+        vec!["--onedrive=false"],
+        vec!["--tool", "/tmp/my-tool"],
+        vec!["--tool=/tmp/my-tool"],
+        vec!["--plugin", "/tmp/my-plugin"],
+        vec!["--plugin=/tmp/my-plugin"],
+        vec![
+            "--update-helper",
+            "--update-token=token",
+            "--update-record=/tmp/record",
+        ],
+        vec![
+            "--update-candidate",
+            "--update-ready=127.0.0.1:24050",
+            "--update-token=token",
+            "--update-record=/tmp/record",
+        ],
     ] {
         assert_eq!(
             classify_command_invocation(&command_line(&arguments)),
             CommandInvocation::RunDaemon,
-            "unrecognized arguments were intercepted: {arguments:?}"
+            "valid daemon arguments were rejected: {arguments:?}"
+        );
+    }
+
+    for arguments in [
+        vec!["--helpful"],
+        vec!["--versions"],
+        vec!["--setup-mode=automatic"],
+        vec!["--generate-offsets-later"],
+        vec!["--unknown"],
+        vec!["-x"],
+        vec!["status"],
+        vec!["--tool"],
+        vec!["--tool="],
+        vec!["--plugin"],
+        vec!["--plugin="],
+        vec!["--update=maybe"],
+    ] {
+        assert_eq!(
+            classify_command_invocation(&command_line(&arguments)),
+            CommandInvocation::InvalidInput,
+            "unknown or malformed arguments were accepted: {arguments:?}"
         );
     }
 }
 
 #[cfg(unix)]
 #[test]
-fn non_utf8_arguments_remain_daemon_arguments() {
+fn non_utf8_paths_work_for_path_options_and_bare_non_utf8_is_rejected() {
     use std::os::unix::ffi::OsStringExt;
 
-    let arguments = vec![OsString::from("vosu"), OsString::from_vec(vec![0xff])];
+    let bare = vec![OsString::from("vosu"), OsString::from_vec(vec![0xff])];
     assert_eq!(
-        classify_command_invocation(&arguments),
+        classify_command_invocation(&bare),
+        CommandInvocation::InvalidInput
+    );
+
+    let tool_path = vec![
+        OsString::from("vosu"),
+        OsString::from("--tool"),
+        OsString::from_vec(b"/tmp/\xff".to_vec()),
+    ];
+    assert_eq!(
+        classify_command_invocation(&tool_path),
+        CommandInvocation::RunDaemon
+    );
+
+    let record_path = vec![
+        OsString::from("vosu"),
+        OsString::from("--update-helper"),
+        OsString::from("--update-token=0123456789abcdef0123456789abcdef"),
+        OsString::from_vec(b"--update-record=/tmp/\xff".to_vec()),
+    ];
+    assert_eq!(
+        classify_command_invocation(&record_path),
         CommandInvocation::RunDaemon
     );
 }
@@ -145,12 +204,12 @@ fn linux_backend_probes_require_exact_standalone_values() {
 
 #[cfg(not(target_os = "linux"))]
 #[test]
-fn backend_probe_arguments_are_not_commands_off_linux() {
+fn backend_probe_arguments_are_rejected_off_linux() {
     assert_eq!(
         classify_command_invocation(&command_line(&[
             "--vosu-internal-probe-backend=ebpf"
         ])),
-        CommandInvocation::RunDaemon
+        CommandInvocation::InvalidInput
     );
 }
 

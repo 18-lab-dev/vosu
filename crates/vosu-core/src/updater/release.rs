@@ -56,7 +56,7 @@ pub fn parse_latest_release(
         return Ok(ReleaseDecision::Latest(current.clone()));
     }
     if version <= *current {
-        return Ok(ReleaseDecision::Latest(version));
+        return Ok(ReleaseDecision::Latest(current.clone()));
     }
     if version.major > current.major && !major_consent {
         return Ok(ReleaseDecision::MajorAvailable(MajorRelease {
@@ -208,53 +208,50 @@ pub(super) async fn check_release_and_prepare<'a, 'b, P: UpdatePlatform>(
         client,
         cancel,
     } = request;
+    const MAX_RELEASE_METADATA_BYTES: u64 = 1024 * 1024;
     if is_forced_version(current) {
         return Ok(UpdateCheck::SuppressedForced);
     }
-    let guard = TransactionGuard::begin(program_dir, target, platform)?;
-    let metadata_path = guard.record.work.join("release.json");
     let user_agent = user_agent(current);
-    client
-        .download_atomic(release_api, &user_agent, &metadata_path, cancel)
-        .await?;
-    if fs::metadata(&metadata_path)?.len() > 1024 * 1024 {
+    let metadata_client = client.clone().with_deadlines_and_limits(
+        vosu_net::streaming::Deadlines::default(),
+        vosu_net::streaming::DownloadLimits {
+            max_bytes: MAX_RELEASE_METADATA_BYTES,
+            max_redirects: 5,
+        },
+    );
+    let response = metadata_client
+        .request_bytes(release_api, &user_agent, cancel)
+        .await
+        .map_err(|error| match error {
+            NetworkError::TooLarge(_) => {
+                UpdateError::Metadata("release metadata exceeds 1 MiB".into())
+            }
+            other => UpdateError::Network(other),
+        })?;
+    if !(200..300).contains(&response.status) {
+        return Err(NetworkError::Status(response.status).into());
+    }
+    if cancel.is_cancelled() {
+        return Err(NetworkError::Cancelled.into());
+    }
+    if response.body.len() as u64 > MAX_RELEASE_METADATA_BYTES {
         return Err(UpdateError::Metadata(
             "release metadata exceeds 1 MiB".into(),
         ));
     }
-    // Reads this task's own just-downloaded `metadata_path` strictly after
-    // its own `download_atomic` call returned: no other writer can touch
-    // this transaction-scoped path, so this is the same same-task-after-
-    // own-publish exclusion as `prepare.rs`'s staging reads (see the
-    // exclusion list on `vosu_sys::platform::read_published`'s doc
-    // comment); unlike those, this one is small enough to read whole here.
-    let body = fs::read(&metadata_path)?;
-    fs::remove_file(&metadata_path)?;
-    match parse_latest_release(&body, current, platform_name, major_consent)? {
-        ReleaseDecision::Latest(version) => {
-            guard.cancel()?;
-            Ok(UpdateCheck::Latest(version))
+    match parse_latest_release(&response.body, current, platform_name, major_consent)? {
+        ReleaseDecision::Latest(version) => Ok(UpdateCheck::Latest(version)),
+        ReleaseDecision::NoFiles => Ok(UpdateCheck::NoFiles),
+        ReleaseDecision::SuppressedForced => Ok(UpdateCheck::SuppressedForced),
+        ReleaseDecision::MajorAvailable(release) => Ok(UpdateCheck::MajorAvailable(release)),
+        ReleaseDecision::Update(release) if prepare_available => {
+            let guard = TransactionGuard::begin(program_dir, target, platform)?;
+            Ok(UpdateCheck::Prepared(
+                prepare_update(guard, release, client, &user_agent, cancel).await?,
+            ))
         }
-        ReleaseDecision::NoFiles => {
-            guard.cancel()?;
-            Ok(UpdateCheck::NoFiles)
-        }
-        ReleaseDecision::SuppressedForced => {
-            guard.cancel()?;
-            Ok(UpdateCheck::SuppressedForced)
-        }
-        ReleaseDecision::MajorAvailable(release) => {
-            guard.cancel()?;
-            Ok(UpdateCheck::MajorAvailable(release))
-        }
-        ReleaseDecision::Update(release) if prepare_available => Ok(UpdateCheck::Prepared(
-            prepare_update(guard, release, client, &user_agent, cancel).await?,
-        )),
-        ReleaseDecision::Update(release) => {
-            let version = release.version;
-            guard.cancel()?;
-            Ok(UpdateCheck::Available(version))
-        }
+        ReleaseDecision::Update(release) => Ok(UpdateCheck::Available(release.version)),
     }
 }
 

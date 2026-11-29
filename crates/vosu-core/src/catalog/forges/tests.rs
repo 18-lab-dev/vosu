@@ -68,7 +68,7 @@ fn exact_asset_selection_rejects_case_differences_and_duplicate_names() {
         asset_array(&mut body, forge)[1]["name"] = json!("Catalog-v2.json");
         assert_eq!(
             select_for(forge, &body, &source),
-            Err(FetchError::CatalogAsset)
+            Err(FetchError::NoCatalogAsset)
         );
         asset_array(&mut body, forge)[1]["name"] = json!("catalog-v2.json");
         let duplicate = asset_array(&mut body, forge)[1].clone();
@@ -233,7 +233,13 @@ fn credential_kinds_and_guidance_are_closed_and_read_only() {
         .scope,
         "read_api only; grant access only to the required project."
     );
-    assert_eq!(status(404), Err(FetchError::Unavailable));
+    assert_eq!(status(404), Err(FetchError::NotFoundOrNoReleases));
+    assert_eq!(status(503), Err(FetchError::Unavailable));
+    assert!(
+        !FetchError::NotFoundOrNoReleases
+            .to_string()
+            .contains("repository exists")
+    );
     assert!(
         !FetchError::Unavailable
             .to_string()

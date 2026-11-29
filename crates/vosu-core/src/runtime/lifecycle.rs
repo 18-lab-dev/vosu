@@ -19,6 +19,8 @@ pub struct ProductionRuntime {
     authorizer: Arc<ReloadableAuthorizer>,
     update_handed_off: AtomicBool,
     update_notice: Option<UpdateNotice>,
+    capability_warning: Option<String>,
+    startup_ready: Arc<AtomicBool>,
     /// Core's D20 recorder (A7.4/A7.5): one per process, outliving any route composition.
     removed_routes: Arc<crate::removed_routes::RemovedRoutes>,
     /// A7.1-OR and the A7 overlay host: the counter service, command
@@ -325,6 +327,7 @@ impl ProductionRuntime {
                 overlay: Arc::clone(&overlay),
                 logs: crate::logging::logs_dir(&self.paths),
                 update: self.update_notice.clone(),
+                capability_warning: self.capability_warning.clone(),
             }),
             Arc::new(RuntimeUpdater::production(
                 program,
@@ -467,6 +470,7 @@ impl ProductionRuntime {
                 self.shutdown_token.clone(),
             ));
         }
+        self.startup_ready.store(true, Ordering::Release);
         if self.ordinary_role && self.dashboard && config.open_dashboard_on_startup {
             let url = format!("{}/", self.origins.dashboard());
             if let Err(error) =
@@ -732,8 +736,34 @@ pub async fn run_cli(bundle: &'static Bundle) -> io::Result<()> {
             ));
         }
     }
-    #[cfg(windows)]
-    vosu_sys::platform::detach_private_console();
+    let detached_gui_console = vosu_sys::platform::detach_private_console();
+    let mut logs_dir = None;
+    let startup_ready = Arc::new(AtomicBool::new(false));
+    let result = run_daemon(bundle, raw_args, &mut logs_dir, Arc::clone(&startup_ready)).await;
+    if detached_gui_console {
+        match &result {
+            Ok(Some(guard)) => vosu_sys::platform::show_startup_error_dialog(
+                "vosu",
+                &startup_guard_dialog_message(*guard, logs_dir.as_deref()),
+            ),
+            Err(error) if !startup_ready.load(Ordering::Acquire) => {
+                vosu_sys::platform::show_startup_error_dialog(
+                    "vosu failed to start",
+                    &startup_error_dialog_message(error, logs_dir.as_deref()),
+                );
+            }
+            _ => {}
+        }
+    }
+    result.map(|_| ())
+}
+
+async fn run_daemon(
+    bundle: &'static Bundle,
+    raw_args: Vec<OsString>,
+    logs_dir_out: &mut Option<PathBuf>,
+    startup_ready: Arc<AtomicBool>,
+) -> io::Result<Option<crate::app::StartupGuard>> {
     // A7.3: an invalid VOSU_DASHBOARD fails startup before any probe or bind.
     let dashboard_forced_off =
         super::dashboard::forced_off(env::var_os(super::dashboard::ENV).as_deref())?;
@@ -758,11 +788,12 @@ pub async fn run_cli(bundle: &'static Bundle) -> io::Result<()> {
         vosu_sys::platform::BuildChannel::from_version(bundle.version).map_err(io::Error::other)?;
     let paths = Paths::resolve(&resolver, channel)?;
     paths.initialize()?;
+    *logs_dir_out = Some(crate::logging::logs_dir(&paths));
     let role = dispatch_startup_role(raw_args, &NativePlatform)
         .map_err(|error| io::Error::other(error.to_string()))?;
     let ordinary_role = matches!(role, StartupDispatch::Ordinary { .. });
     let startup_readiness = match role {
-        StartupDispatch::HelperCompleted => return Ok(()),
+        StartupDispatch::HelperCompleted => return Ok(None),
         StartupDispatch::Ordinary { .. } => None,
         StartupDispatch::Candidate(readiness) | StartupDispatch::Rollback(readiness) => {
             Some(readiness)
@@ -783,7 +814,7 @@ pub async fn run_cli(bundle: &'static Bundle) -> io::Result<()> {
             eprintln!("Could not open dashboard: {error}");
         }
         config.shutdown().await?;
-        return Ok(());
+        return Ok(None);
     }
     let mut recovery_warning = None;
     if ordinary_role
@@ -802,7 +833,7 @@ pub async fn run_cli(bundle: &'static Bundle) -> io::Result<()> {
         match recover_startup_update(paths.program(), &NativePlatform) {
             Ok(Some(RecoveryAction::ResumeCandidate | RecoveryAction::RestoreRollback)) => {
                 config.shutdown().await?;
-                return Ok(());
+                return Ok(None);
             }
             Ok(_) => {}
             Err(
@@ -837,10 +868,15 @@ pub async fn run_cli(bundle: &'static Bundle) -> io::Result<()> {
     }
     logger.info("Starting %vosu%");
     #[cfg(target_os = "linux")]
-    if ordinary_role
-        && let Some(warning) = vosu_sys::platform::cap_sys_ptrace_warning(&resolver.executable)
-    {
-        logger.warn(warning);
+    let capability_warning = if ordinary_role {
+        vosu_sys::platform::cap_sys_ptrace_warning(&resolver.executable)
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let capability_warning: Option<String> = None;
+    if let Some(warning) = &capability_warning {
+        logger.warn(warning.clone());
     }
     for warning in config.warnings() {
         logger.warn(warning.clone());
@@ -899,6 +935,8 @@ pub async fn run_cli(bundle: &'static Bundle) -> io::Result<()> {
         )),
         update_handed_off: AtomicBool::new(false),
         update_notice: None,
+        capability_warning,
+        startup_ready,
         removed_routes: Arc::default(),
         overlay: AsyncMutex::new(None),
         plugin_settings,
@@ -934,10 +972,16 @@ pub async fn run_cli(bundle: &'static Bundle) -> io::Result<()> {
     );
 
     let run_result = app.run().await;
+    let guarded = match &run_result {
+        Ok(StartupOutcome::Guarded(guard)) => Some(*guard),
+        _ => None,
+    };
     if matches!(run_result, Ok(StartupOutcome::Started)) {
         app.hooks().logger.info("Shutting down %vosu%");
     }
-    finish_runtime_run(run_result, app.hooks().shutdown()).await
+    finish_runtime_run(run_result, app.hooks().shutdown())
+        .await
+        .map(|()| guarded)
 }
 
 #[cfg(feature = "bench-harness")]

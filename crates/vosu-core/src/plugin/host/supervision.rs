@@ -305,6 +305,10 @@ impl PluginHost {
         self.supervisor.has_development(plugin)
     }
 
+    pub fn unavailable_capability_reason(&self, capability: &str) -> Option<String> {
+        self.supervisor.unavailable_capability_reason(capability)
+    }
+
     /// Shutdown's first step: no restart starts and no delay survives.
     pub(super) fn supervision_shutdown(&self) {
         self.supervisor.shutdown();

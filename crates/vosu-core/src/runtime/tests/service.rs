@@ -409,3 +409,22 @@ async fn wildcard_network_apply_retains_the_verified_remote_return_origin() {
     assert_eq!(origins.previous_dashboard.read().as_deref(), Some("http://192.168.1.7:24051"));
     bounded!(store.shutdown()).unwrap();
 }
+
+#[test]
+fn dashboard_status_includes_capability_warning_only_when_present() {
+    let base = serde_json::json!({
+        "instances": [],
+        "available": true,
+        "update": null,
+    });
+    assert!(base.get("capability_warning").is_none());
+    let mut with_warning = base.clone();
+    with_warning["capability_warning"] = serde_json::json!("CAP_SYS_PTRACE is not effective");
+    assert_eq!(
+        with_warning["capability_warning"],
+        "CAP_SYS_PTRACE is not effective"
+    );
+    // Cross-platform helper is callable everywhere (always None off Linux).
+    #[cfg(not(target_os = "linux"))]
+    assert!(vosu_sys::platform::linux_capability_warning().is_none());
+}

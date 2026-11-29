@@ -1,8 +1,10 @@
 //! Startup outcome helpers shared by `run_cli` and the binary's exit status.
 
-use std::{future::Future, io};
+use std::{future::Future, io, path::Path};
 
-use crate::app::StartupOutcome;
+use crate::app::{
+    ARCHIVE_WARNING, ONEDRIVE_MOVE_WARNING, ONEDRIVE_WARNING, StartupGuard, StartupOutcome,
+};
 
 #[derive(Debug)]
 pub(super) struct StartupOwnerConflict;
@@ -36,5 +38,60 @@ pub(super) async fn finish_runtime_run(
         (Err(run_error), _) => Err(run_error),
         (Ok(_), Err(shutdown_error)) => Err(shutdown_error),
         (Ok(_), Ok(())) => Ok(()),
+    }
+}
+
+pub(super) fn startup_guard_dialog_message(guard: StartupGuard, logs_dir: Option<&Path>) -> String {
+    let body = match guard {
+        StartupGuard::Archive => ARCHIVE_WARNING.replace("%vosu%", "vosu"),
+        StartupGuard::OneDrive => format!(
+            "{}\n{}",
+            ONEDRIVE_WARNING.replace("%vosu%", "vosu"),
+            ONEDRIVE_MOVE_WARNING.replace("%vosu%", "vosu"),
+        ),
+    };
+    append_log_hint(body, logs_dir)
+}
+
+pub(super) fn startup_error_dialog_message(error: &io::Error, logs_dir: Option<&Path>) -> String {
+    append_log_hint(format!("vosu could not start:\n{error}"), logs_dir)
+}
+
+fn append_log_hint(mut message: String, logs_dir: Option<&Path>) -> String {
+    if let Some(dir) = logs_dir {
+        message.push_str(&format!("\n\nLogs: {}", dir.display()));
+    }
+    message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guard_dialog_messages_strip_log_markers_and_include_log_hint() {
+        let logs = Path::new("/tmp/vosu-logs");
+        let archive = startup_guard_dialog_message(StartupGuard::Archive, Some(logs));
+        assert!(!archive.contains("%vosu%"));
+        assert!(archive.contains("extract it to a folder"));
+        assert!(archive.contains("Logs: /tmp/vosu-logs"));
+
+        let onedrive = startup_guard_dialog_message(StartupGuard::OneDrive, None);
+        assert!(!onedrive.contains("%vosu%"));
+        assert!(onedrive.contains("OneDrive"));
+        assert!(onedrive.contains("move vosu"));
+        assert!(!onedrive.contains("Logs:"));
+    }
+
+    #[test]
+    fn startup_error_dialog_message_includes_error_and_optional_logs() {
+        let error = io::Error::other("address already in use");
+        let with_logs = startup_error_dialog_message(&error, Some(Path::new("/var/log/vosu")));
+        assert!(with_logs.contains("address already in use"));
+        assert!(with_logs.contains("Logs: /var/log/vosu"));
+
+        let without_logs = startup_error_dialog_message(&error, None);
+        assert!(without_logs.contains("address already in use"));
+        assert!(!without_logs.contains("Logs:"));
     }
 }

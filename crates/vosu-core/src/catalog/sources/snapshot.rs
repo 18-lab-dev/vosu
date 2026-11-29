@@ -4,11 +4,14 @@
 //! | Failure | Display |
 //! |---|---|
 //! | Disabled | Source disabled |
-//! | Unavailable | Not found, unavailable or no access; existence unconfirmed |
+//! | Unavailable | Source unavailable |
+//! | NetworkUnavailable | Offline or host unreachable |
+//! | NotFoundOrNoReleases | Repository or releases not found |
+//! | NoCatalogAsset | Latest release has no catalog-v2.json |
 //! | CredentialRequired | Credential may be required; existence unconfirmed |
 //! | CredentialRejected | Credential rejected or insufficient read access |
 //! | CredentialStoreUnavailable | Repair unavailable credential store |
-//! | MalformedRelease | Invalid release metadata or missing/ambiguous catalog asset |
+//! | MalformedRelease | Invalid release metadata or ambiguous catalog asset |
 //! | UnsafeAsset | Unsafe initial catalog asset origin |
 //! | UndetectedForge | Could not detect forge type |
 //! | InvalidCatalog | SDK catalog validation failed |
@@ -31,6 +34,12 @@ pub enum SourceFailure {
     Disabled,
     #[error("source unavailable")]
     Unavailable,
+    #[error("offline or host unreachable")]
+    NetworkUnavailable,
+    #[error("repository or releases not found")]
+    NotFoundOrNoReleases,
+    #[error("latest release has no catalog-v2.json")]
+    NoCatalogAsset,
     #[error("invalid catalog")]
     InvalidCatalog,
     #[error("catalog snapshot limit exceeded")]
