@@ -736,6 +736,7 @@ async fn catalog_in_process_plugin_appears_in_plugins_list_with_metadata_and_set
             Arc::new(ApprovalStore::open(root.path())),
             Roster::default(),
         );
+        let handoff_for_removal = Arc::clone(&handoff);
         management.attach_catalog(runtime.clone(), handoff);
         let management = Arc::new(management);
 
@@ -756,6 +757,20 @@ async fn catalog_in_process_plugin_appears_in_plugins_list_with_metadata_and_set
         assert_eq!(entry["state"], "running");
         assert_eq!(entry["provenance"]["kind"], "installed");
         assert_eq!(entry["provenance"]["source"], "18-lab-dev/vosu-tools");
+
+        // Uninstalling removes the in-process entry from GET /api/plugins.
+        handoff_for_removal.remove_in_process("test.catalog.inproc");
+        let (status, body) = send(&management, Method::GET, "/api/plugins", Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let list: Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            !list["plugins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == "test.catalog.inproc"),
+            "uninstalled catalog in-process plugin must not remain in /api/plugins"
+        );
 
         runtime.shutdown().await;
         let destroy = Arc::clone(&host);

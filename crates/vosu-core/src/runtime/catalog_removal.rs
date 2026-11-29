@@ -114,6 +114,7 @@ impl RemovalRuntime for RootRemoval {
             for removal in &plan.removals {
                 if removal.kind == InstalledKind::Plugin {
                     self.handoff.remove_process(&removal.id);
+                    self.handoff.remove_in_process(&removal.id);
                 }
             }
             let live = self.live();
@@ -180,5 +181,99 @@ impl RemovalRuntime for RootRemoval {
             .map_err(|_| "data removal worker failed".to_owned())?
             .map_err(|error| error.kind().to_string())
         })
+    }
+}
+
+#[cfg(all(test, feature = "test-harness"))]
+mod tests {
+    use super::*;
+    use crate::catalog::{
+        installed::{Removal, RemovalReason},
+        sources::SourceIdentity,
+    };
+    use crate::plugin::{self, PluginInstanceId};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn removed_clears_in_process_handoff_entry() {
+        vosu_proptest::bounded!(async {
+            let root = tempfile::tempdir().unwrap();
+            let logger = crate::logging::Logger::new(
+                root.path(),
+                crate::logging::LoggerOptions::default(),
+                Arc::new(crate::logging::StdoutConsole),
+            )
+            .unwrap();
+            let host = PluginHost::new(
+                logger.clone(),
+                Arc::new(plugin::settings::PluginSettingsService::new(Arc::new(
+                    plugin::settings::PluginSettingsStore::open(root.path()),
+                ))),
+                tokio::runtime::Handle::current(),
+            );
+            let loaded = plugin::load_bundled(
+                &semver::Version::parse("2.0.0-alpha.2").unwrap(),
+                &plugin::ValidationSnapshot::default(),
+                &[plugin::BundledPlugin {
+                    manifest: concat!(
+                        "kind='plugin'\nmanifest_version=1\nid='test.removal.inproc'\n",
+                        "name='Removal In-Process'\nversion='1.0.0'\n",
+                        "host='>=2.0.0-alpha.1, <3.0.0'\nabi_version=1\nruntime='in-process'\n",
+                    ),
+                    settings_schema: None,
+                    namespace_schemas: &[],
+                    action_schemas: &[],
+                    vtable: vosu_plugin_testkit::echo::vosu_plugin_vtable,
+                }],
+            )
+            .unwrap();
+            let instance = PluginInstanceId::new(1 << 32);
+            host.create_instance(instance, &loaded[0], root.path().join("data"), None)
+                .unwrap();
+
+            let handoff = Arc::new(RootHandoff::for_test(
+                Arc::clone(&host),
+                root.path().join("data"),
+                semver::Version::parse("2.0.0-alpha.2").unwrap(),
+            ));
+            let managed = Arc::new(
+                super::super::plugin_management::ManagedPlugin::installed_in_process(
+                    instance, &loaded[0], None, None,
+                ),
+            );
+            handoff.insert_in_process_for_test("test.removal.inproc".into(), managed);
+            assert!(handoff.in_process("test.removal.inproc").is_some());
+
+            let restart = Arc::new(RestartRequired::default());
+            let removal = RootRemoval {
+                handoff: Arc::clone(&handoff),
+                runtime: OnceLock::new(),
+                restart,
+                suspended: parking_lot::Mutex::default(),
+            };
+            let plan = RemovalPlan {
+                removals: vec![Removal {
+                    kind: InstalledKind::Plugin,
+                    id: "test.removal.inproc".into(),
+                    version: "1.0.0".into(),
+                    source: SourceIdentity::parse("18-lab-dev/vosu-tools")
+                        .unwrap()
+                        .identity,
+                    fixture: false,
+                    reason: RemovalReason::Explicit,
+                }],
+                dropped_optional: Vec::new(),
+            };
+            removal.removed(&plan).await;
+            assert!(
+                handoff.in_process("test.removal.inproc").is_none(),
+                "RootRemoval::removed must clear uninstalled catalog in-process entries"
+            );
+
+            let destroy = Arc::clone(&host);
+            tokio::task::spawn_blocking(move || destroy.destroy_all(Duration::from_secs(2)))
+                .await
+                .unwrap();
+            logger.shutdown().await.unwrap();
+        });
     }
 }

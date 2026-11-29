@@ -159,15 +159,31 @@ async fn execute(invocation: Invocation) -> Result<i32, Failure> {
     execute_from_broker(invocation, &path).await
 }
 
+const MAX_BROKER_BYTES: u64 = 1024 * 1024;
+
 async fn read_broker(path: &Path) -> Result<Broker, Failure> {
+    use tokio::io::AsyncReadExt;
+
     // `broker.json` is republished with `atomic_replace` on every listener
     // stage change (`runtime/worker.rs`), a cross-process write this
-    // separate `vosux` process can race; goes through the retrying helper
-    // to absorb the measured transient Windows missing-name window instead
-    // of surfacing this cross-process read as "unavailable".
-    let bytes = vosu_sys::platform::read_published_async(path)
+    // separate `vosux` process can race; goes through the retrying open helper
+    // to absorb the measured transient Windows missing-name window while
+    // enforcing a strict size bound before buffering bytes.
+    let file = vosu_sys::platform::open_published_async(path)
         .await
         .map_err(broker_read_error)?;
+    let metadata = file.metadata().await.map_err(broker_read_error)?;
+    if metadata.len() > MAX_BROKER_BYTES {
+        return Err((69, "broker file exceeds 1 MiB limit".into()));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BROKER_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(broker_read_error)?;
+    if bytes.len() as u64 > MAX_BROKER_BYTES {
+        return Err((69, "broker file exceeds 1 MiB limit".into()));
+    }
     serde_json::from_slice(&bytes).map_err(|error| (69, format!("malformed broker file: {error}")))
 }
 
@@ -284,6 +300,14 @@ mod tests {
             .unwrap_err();
         assert_eq!(code, 69);
         assert!(message.contains("malformed broker file"), "{message}");
+
+        let oversized = dir.path().join("oversized-broker.json");
+        std::fs::write(&oversized, vec![b' '; (MAX_BROKER_BYTES + 1) as usize]).unwrap();
+        let (code, message) = execute_from_broker(Invocation::List, &oversized)
+            .await
+            .unwrap_err();
+        assert_eq!(code, 69);
+        assert!(message.contains("1 MiB"), "{message}");
 
         let valid = dir.path().join("broker.json");
         std::fs::write(

@@ -348,6 +348,21 @@ pub async fn read_published_async(path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
+/// Opens a file previously published through [`atomic_replace`] with the same
+/// bounded Windows missing-name retry window as [`read_published_async`], so
+/// callers can inspect metadata and enforce a streaming byte cap before
+/// reading.
+pub async fn open_published_async(path: &Path) -> io::Result<tokio::fs::File> {
+    #[cfg(windows)]
+    {
+        windows::open_published_async(path).await
+    }
+    #[cfg(not(windows))]
+    {
+        tokio::fs::File::open(path).await
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn migrate_legacy_directory(legacy: &Path, target: &Path) -> io::Result<()> {
     if !legacy.exists() {

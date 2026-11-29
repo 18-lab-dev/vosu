@@ -393,3 +393,86 @@
 
         server.abort();
     }
+
+    #[tokio::test]
+    async fn check_release_rejects_oversized_metadata_at_streaming_limit() {
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use vosu_net::streaming::{
+            AddressResolver, Deadlines, DownloadLimits, ResolverFuture, TestNetworkConfig,
+        };
+
+        struct Loopback(std::net::IpAddr);
+        impl AddressResolver for Loopback {
+            fn resolve<'a>(&'a self, _: &'a str) -> ResolverFuture<'a> {
+                let address = self.0;
+                Box::pin(async move { Ok(vec![address]) })
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let oversized = vec![b' '; 1024 * 1024 + 64];
+        let server = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                oversized.len()
+            );
+            let _ = stream.write_all(header.as_bytes()).await;
+            let _ = stream.write_all(&oversized).await;
+            let _ = stream.shutdown().await;
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("vosu");
+        fs::write(&target, b"binary").unwrap();
+        let platform = FakePlatform::new();
+        platform
+            .fail_cut
+            .store(cut_code(UpdateCut::BeforeRecordCreate), Ordering::SeqCst);
+        let config = TestNetworkConfig::new(
+            Arc::new(Loopback(addr.ip())),
+            vec!["release.invalid".to_owned()],
+            vec![addr],
+        )
+        .unwrap();
+        // Caller passes the default 1 GiB client; release metadata check must
+        // enforce its own 1 MiB streaming cap before buffering.
+        let client = StreamingClient::for_test_network(
+            config,
+            Deadlines::default(),
+            DownloadLimits::default(),
+        );
+        let url = format!("http://release.invalid:{}/releases/latest", addr.port());
+        let cancel = CancellationToken::new();
+        let current = Version::parse("2.0.0-alpha.2").unwrap();
+
+        let err = vosu_proptest::bounded!(check_release_and_prepare(ReleaseCheckRequest {
+            prepare_available: true,
+            major_consent: false,
+            program_dir: temp.path(),
+            target: &target,
+            current: &current,
+            platform_name: "linux",
+            release_api: &url,
+            platform: &platform,
+            client: &client,
+            cancel: &cancel,
+        }))
+        .err()
+        .expect("oversized metadata must be rejected");
+        assert!(
+            matches!(&err, UpdateError::Metadata(msg) if msg.contains("1 MiB")),
+            "unexpected error: {err:?}"
+        );
+        assert!(!temp.path().join(INSTALL_RECORD_NAME).exists());
+
+        server.abort();
+    }

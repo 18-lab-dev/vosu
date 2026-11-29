@@ -199,6 +199,10 @@ impl RootHandoff {
         }
     }
 
+    pub(super) fn remove_in_process(&self, id: &str) {
+        self.in_process.write().remove(id);
+    }
+
     pub(super) fn validate_process(
         &self,
         record: &InstalledRecord,
@@ -262,6 +266,7 @@ impl RootHandoff {
                 let message = error.to_string();
                 let instance =
                     PluginInstanceId::new(self.next_instance.fetch_add(1, Ordering::Relaxed));
+                self.remove_process(&request.record.id);
                 self.in_process.write().insert(
                     request.record.id.clone(),
                     Arc::new(ManagedPlugin::installed_in_process_failed(
@@ -279,6 +284,7 @@ impl RootHandoff {
             LoadStatus::Failed(message) => Some(message.clone()),
             _ => None,
         };
+        self.remove_process(&loaded.manifest().id);
         self.in_process.write().insert(
             loaded.manifest().id.clone(),
             Arc::new(ManagedPlugin::installed_in_process(
@@ -294,6 +300,7 @@ impl RootHandoff {
     pub(super) fn start_process(&self, loaded: &LoadedPlugin) -> (Arc<ManagedPlugin>, LoadStatus) {
         let (instance, status) = self.create(loaded);
         let plugin = Arc::new(ManagedPlugin::installed(instance, loaded));
+        self.remove_in_process(&loaded.manifest().id);
         self.processes
             .write()
             .insert(loaded.manifest().id.clone(), Arc::clone(&plugin));

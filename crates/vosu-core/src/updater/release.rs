@@ -208,20 +208,34 @@ pub(super) async fn check_release_and_prepare<'a, 'b, P: UpdatePlatform>(
         client,
         cancel,
     } = request;
+    const MAX_RELEASE_METADATA_BYTES: u64 = 1024 * 1024;
     if is_forced_version(current) {
         return Ok(UpdateCheck::SuppressedForced);
     }
     let user_agent = user_agent(current);
-    let response = client
+    let metadata_client = client.clone().with_deadlines_and_limits(
+        vosu_net::streaming::Deadlines::default(),
+        vosu_net::streaming::DownloadLimits {
+            max_bytes: MAX_RELEASE_METADATA_BYTES,
+            max_redirects: 5,
+        },
+    );
+    let response = metadata_client
         .request_bytes(release_api, &user_agent, cancel)
-        .await?;
+        .await
+        .map_err(|error| match error {
+            NetworkError::TooLarge(_) => {
+                UpdateError::Metadata("release metadata exceeds 1 MiB".into())
+            }
+            other => UpdateError::Network(other),
+        })?;
     if !(200..300).contains(&response.status) {
         return Err(NetworkError::Status(response.status).into());
     }
     if cancel.is_cancelled() {
         return Err(NetworkError::Cancelled.into());
     }
-    if response.body.len() > 1024 * 1024 {
+    if response.body.len() as u64 > MAX_RELEASE_METADATA_BYTES {
         return Err(UpdateError::Metadata(
             "release metadata exceeds 1 MiB".into(),
         ));
