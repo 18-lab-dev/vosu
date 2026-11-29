@@ -247,7 +247,7 @@ fn real_forge_cross_port_redirect_strips_the_credential_for_the_whole_chain() {
         let snapshot = forge.refresh().await;
         assert_eq!(
             snapshot.sources()[0].catalog().unwrap_err(),
-            SourceFailure::Unavailable
+            SourceFailure::NotFoundOrNoReleases
         );
         // A (forge:443, token) -303 by Forgejo-> B (forge:8443) -302-> A. The
         // same host stays private-eligible on another port, but the credential
