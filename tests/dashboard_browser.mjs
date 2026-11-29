@@ -846,24 +846,37 @@ async function openRouted(path, routes) {
 {
   // H3b: Available decouples catalog-v2 overlays from community catalog failure
   // and keeps official cards above the community disclosure with accurate count.
+  let releaseCommunity;
+  const communityGate = new Promise((resolve) => { releaseCommunity = resolve; });
   const { context, page } = await openRouted('/available', [
-    [`${DASHBOARD}/api/counters/search/?source=available`, (route) => route.fulfill({ status: 502, body: 'community down' })],
+    [`${DASHBOARD}/api/counters/search/?source=available`, async (route) => {
+      await communityGate;
+      return route.fulfill({ status: 502, body: 'community down' });
+    }],
     [`${DASHBOARD}/api/catalog/entries`, (route) => route.fulfill({
       json: { fetched: true, entries: [{ kind: 'overlay', id: 'official.hud', name: 'Official HUD', version: '1.0.0', source: '18-lab-dev/vosu-overlays', official: true, host_supported: true, target_supported: true }] },
     })],
     [`${DASHBOARD}/api/catalog/sources`, (route) => route.fulfill({ json: { sources: [{ source: '18-lab-dev/vosu-overlays', enabled: true, official: true, trusted: true, status: 'ok', entries: 1 }] } })],
   ]);
   await page.locator('.catalog-card--source[data-source-overlay="official.hud"]').waitFor({ timeout: 6000 });
+  // Typing and clearing search before community finishes must not duplicate .catalog-notice.
+  await page.locator('#counter-search').fill('hud');
+  await page.locator('#counter-search').fill('');
+  check(await page.locator('.catalog-notice').count() === 1,
+    'H3b: clearing search before community load finishes must not duplicate .catalog-notice');
+  releaseCommunity();
+  await page.locator('.catalog-unavailable').waitFor({ timeout: 6000 });
   const order = await page.evaluate(() => {
     const kids = [...document.querySelector('#counter-results').children];
     return {
       officialIdx: kids.findIndex((el) => el.matches('.catalog-card--source')),
       noticeIdx: kids.findIndex((el) => el.matches('.catalog-notice')),
       alertIdx: kids.findIndex((el) => el.matches('.catalog-unavailable')),
+      notices: document.querySelectorAll('.catalog-notice').length,
       count: document.querySelector('[data-count="available"]')?.textContent?.trim(),
     };
   });
-  check(order.officialIdx === 0 && order.noticeIdx > order.officialIdx && order.alertIdx > order.noticeIdx,
+  check(order.officialIdx === 0 && order.noticeIdx > order.officialIdx && order.alertIdx > order.noticeIdx && order.notices === 1,
     `H3b: official overlays must sit above .catalog-notice and community alert below it ${JSON.stringify(order)}`);
   check(order.count === '1', `H3b: available count must equal official count without double-counting, got ${JSON.stringify(order)}`);
   await context.close();
@@ -898,11 +911,21 @@ async function openRouted(path, routes) {
   // H4: Save disabled when clean; editing enables Save, shows dirty hint, Enter submits.
   const saveBtn = page.locator('#catalog-sources').getByRole('button', { name: 'Save', exact: true });
   check(await saveBtn.isDisabled(), 'H4: Catalog sources Save button must start disabled when clean');
-  const sourceInput = page.locator('#catalog-sources .catalog-source-row input[type="text"]').first();
+  const sourceRow = page.locator('#catalog-sources .catalog-source-row').first();
+  const sourceInput = sourceRow.locator('input[type="text"]');
+  const trustSwitch = sourceRow.getByRole('switch', { name: 'Trust https://example.invalid/catalog-v2.json' });
+  const credBtn = sourceRow.getByRole('button', { name: 'Credential for https://example.invalid/catalog-v2.json' });
   await sourceInput.fill('https://example.invalid/next-catalog-v2.json');
   check(!await saveBtn.isDisabled(), 'H4: Catalog sources Save button must enable when dirty');
+  check(await trustSwitch.isDisabled() && await credBtn.isDisabled(),
+    'H4: row trust and credential controls must disable while dirty');
   check(await page.locator('#catalog-sources .catalog-sources__dirty-hint').isVisible(),
     'H4: dirty hint must explain why row trust/credential controls are disabled');
+  // Reverting an edit back to the saved source must re-enable row controls.
+  await sourceInput.fill('https://example.invalid/catalog-v2.json');
+  check(await saveBtn.isDisabled() && !await trustSwitch.isDisabled() && !await credBtn.isDisabled(),
+    'H4: reverting a source edit must disable Save and re-enable trust and credential controls');
+  await sourceInput.fill('https://example.invalid/next-catalog-v2.json');
   await sourceInput.press('Enter');
   const persisted = await page.waitForFunction(
     () => document.querySelector('#toast .toast__message')?.textContent?.includes('restart vosu'),

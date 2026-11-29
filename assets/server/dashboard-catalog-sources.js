@@ -117,7 +117,8 @@ export function mountCatalogSources({ root, requestJson, notify, errorText, setB
     }
     for (const entry of elements.values()) {
       // Flags and credentials belong to saved sources only.
-      for (const control of entry.saved) control.disabled = unsaved || !entry.persisted;
+      const persisted = entry.savedSource !== null && entry.source.source === entry.savedSource;
+      for (const control of entry.saved) control.disabled = unsaved || !persisted;
     }
   }
   window.addEventListener('beforeunload', (event) => { if (dirty()) event.preventDefault(); });
@@ -141,7 +142,7 @@ export function mountCatalogSources({ root, requestJson, notify, errorText, setB
     enabled.addEventListener('change', () => { source.enabled = enabled.checked; markDirty(); });
     const input = node('input', undefined, 'settings-control settings-control--mono'); input.type = 'text';
     input.placeholder = 'owner/repo@tag, https://host/group/repo or https://…/catalog-v2.json'; input.spellcheck = false;
-    input.addEventListener('input', () => { source.source = input.value.trim(); entry.persisted = false; markDirty(); });
+    input.addEventListener('input', () => { source.source = input.value.trim(); markDirty(); });
     input.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter') return;
       event.preventDefault();
@@ -174,7 +175,7 @@ export function mountCatalogSources({ root, requestJson, notify, errorText, setB
     const credentialState = node('span', '', 'badge');
     flags.append(form, trustLabel, privLabel, credential, credentialState);
     row.append(enabled, input, actions, flags, detail);
-    entry = { row, enabled, input, up, down, remove, detail, trust, priv, credential, form, credentialState, persisted: Boolean(source.order !== undefined), saved: [trust, priv, credential] };
+    entry = { row, enabled, input, up, down, remove, detail, trust, priv, credential, form, credentialState, source, savedSource: source.order !== undefined ? source.source : null, saved: [trust, priv, credential] };
     elements.set(source, entry);
     return entry;
   }

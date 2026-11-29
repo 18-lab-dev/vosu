@@ -902,6 +902,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings, setCommunityRe
   function applyCommunityHtml(html) {
     const template = document.createElement('template');
     template.innerHTML = html;
+    template.content.querySelectorAll('.catalog-card--source, .catalog-notice').forEach((node) => node.remove());
     setCommunityResults(results, template.content);
   }
 
