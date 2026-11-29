@@ -22,10 +22,22 @@ pub(crate) struct Hosts;
 
 impl BundledHosts for Hosts {
     fn startup_flags(&self, args: &[OsString]) -> StartupFlags {
-        let args = StartupArgs::parse(args.iter().cloned());
+        let parsed = StartupArgs::parse(args.iter().cloned());
+        let mut update = parsed.get("update").and_then(StartupValue::as_boolean);
+        let mut onedrive_bypass =
+            parsed.get("onedrive").and_then(StartupValue::as_boolean) == Some(true);
+        for argument in args.iter().skip(1) {
+            match argument.to_str() {
+                Some("--update" | "--update=true") => update = Some(true),
+                Some("--no-update" | "--update=false") => update = Some(false),
+                Some("--onedrive" | "--onedrive=true") => onedrive_bypass = true,
+                Some("--onedrive=false") => onedrive_bypass = false,
+                _ => {}
+            }
+        }
         StartupFlags {
-            update: args.get("update").and_then(StartupValue::as_boolean),
-            onedrive_bypass: args.get("onedrive").and_then(StartupValue::as_boolean) == Some(true),
+            update,
+            onedrive_bypass,
         }
     }
 

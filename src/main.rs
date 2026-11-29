@@ -44,6 +44,8 @@ fn main() -> ExitCode {
             eprintln!("vosu startup failed: {error}");
             if vosu_core::runtime::is_startup_owner_conflict(&error) {
                 ExitCode::from(75)
+            } else if error.kind() == std::io::ErrorKind::InvalidInput {
+                ExitCode::from(2)
             } else {
                 ExitCode::FAILURE
             }

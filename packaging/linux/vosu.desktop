@@ -1,9 +1,20 @@
 [Desktop Entry]
 Type=Application
 Name=vosu
-Comment=osu! telemetry dashboard
+GenericName=osu! Telemetry Daemon
+Comment=Read osu! client state and serve overlays
 Exec=vosu
 Icon=vosu
 Terminal=false
-Categories=Game;Utility;
+Categories=Utility;
+Keywords=osu;overlay;telemetry;counters;dashboard;
 StartupNotify=false
+Actions=Dashboard;Logs;
+
+[Desktop Action Dashboard]
+Name=Open Dashboard
+Exec=vosu
+
+[Desktop Action Logs]
+Name=View Logs
+Exec=vosu logs --follow

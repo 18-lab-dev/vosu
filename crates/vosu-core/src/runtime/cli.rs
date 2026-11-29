@@ -8,7 +8,7 @@ use std::env;
 
 use super::Bundle;
 
-pub(super) const HELP_TEXT: &str = "Usage: vosu [OPTION]\n       vosu logs [--follow] [-n N]\n\nOptions:\n  -h, --help     Print this help\n  -s, --setup    Authenticate and install supported Linux capabilities\n  -V, --version  Print the version\n  --tool <dir>   Load a trusted development tool (repeatable)\n  --plugin <dir> Load a development plugin (repeatable; debug and prerelease builds).\n                 A process plugin runs only after you approve it on the dashboard\n\nLogs:\n  --follow      Follow live daemon logs (Ctrl-C to stop)\n  -n N          Print the last N lines (default: 50)\n";
+pub(super) const HELP_TEXT: &str = "Usage: vosu [OPTION]...\n       vosu logs [--follow] [-n N]\n       vosu x <plugin-id> <action> [json-args] [--detach] [--session <id>]\n\nOptions:\n  -h, --help     Print this help\n  -s, --setup    Authenticate and install supported Linux capabilities\n  -V, --version  Print the version\n  --update       Enable startup update check for this run (--update=true|false)\n  --no-update    Disable startup update check for this run\n  --onedrive     Bypass the Windows OneDrive folder guard (--onedrive=true|false)\n  --tool <dir>   Load a trusted development tool (repeatable)\n  --plugin <dir> Load a development plugin (repeatable; debug and prerelease builds).\n                 A process plugin runs only after you approve it on the dashboard\n\nLogs:\n  --follow      Follow live daemon logs (Ctrl-C to stop)\n  -n N          Print the last N lines (default: 50)\n";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CliCommand {
@@ -46,21 +46,29 @@ enum ArgumentKind {
 }
 
 pub(super) fn classify_command_invocation(raw_args: &[OsString]) -> CommandInvocation {
+    if raw_args.len() <= 1 {
+        return CommandInvocation::RunDaemon;
+    }
     if raw_args.get(1).is_some_and(|arg| arg == "logs") {
         return parse_logs(&raw_args[2..])
             .map(CommandInvocation::Command)
             .unwrap_or(CommandInvocation::InvalidInput);
     }
     let mut command = None;
-    for argument in raw_args.iter().skip(1) {
+    let mut iter = raw_args.iter().skip(1);
+    while let Some(argument) = iter.next() {
         match classify_argument(argument) {
-            ArgumentKind::Other => {}
             ArgumentKind::Command(candidate) => {
                 if command.replace(candidate).is_some() {
                     return CommandInvocation::InvalidInput;
                 }
             }
             ArgumentKind::InvalidCommand => return CommandInvocation::InvalidInput,
+            ArgumentKind::Other => {
+                if !consume_daemon_argument(argument, &mut iter) {
+                    return CommandInvocation::InvalidInput;
+                }
+            }
         }
     }
 
@@ -69,6 +77,57 @@ pub(super) fn classify_command_invocation(raw_args: &[OsString]) -> CommandInvoc
         Some(command) if raw_args.len() == 2 => CommandInvocation::Command(command),
         Some(_) => CommandInvocation::InvalidInput,
     }
+}
+
+fn consume_daemon_argument<'a>(
+    argument: &OsStr,
+    rest: &mut impl Iterator<Item = &'a OsString>,
+) -> bool {
+    if argument == OsStr::new("--tool") || argument == OsStr::new("--plugin") {
+        return rest.next().is_some_and(|value| !value.is_empty());
+    }
+    if has_nonempty_os_prefix(argument, "--tool=")
+        || has_nonempty_os_prefix(argument, "--plugin=")
+        || has_nonempty_os_prefix(argument, "--update-record=")
+        || has_nonempty_os_prefix(argument, "--update-token=")
+        || has_nonempty_os_prefix(argument, "--update-ready=")
+    {
+        return true;
+    }
+    matches!(
+        argument.to_str(),
+        Some(
+            "--update"
+                | "--no-update"
+                | "--update=true"
+                | "--update=false"
+                | "--onedrive"
+                | "--onedrive=true"
+                | "--onedrive=false"
+                | "--update-helper"
+                | "--update-candidate"
+                | "--update-rollback"
+        )
+    )
+}
+
+#[cfg(unix)]
+fn has_nonempty_os_prefix(value: &OsStr, prefix: &str) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    value
+        .as_bytes()
+        .strip_prefix(prefix.as_bytes())
+        .is_some_and(|tail| !tail.is_empty())
+}
+
+#[cfg(windows)]
+fn has_nonempty_os_prefix(value: &OsStr, prefix: &str) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    let value: Vec<u16> = value.encode_wide().collect();
+    let prefix: Vec<u16> = prefix.encode_utf16().collect();
+    value
+        .strip_prefix(prefix.as_slice())
+        .is_some_and(|tail| !tail.is_empty())
 }
 
 fn parse_logs(arguments: &[OsString]) -> Option<CliCommand> {
@@ -160,18 +219,33 @@ pub(super) async fn run_command(command: CliCommand, bundle: &Bundle) -> io::Res
             }
             #[cfg(not(windows))]
             let _ = window;
-            let channel = vosu_sys::platform::BuildChannel::from_version(bundle.version)
-                .map_err(io::Error::other)?;
-            let logs_dir = crate::logging::system_logs_dir(channel)?;
-            let cancellation = tokio_util::sync::CancellationToken::new();
-            let signal = cancellation.clone();
-            let interrupt = tokio::spawn(async move {
-                if tokio::signal::ctrl_c().await.is_ok() {
-                    signal.cancel();
-                }
-            });
-            let result = crate::logging::print_logs(&logs_dir, lines, follow, cancellation).await;
-            interrupt.abort();
+            let result = async {
+                let channel = vosu_sys::platform::BuildChannel::from_version(bundle.version)
+                    .map_err(io::Error::other)?;
+                let logs_dir = crate::logging::system_logs_dir(channel)?;
+                let cancellation = tokio_util::sync::CancellationToken::new();
+                let signal = cancellation.clone();
+                let interrupt = tokio::spawn(async move {
+                    if tokio::signal::ctrl_c().await.is_ok() {
+                        signal.cancel();
+                    }
+                });
+                let result =
+                    crate::logging::print_logs(&logs_dir, lines, follow, cancellation).await;
+                interrupt.abort();
+                result
+            }
+            .await;
+            #[cfg(windows)]
+            if window && let Err(error) = &result {
+                eprintln!("vosu logs failed: {error}");
+                eprintln!("Press Enter to close...");
+                let _ = tokio::task::spawn_blocking(|| {
+                    let mut line = String::new();
+                    let _ = io::stdin().read_line(&mut line);
+                })
+                .await;
+            }
             result
         }
         #[cfg(target_os = "linux")]
