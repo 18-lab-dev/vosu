@@ -225,18 +225,32 @@ export function mountTools({
     });
   }
 
+  // Assign a deterministic per-occurrence key so duplicate tool IDs (e.g. a
+  // valid installed tool and an invalid duplicate drop-in) render side-by-side
+  // without overwriting each other or rebuilding DOM on every poll.
+  function keyedTools(tools = state.tools) {
+    const seenIds = new Map();
+    return tools.map((view) => {
+      const count = seenIds.get(view.id) || 0;
+      seenIds.set(view.id, count + 1);
+      const key = count === 0 ? view.id : `${view.id}#${count}`;
+      return { key, view };
+    });
+  }
+
   // Cards carry identity, status and the primary actions; everything else
   // (description, facts, maintenance actions) lives in Details.
-  function renderCard(view) {
+  function renderCard(view, key = view.id) {
     const name = view.name || view.id;
     const status = statusOf(view);
     const displayStatus = cardStatus(view);
+    const titleId = `tool-title-${key}`;
     const card = el('article', {
       className: 'tool-card',
-      attrs: { 'data-tool-id': view.id, 'data-status': status, 'aria-labelledby': `tool-title-${view.id}` },
+      attrs: { 'data-tool-id': view.id, 'data-tool-key': key, 'data-status': status, 'aria-labelledby': titleId },
     });
     // The name truncates on its own, so the version always stays visible.
-    const title = el('h2', { attrs: { id: `tool-title-${view.id}`, title: name } }, el('span', { className: 'tool-card__name', text: name }),
+    const title = el('h2', { attrs: { id: titleId, title: name } }, el('span', { className: 'tool-card__name', text: name }),
       view.version ? el('span', { className: 'tool-card__version', text: `v${view.version}` }) : null);
     const line = el('p', { className: 'tool-card__status' },
       el('span', { className: 'v-dot', attrs: { 'data-state': displayStatus.dot } }),
@@ -334,15 +348,21 @@ export function mountTools({
 
   function refreshOpenDetails() {
     const open = state.details;
-    const current = open && state.tools.find((view) => view.id === open.id);
-    if (current && open.dialog.open) open.body.replaceChildren(...detailsContent(current));
+    const current = open && keyedTools().find((entry) => entry.key === open.key);
+    if (current && open.dialog.open) {
+      open.signature = state.signatures.get(open.key);
+      open.body.replaceChildren(...detailsContent(current.view));
+    }
   }
 
   // One drawer, refreshed by polling while it is open.
-  function openDetails(view) {
+  function openDetails(view, key = view.id) {
     state.details?.dialog.close();
-    const titleId = `tool-details-${view.id}`;
-    const dialog = el('dialog', { className: 'v-drawer tool-details', attrs: { 'aria-labelledby': titleId, 'data-tool-id': view.id } });
+    const titleId = `tool-details-${key}`;
+    const dialog = el('dialog', {
+      className: 'v-drawer tool-details',
+      attrs: { 'aria-labelledby': titleId, 'data-tool-id': view.id, 'data-tool-key': key },
+    });
     const close = el('button', { className: 'v-btn v-btn--ghost v-btn--icon', text: '✕', attrs: { type: 'button', 'aria-label': 'Close details' } });
     const body = el('div', { className: 'v-drawer__body' }, ...detailsContent(view));
     dialog.append(el('header', { className: 'v-drawer__head' }, el('h3', { text: view.name || view.id, attrs: { id: titleId } }), close), body);
@@ -353,7 +373,7 @@ export function mountTools({
       if (state.details?.dialog === dialog) state.details = null;
     }, { once: true });
     document.body.append(dialog);
-    state.details = { dialog, body, id: view.id, signature: state.signatures.get(view.id) };
+    state.details = { dialog, body, id: view.id, key, signature: state.signatures.get(key) };
     showModal(dialog);
     close.focus();
   }
@@ -393,8 +413,8 @@ export function mountTools({
   function applyFilter() {
     const tokens = tokensOf(state.query);
     let visible = 0;
-    for (const view of state.tools) {
-      const card = state.cards.get(view.id);
+    for (const { key, view } of keyedTools()) {
+      const card = state.cards.get(key);
       if (!card) continue;
       card.hidden = !matches(view, tokens);
       if (!card.hidden) visible += 1;
@@ -424,14 +444,15 @@ export function mountTools({
     }
     root.querySelector(':scope > .empty-state')?.remove();
     banner.remove();
+    const entries = keyedTools();
     const seen = new Set();
     let previous = null;
-    for (const view of state.tools) {
-      seen.add(view.id);
+    for (const { key, view } of entries) {
+      seen.add(key);
       const signature = JSON.stringify([view, Boolean(catalog.record('tool', view.id))]);
-      let card = state.cards.get(view.id);
-      if (!card || (state.signatures.get(view.id) !== signature && !state.pending.has(view.id))) {
-        const next = renderCard(view);
+      let card = state.cards.get(key);
+      if (!card || (state.signatures.get(key) !== signature && !state.pending.has(view.id))) {
+        const next = renderCard(view, key);
         if (card) {
           const focused = card.contains(document.activeElement)
             ? (document.activeElement.dataset.toolAction ?? document.activeElement.getAttribute('href'))
@@ -442,25 +463,25 @@ export function mountTools({
           }
         }
         card = next;
-        state.cards.set(view.id, card);
-        state.signatures.set(view.id, signature);
+        state.cards.set(key, card);
+        state.signatures.set(key, signature);
       }
       const expected = previous ? previous.nextElementSibling : root.firstElementChild;
       if (expected !== card) root.insertBefore(card, expected);
       previous = card;
     }
-    for (const [id, card] of state.cards) {
-      if (seen.has(id)) continue;
+    for (const [key, card] of state.cards) {
+      if (seen.has(key)) continue;
       card.remove();
-      state.cards.delete(id);
-      state.signatures.delete(id);
+      state.cards.delete(key);
+      state.signatures.delete(key);
     }
     applyFilter();
     const open = state.details;
-    const current = open && state.tools.find((view) => view.id === open.id);
-    if (current && open.dialog.open && state.signatures.get(open.id) !== open.signature) {
-      open.signature = state.signatures.get(open.id);
-      open.body.replaceChildren(...detailsContent(current));
+    const current = open && entries.find((entry) => entry.key === open.key);
+    if (current && open.dialog.open && state.signatures.get(open.key) !== open.signature) {
+      open.signature = state.signatures.get(open.key);
+      open.body.replaceChildren(...detailsContent(current.view));
     } else if (open && !current) open.dialog.close();
   }
 
@@ -577,12 +598,17 @@ export function mountTools({
   function handleAction(event) {
     const button = event.target.closest('[data-tool-action]');
     if (!button || button.disabled) return;
-    const id = button.closest('[data-tool-id]')?.dataset.toolId;
-    const view = state.tools.find((candidate) => candidate.id === id);
-    if (!view) return;
+    const container = button.closest('[data-tool-key], [data-tool-id]');
+    const key = container?.dataset.toolKey;
+    const id = container?.dataset.toolId;
+    const entry = key
+      ? keyedTools().find((candidate) => candidate.key === key)
+      : keyedTools().find((candidate) => candidate.view.id === id);
+    if (!entry) return;
+    const { view } = entry;
     const action = button.dataset.toolAction;
     if (action === 'launch') launch(button, view);
-    else if (action === 'details') openDetails(view);
+    else if (action === 'details') openDetails(view, entry.key);
     else if (action === 'settings') openToolSettings(view.id, view.name || view.id);
     else if (action === 'catalog-uninstall') {
       const record = catalog.record('tool', view.id);

@@ -144,18 +144,24 @@ export function mountPluginAttention({ requestJson }) {
     if (pluginsResult.status !== 'fulfilled' && statusResult.status !== 'fulfilled') return;
     const live = new Map();
     if (pluginsResult.status === 'fulfilled' && Array.isArray(pluginsResult.value?.plugins)) {
-      for (const plugin of pluginsResult.value.plugins) {
-        if (plugin?.id) live.set(plugin.id, plugin);
-      }
+      pluginsResult.value.plugins.forEach((plugin, idx) => {
+        if (!plugin) return;
+        const key = plugin?.id ? `plugin:${plugin.id}` : `plugin-unnamed:${plugin?.name || idx}`;
+        live.set(key, plugin);
+      });
     }
     const items = [];
-    for (const plugin of live.values()) {
-      if (ATTENTION_STATES.has(plugin.state)) items.push({ id: plugin.id, name: plugin.name || plugin.id, state: plugin.state });
+    for (const [key, plugin] of live) {
+      if (ATTENTION_STATES.has(plugin.state)) {
+        items.push({ id: key, name: plugin.name || plugin.id || key, state: plugin.state });
+      }
     }
     if (statusResult.status === 'fulfilled' && Array.isArray(statusResult.value?.load_reports)) {
       for (const report of statusResult.value.load_reports) {
-        if (report?.kind !== 'plugin' || !report.id || live.has(report.id)) continue;
-        if (ATTENTION_STATES.has(report.status)) items.push({ id: report.id, name: report.name || report.id, state: report.status });
+        if (report?.kind !== 'plugin' || !report.id || live.has(`plugin:${report.id}`)) continue;
+        if (ATTENTION_STATES.has(report.status)) {
+          items.push({ id: `plugin:${report.id}`, name: report.name || report.id, state: report.status });
+        }
       }
     }
     const signature = JSON.stringify(items);

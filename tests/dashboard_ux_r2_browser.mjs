@@ -585,4 +585,136 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     report.uxR2.migrationSummary = { dismissCalls: dismissRequests.length };
     await context.close();
   }
+
+  // 8. Duplicate tool IDs (/tools): valid tool and invalid duplicate with same id both stay
+  //    rendered side-by-side and survive a second poll without DOM replacement.
+  {
+    let toolsCalls = 0;
+    const duplicatePayload = [
+      {
+        id: 'dup-tool',
+        name: 'Dup Tool',
+        version: '1.0.0',
+        source: 'official',
+        status: 'running',
+        trusted: true,
+        enabled: true,
+        fixture: false,
+        ui_url: '/tools/dup-tool/',
+        requires: [],
+        optional: [],
+      },
+      {
+        id: 'dup-tool',
+        name: 'Dup Tool Duplicate',
+        version: '0.1.0',
+        source: 'user',
+        status: 'invalid',
+        status_detail: 'duplicate tool id dup-tool',
+        trusted: false,
+        enabled: false,
+        fixture: false,
+        requires: [],
+        optional: [],
+      },
+    ];
+    const { context, page } = await openSpyRouted('/tools', [
+      [`${DASHBOARD}/api/tools`, (route) => {
+        toolsCalls += 1;
+        return route.fulfill({ json: { tools: duplicatePayload } });
+      }],
+    ]);
+    await page.waitForFunction(
+      () => document.querySelectorAll('#tools-root > .tool-card[data-tool-id="dup-tool"]').length === 2,
+      null, { timeout: 6000 },
+    );
+    const firstRender = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('#tools-root > .tool-card[data-tool-id="dup-tool"]')];
+      window.__dupToolCards = cards;
+      return cards.map((card) => ({
+        key: card.dataset.toolKey,
+        status: card.dataset.status,
+        error: card.querySelector('.tool-card__error')?.textContent ?? null,
+      }));
+    });
+    check(
+      firstRender.length === 2
+      && firstRender[0].key === 'dup-tool' && firstRender[0].status === 'running'
+      && firstRender[1].key === 'dup-tool#1' && firstRender[1].status === 'invalid'
+      && firstRender[1].error?.includes('duplicate tool id dup-tool'),
+      `ux-r3 duplicate-tools: both valid and invalid duplicate cards must render side-by-side ${JSON.stringify(firstRender)}`,
+    );
+
+    const callsBefore = toolsCalls;
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForFunction(
+      () => true,
+      null, { timeout: 1000 },
+    );
+    const deadline = Date.now() + 5000;
+    while (toolsCalls <= callsBefore && Date.now() < deadline) {
+      await page.waitForTimeout(50);
+    }
+    await page.waitForTimeout(100);
+    const afterPoll = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('#tools-root > .tool-card[data-tool-id="dup-tool"]')];
+      return {
+        count: cards.length,
+        sameFirst: cards[0] === window.__dupToolCards[0],
+        sameSecond: cards[1] === window.__dupToolCards[1],
+      };
+    });
+    check(
+      toolsCalls > callsBefore && afterPoll.count === 2 && afterPoll.sameFirst && afterPoll.sameSecond,
+      `ux-r3 duplicate-tools: second poll must keep both cards without replacing DOM nodes ${JSON.stringify({ callsBefore, toolsCalls, afterPoll })}`,
+    );
+
+    // Opening Details on the duplicate invalid card must show the invalid card's details.
+    await page.locator('#tools-root > .tool-card[data-tool-key="dup-tool#1"] [data-tool-action="details"]').click();
+    const detailsDialog = page.locator('dialog.tool-details[open]');
+    await detailsDialog.waitFor({ timeout: 5000 });
+    const detailsText = await detailsDialog.textContent();
+    check(
+      await detailsDialog.getAttribute('data-tool-key') === 'dup-tool#1'
+      && detailsText?.includes('duplicate tool id dup-tool'),
+      `ux-r3 duplicate-tools: duplicate card Details must show duplicate entry details ${JSON.stringify(detailsText)}`,
+    );
+    await detailsDialog.getByRole('button', { name: 'Close details' }).click();
+    report.uxR2.duplicateTools = { toolsCalls, ...afterPoll };
+    await context.close();
+  }
+
+  // 9. Global plugin attention badge: unparsed local-plugins entry (id: null, state: "failed")
+  //    must increment the 04 Plugins attention badge and surface the attention banner.
+  {
+    const { context, page } = await openSpyRouted('/', [
+      [`${DASHBOARD}/api/plugins`, (route) => route.fulfill({
+        json: {
+          plugins: [
+            { id: null, name: 'broken-local-plugin', runtime: 'process', trust: 'user', state: 'failed' },
+          ],
+        },
+      })],
+      [`${DASHBOARD}/api/catalog/status`, (route) => route.fulfill({
+        json: { load_reports: [], pending_restart: [], restart_required: [], disabled: [] },
+      })],
+    ]);
+    await page.waitForFunction(
+      () => document.querySelector('[data-attention="plugins"]')?.textContent === '1',
+      null, { timeout: 6000 },
+    );
+    const attention = await page.evaluate(() => ({
+      badge: document.querySelector('[data-attention="plugins"]')?.textContent ?? '',
+      badgeHidden: document.querySelector('[data-attention="plugins"]')?.hidden ?? true,
+      bannerHidden: document.querySelector('#plugin-attention')?.hidden ?? true,
+      bannerText: document.querySelector('#plugin-attention')?.textContent ?? '',
+    }));
+    check(
+      attention.badge === '1' && !attention.badgeHidden && !attention.bannerHidden
+      && attention.bannerText.includes('1 plugin is halted or failed'),
+      `ux-r3 unnamed-plugin-attention: unparsed local-plugins (id: null, state: failed) must count in attention badge & banner ${JSON.stringify(attention)}`,
+    );
+    report.uxR2.unnamedPluginAttention = attention;
+    await context.close();
+  }
 }

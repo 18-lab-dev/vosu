@@ -587,14 +587,37 @@ fn extract_entries(
         }
         expanded += copied;
         #[cfg(unix)]
-        if unix_mode.is_some_and(|mode| (mode & 0o100) != 0) {
+        {
             use std::os::unix::fs::PermissionsExt as _;
-            // Preserve owner-executable regular files via fchmod on the open
-            // descriptor with a fixed safe mode (never copying setuid, setgid,
-            // sticky, or group/world-write bits from archive metadata).
-            target.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+            // Set a fixed safe mode via fchmod on every extracted regular file:
+            // preserve owner-executable files as 0o755 and non-executable files
+            // as 0o644, stripping any umask-inherited group/world-write bits
+            // (e.g. under umask 0002) as well as archive setuid/setgid/sticky
+            // bits.
+            let mode = if unix_mode.is_some_and(|mode| (mode & 0o100) != 0) {
+                0o755
+            } else {
+                0o644
+            };
+            target.set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
         target.sync_all()?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        // Strip umask-inherited group/world-write bits (e.g. 0o775 under
+        // umask 0002) and any inherited special bits from `staging` and every
+        // extracted subdirectory, while preserving a narrower 0o700 mode on
+        // `staging` if present.
+        for directory in &directories {
+            let mode = if directory == staging {
+                (std::fs::metadata(directory)?.permissions().mode() & 0o0755) | 0o700
+            } else {
+                0o755
+            };
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode))?;
+        }
     }
     Ok(directories)
 }
