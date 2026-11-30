@@ -1,10 +1,13 @@
-// Batch 1B Playwright coverage (invoked from tests/dashboard_browser.mjs):
+// Batch 1B & 2B Playwright coverage (invoked from tests/dashboard_browser.mjs):
 // - Persistent folder/rescan controls on /, /tools, and /plugins
 // - Tools empty state copy, create-a-tool.md Authoring guide link, invalid tool card detail
 // - Plugins local-folder button, process plugin Logs modal (empty, refresh, copy, XSS safety),
 //   and approval dialog focus (does not pre-focus Cancel)
 // - Inline "Copied" feedback on overlay URL/resolution copy buttons, #capability-warning
-//   "Copy command" button, and Catalog sources placeholder/helper text.
+//   "Copy command" button, and Catalog sources placeholder/helper text
+// - #updater-warning quarantine banner & Clear failed update CSRF POST
+// - Settings "Check for updates" button (latest, managedExternally, available, majorAvailable, error)
+// - #migration-summary banner (XSS-safe textContent, /tools & /plugins links, Dismiss CSRF POST).
 
 const AUTHORING_GUIDE = 'https://github.com/18-lab-dev/vosu/blob/v2/main/docs/tools/create-a-tool.md';
 
@@ -368,6 +371,193 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     check(formatHint?.includes('owner/repo') && formatHint.includes('https://github.com/owner/repo') && formatHint.includes('/releases/tag/v1.0.0'),
       `ux-r2 settings: source format hint must explain owner/repo and GitHub URLs, got ${JSON.stringify(formatHint)}`);
     report.uxR2.catalogSources = { placeholder, formatHint };
+    await context.close();
+  }
+
+  // 5. Updater quarantine banner (#updater-warning) & Clear failed update CSRF POST.
+  {
+    let clearRequests = [];
+    let updaterWarning = 'Previous update 2.1.0 failed health check and was quarantined. <img src=x onerror="window.__updXss=1">';
+    const { context, page } = await openSpyRouted('/', [
+      [`${DASHBOARD}/api/dashboard/status`, (route) => route.fulfill({
+        json: { available: true, connections: {}, instances: [], updater_warning: updaterWarning },
+      })],
+      [`${DASHBOARD}/api/updater/clear-quarantine`, (route) => {
+        clearRequests.push({
+          method: route.request().method(),
+          csrf: route.request().headers()['x-vosu-csrf'] ?? '',
+        });
+        updaterWarning = null;
+        return route.fulfill({ json: { ok: true } });
+      }],
+    ]);
+    const banner = page.locator('#updater-warning');
+    await banner.waitFor({ state: 'visible', timeout: 6000 });
+    const bannerText = await banner.textContent();
+    const updXss = await page.evaluate(() => ({
+      flag: window.__updXss ?? null,
+      injected: document.querySelectorAll('#updater-warning img, #updater-warning script').length,
+    }));
+    check(bannerText?.includes('Previous update 2.1.0 failed health check') && updXss.flag === null && updXss.injected === 0,
+      `ux-r2 updater-warning: must render warning safely as text ${JSON.stringify({ bannerText, updXss })}`);
+
+    const clearBtn = banner.locator('[data-action="clear-updater-quarantine"]');
+    check((await clearBtn.textContent())?.trim() === 'Clear failed update',
+      'ux-r2 updater-warning: must render Clear failed update button');
+    await clearBtn.click();
+    await banner.waitFor({ state: 'hidden', timeout: 6000 });
+    const toastTone = await page.locator('#toast').getAttribute('data-tone');
+    const toastText = await page.locator('#toast .toast__message').textContent();
+    check(clearRequests.length === 1 && clearRequests[0].method === 'POST' && clearRequests[0].csrf.length > 0,
+      `ux-r2 updater-warning: Clear failed update must POST /api/updater/clear-quarantine with X-Vosu-CSRF ${JSON.stringify(clearRequests)}`);
+    check(toastTone === 'success' && toastText?.toLowerCase().includes('cleared'),
+      `ux-r2 updater-warning: Clear failed update must show success toast ${JSON.stringify({ toastTone, toastText })}`);
+    report.uxR2.updaterWarning = { clearCalls: clearRequests.length, toastTone };
+    await context.close();
+  }
+
+  // 6. Manual "Check for updates" button on /settings (latest, managedExternally, available, majorAvailable, error).
+  {
+    let checkResponse = { status: 'latest' };
+    const checkRequests = [];
+    const { context, page } = await openSpyRouted('/settings', [
+      [`${DASHBOARD}/api/dashboard/status`, (route) => route.fulfill({
+        json: { available: true, connections: {}, instances: [] },
+      })],
+      [`${DASHBOARD}/api/updater/check`, (route) => {
+        checkRequests.push({
+          method: route.request().method(),
+          csrf: route.request().headers()['x-vosu-csrf'] ?? '',
+        });
+        return route.fulfill({ json: checkResponse });
+      }],
+    ]);
+    await page.waitForFunction(() => {
+      const form = document.querySelector('#runtime-settings');
+      return form && !form.inert && !form.hasAttribute('aria-busy');
+    }, null, { timeout: 6000 });
+    const checkBtn = page.locator('#runtime-settings [data-action="check-updates"]');
+    check(await checkBtn.isVisible() && (await checkBtn.textContent())?.trim() === 'Check for updates',
+      'ux-r2 settings: Check for updates button must be visible inside #runtime-settings');
+
+    // latest
+    await checkBtn.click();
+    await page.waitForFunction(
+      () => document.querySelector('#toast .toast__message')?.textContent === 'vosu is already up to date.',
+      null, { timeout: 5000 },
+    );
+    check(await page.locator('#toast').getAttribute('data-tone') === 'info',
+      'ux-r2 check-updates: latest must show info toast');
+
+    // managedExternally
+    checkResponse = { status: 'managedExternally' };
+    await checkBtn.click();
+    await page.waitForFunction(
+      () => document.querySelector('#toast .toast__message')?.textContent === 'Updates are managed externally.',
+      null, { timeout: 5000 },
+    );
+    check(await page.locator('#toast').getAttribute('data-tone') === 'info',
+      'ux-r2 check-updates: managedExternally must show info toast');
+
+    // available
+    checkResponse = { status: 'available', update: { version: '2.2.0', major: false } };
+    await checkBtn.click();
+    await page.locator('#update-notice').waitFor({ state: 'visible', timeout: 5000 });
+    check(await page.locator('#update-notice').getAttribute('data-version') === '2.2.0'
+      && await page.evaluate(() => document.querySelector('.status-update')?.hidden === false)
+      && await page.locator('#toast .toast__message').textContent() === 'Update available.',
+      'ux-r2 check-updates: available must surface #update-notice and enable .status-update immediately');
+
+    // Dismissing with "Later" reveals the .status-update chip; manually checking again must re-surface #update-notice.
+    await page.locator('#update-notice [data-action="dismiss-update"]').click();
+    await page.locator('#update-notice').waitFor({ state: 'hidden', timeout: 5000 });
+    check(await page.locator('.status-update').isVisible(),
+      'ux-r2 check-updates: dismissing #update-notice must reveal the .status-update chip');
+    await checkBtn.click();
+    await page.locator('#update-notice').waitFor({ state: 'visible', timeout: 5000 });
+
+    // majorAvailable
+    checkResponse = {
+      status: 'majorAvailable',
+      update: { version: '3.0.0', major: true, release_url: 'https://github.com/18-lab-dev/vosu/releases/tag/v3.0.0' },
+    };
+    await checkBtn.click();
+    await page.waitForFunction(
+      () => document.querySelector('#update-notice')?.dataset.version === '3.0.0'
+        && document.querySelector('#update-notice')?.dataset.major === 'true',
+      null, { timeout: 5000 },
+    );
+    check(await page.locator('#update-notice .update-notice__major').isVisible(),
+      'ux-r2 check-updates: majorAvailable must show the major update block');
+
+    // error
+    checkResponse = { status: 'error', message: 'GitHub API rate limit exceeded.' };
+    await checkBtn.click();
+    await page.waitForFunction(
+      () => document.querySelector('#toast .toast__message')?.textContent === 'GitHub API rate limit exceeded.',
+      null, { timeout: 5000 },
+    );
+    check(await page.locator('#toast').getAttribute('data-tone') === 'error',
+      'ux-r2 check-updates: error status must show error toast');
+    check(checkRequests.length === 6 && checkRequests.every((req) => req.method === 'POST' && req.csrf.length > 0),
+      `ux-r2 check-updates: every check must POST /api/updater/check with X-Vosu-CSRF ${JSON.stringify(checkRequests)}`);
+    report.uxR2.checkUpdates = { calls: checkRequests.length };
+    await context.close();
+  }
+
+  // 7. 1.x -> 2.0 Migration summary banner (#migration-summary): hidden when empty,
+  //    XSS-safe textContent on tool names, /tools & /plugins links, Dismiss CSRF POST.
+  {
+    let migrationSummary = { disabled_legacy_tools: [], pending_replacements: [], migrated_sources: 0 };
+    const dismissRequests = [];
+    const { context, page } = await openSpyRouted('/', [
+      [`${DASHBOARD}/api/dashboard/status`, (route) => route.fulfill({
+        json: { available: true, connections: {}, instances: [], migration_summary: migrationSummary },
+      })],
+      [`${DASHBOARD}/api/migration/dismiss`, (route) => {
+        dismissRequests.push({
+          method: route.request().method(),
+          csrf: route.request().headers()['x-vosu-csrf'] ?? '',
+        });
+        migrationSummary = null;
+        return route.fulfill({ json: { ok: true } });
+      }],
+    ]);
+    await page.locator('#counter-results > .counter-card').first().waitFor({ timeout: 8000 });
+    check(await page.locator('#migration-summary').isHidden(),
+      'ux-r2 migration-summary: empty summary must remain hidden');
+
+    // Populate summary with XSS probe in tool name; next status poll renders it.
+    migrationSummary = {
+      disabled_legacy_tools: ['legacy-helper', '<img src=x onerror="window.__migrationXss=1">'],
+      pending_replacements: ['vosulay-editor'],
+      migrated_sources: 2,
+    };
+    const migBanner = page.locator('#migration-summary');
+    await migBanner.waitFor({ state: 'visible', timeout: 6000 });
+    const migState = await page.evaluate(() => ({
+      text: document.querySelector('#migration-summary p')?.textContent ?? '',
+      toolsHref: document.querySelector('#migration-summary a[href="/tools"]')?.textContent?.trim() ?? '',
+      pluginsHref: document.querySelector('#migration-summary a[href="/plugins"]')?.textContent?.trim() ?? '',
+      xssFlag: window.__migrationXss ?? null,
+      injected: document.querySelectorAll('#migration-summary img, #migration-summary script').length,
+    }));
+    check(migState.text.includes('Imported from vosu 1.x:')
+      && migState.text.includes('2 catalog sources migrated')
+      && migState.text.includes('legacy-helper')
+      && migState.text.includes('<img src=x onerror="window.__migrationXss=1">')
+      && migState.text.includes('vosulay-editor'),
+      `ux-r2 migration-summary: must render plain-English summary with all items ${JSON.stringify(migState)}`);
+    check(migState.xssFlag === null && migState.injected === 0,
+      `ux-r2 migration-summary: tool names must render via textContent without HTML injection ${JSON.stringify(migState)}`);
+    check(migState.toolsHref === 'Open Tools' && migState.pluginsHref === 'Open Plugins',
+      `ux-r2 migration-summary: must include Open Tools (/tools) and Open Plugins (/plugins) links ${JSON.stringify(migState)}`);
+
+    await migBanner.locator('[data-action="dismiss-migration-summary"]').click();
+    await migBanner.waitFor({ state: 'hidden', timeout: 6000 });
+    check(dismissRequests.length === 1 && dismissRequests[0].method === 'POST' && dismissRequests[0].csrf.length > 0,
+      `ux-r2 migration-summary: Dismiss must POST /api/migration/dismiss with X-Vosu-CSRF ${JSON.stringify(dismissRequests)}`);
+    report.uxR2.migrationSummary = { dismissCalls: dismissRequests.length };
     await context.close();
   }
 }
