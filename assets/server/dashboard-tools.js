@@ -34,7 +34,7 @@ const BUSY_LABELS = {
 // `status_detail` of a package with only the 1.x `tool.toml`.
 const LEGACY_DETAIL = 'needs-2.0-update';
 const LEGACY_MESSAGE = 'Needs a 2.0 update from the catalog';
-const AUTHORING_DOCS = 'https://github.com/18-lab-dev/vosu/blob/main/docs/tools/protocol.md';
+const AUTHORING_DOCS = 'https://github.com/18-lab-dev/vosu/blob/v2/main/docs/tools/create-a-tool.md';
 const POLL_MS = 3000;
 
 function formatDetail(detail) {
@@ -110,9 +110,48 @@ export function mountTools({
   const banner = el('p', { className: 'tools-loading', text: 'Reading the tool registry…', attrs: { role: 'status' } });
   root.setAttribute('aria-busy', 'true');
   root.replaceChildren(banner);
+
+  async function openToolsRoot(button) {
+    setBusy(button, true, 'Opening…');
+    try {
+      await requestJson('/api/tools/open-root', { method: 'POST' });
+      notify('Opened the tools folder.', 'success');
+    } catch (error) {
+      notify(`Could not open the tools folder: ${errorText(error)}`, 'error', 5000);
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
+  async function rescanTools(button) {
+    setBusy(button, true, 'Rescanning…');
+    try {
+      await requestJson('/api/tools/rescan', { method: 'POST' });
+      await refresh();
+      notify('Tools rescanned.', 'success');
+    } catch (error) {
+      notify(`Could not rescan tools: ${errorText(error)}`, 'error', 5000);
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
+  const openFolderButton = el('button', {
+    className: 'button',
+    text: 'Open tools folder',
+    attrs: { type: 'button', 'data-tools-action': 'open-root' },
+  });
+  openFolderButton.addEventListener('click', () => openToolsRoot(openFolderButton));
+  const rescanButton = el('button', {
+    className: 'button',
+    text: 'Rescan',
+    attrs: { type: 'button', 'data-tools-action': 'rescan' },
+  });
+  rescanButton.addEventListener('click', () => rescanTools(rescanButton));
   // Web tools are pages vosu serves to the browser, never native code.
   const installedHeader = el('header', { className: 'tools-catalog__header tools-installed__header' },
     el('h2', { text: 'Web tools', attrs: { id: 'tools-installed-title' } }),
+    el('div', { className: 'section-header__actions', attrs: { role: 'group', 'aria-label': 'Tools folder actions' } }, openFolderButton, rescanButton),
     el('p', { className: 'plugins__intro', text: 'Pages vosu serves to your browser. They run in the browser tab you open, not inside vosu.' }));
   root.before(installedHeader);
   root.setAttribute('aria-labelledby', 'tools-installed-title');
@@ -221,6 +260,11 @@ export function mountTools({
       card.append(el('p', { className: 'tool-card__blocker', text: reason, attrs: { title: reason } }));
     } else if (legacy) {
       card.append(el('p', { className: 'tool-card__blocker', text: LEGACY_MESSAGE, attrs: { title: LEGACY_MESSAGE } }));
+    } else if (status === 'invalid') {
+      const reason = formatDetail(view.status_detail);
+      if (reason) {
+        card.append(el('p', { className: 'tool-card__error', text: reason, attrs: { title: reason } }));
+      }
     }
 
     const actions = el('div', { className: 'tool-card__actions' });
@@ -315,14 +359,22 @@ export function mountTools({
   }
 
   function emptyState() {
+    const open = el('button', {
+      className: 'button',
+      text: 'Open tools folder',
+      attrs: { type: 'button', 'data-tools-action': 'open-root' },
+    });
+    open.addEventListener('click', () => openToolsRoot(open));
     return el('div', { className: 'empty-state' },
       el('h2', { text: 'No tools yet' }),
-      el('p', {}, 'Install one from Available, or run ', el('code', { text: 'vosu --tool <directory>' }), '.'),
-      el('a', {
-        className: 'button',
-        text: 'Authoring guide',
-        attrs: { href: AUTHORING_DOCS, target: '_blank', rel: 'noopener noreferrer' },
-      }));
+      el('p', {}, 'Install one from Available, drop a tool folder into the tools folder, or run ', el('code', { text: 'vosu --tool <directory>' }), '.'),
+      el('div', { className: 'counter-actions' },
+        open,
+        el('a', {
+          className: 'button',
+          text: 'Authoring guide',
+          attrs: { href: AUTHORING_DOCS, target: '_blank', rel: 'noopener noreferrer' },
+        })));
   }
 
   function errorState(error) {

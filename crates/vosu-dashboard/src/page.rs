@@ -66,6 +66,15 @@ const CATALOG_NOTICE: &str = concat!(
     "</details>",
 );
 
+/// Persistent folder and rescan controls in the Overlays page head so users
+/// can open or refresh the overlays directory whether or not overlays exist.
+const OVERLAYS_ACTIONS: &str = concat!(
+    r#"<div class="page-actions" role="group" aria-label="Overlays folder actions">"#,
+    r#"<button class="button" type="button" data-action="open-overlays-root">Open overlays folder</button>"#,
+    r#"<button class="button" type="button" data-action="rescan-overlays">Rescan</button>"#,
+    "</div>",
+);
+
 /// Shown until the list arrives from `/api/counters/search/`.
 fn loading(message: &str) -> String {
     format!(r#"<div class="empty-state results-loading" role="status"><p>{message}</p></div>"#)
@@ -111,6 +120,7 @@ pub fn render(page: Page, version: &str) -> String {
             // Settings saves as you go: its save state shares the title row
             // and is empty at rest (homepage.js fills it).
             "PAGE_STATUS" if page == Page::Settings => r#"<p class="settings-status" hidden></p>"#,
+            "PAGE_STATUS" if page == Page::Overlays => OVERLAYS_ACTIONS,
             "PAGE_STATUS" => "",
             "SEARCH" => &search,
             "NOTICE" => "",

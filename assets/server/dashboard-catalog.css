@@ -42,6 +42,18 @@
   border-radius: var(--radius);
 }
 
+.capability-warning {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.capability-warning__copy {
+  flex: none;
+}
+
 .plugin-attention[hidden],
 .capability-warning[hidden] {
   display: none;
@@ -94,6 +106,59 @@
 .catalog-sources__dirty-hint {
   color: var(--caution);
   margin-bottom: var(--space-2);
+}
+
+.catalog-sources__format-hint {
+  margin: 0 0 var(--space-2);
+}
+
+/* Overlays persistent head toolbar + section header action clusters. */
+.page-head:has(> .page-actions) {
+  grid-template-columns: minmax(0, 1fr) auto minmax(14rem, 26rem);
+}
+
+.page-head:has(> .page-actions) > .search-form {
+  grid-column: 3;
+}
+
+.page-actions,
+.section-header__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+@media (max-width: 64rem) {
+  .page-head:has(> .page-actions) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .page-head:has(> .page-actions) > .search-form {
+    grid-column: auto;
+  }
+}
+
+/* Manifest/validation error directly on invalid tool cards. */
+.tool-card__error {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--danger);
+  font-size: var(--step--1);
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+/* Inline "Copied" visual confirmation on copy buttons. */
+[data-copied="true"] {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.counter-card__url[data-copied="true"] .counter-card__url-action {
+  color: var(--ok);
 }
 
 .results > .catalog-notice {

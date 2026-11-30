@@ -16,6 +16,7 @@
 // revocation: the row says a restart of vosu is needed and leaves it there.
 import { LINUX_USER_NAMESPACES, promote, uninstallFlow } from './dashboard-catalog-flow.js';
 import { mountCatalogBrowser } from './dashboard-catalog-browse.js';
+import { copyText, flashCopied } from './dashboard-pages.js';
 
 const POLL_MS = 3000;
 
@@ -132,9 +133,27 @@ export function mountPlugins({
   const status = el('p', { className: 'tools-loading', text: 'Reading plugins…', attrs: { role: 'status' } });
   const rows = el('ul', { className: 'plugin-list', attrs: { 'aria-labelledby': 'plugins-title' } });
   const bundled = el('details', { className: 'plugins-bundled' });
+  const openPluginsRootBtn = el('button', {
+    className: 'button',
+    text: 'Open local plugins folder',
+    attrs: { type: 'button', 'data-plugins-action': 'open-root', 'aria-label': 'Open local plugins folder' },
+  });
+  openPluginsRootBtn.addEventListener('click', async () => {
+    setBusy(openPluginsRootBtn, true, 'Opening…');
+    try {
+      await requestJson('/api/plugins/open-root', { method: 'POST' });
+      notify('Opened the local plugins folder.', 'success');
+    } catch (error) {
+      notify(`Could not open the local plugins folder: ${errorText(error)}`, 'error', 5000);
+    } finally {
+      setBusy(openPluginsRootBtn, false);
+    }
+  });
   const section = el('section', { className: 'plugins', attrs: { 'aria-labelledby': 'plugins-title', 'aria-busy': 'true' } },
-    el('header', { className: 'tools-catalog__header' }, el('h2', { text: 'Installed plugins', attrs: { id: 'plugins-title' } })),
-    el('p', { className: 'plugins__intro', text: 'Native code vosu loads to read games and provide data.' }),
+    el('header', { className: 'tools-catalog__header' },
+      el('h2', { text: 'Installed plugins', attrs: { id: 'plugins-title' } }),
+      el('div', { className: 'section-header__actions' }, openPluginsRootBtn)),
+    el('p', { className: 'plugins__intro', text: 'Native code vosu loads to read games and provide data. Drop a plugin folder into the local plugins folder to load it on startup.' }),
     status, rows, bundled);
   root.replaceChildren(section);
   const context = { requestJson, notify, errorText };
@@ -211,7 +230,8 @@ export function mountPlugins({
     const cancel = button('Cancel', `Cancel; ${name} stays unloaded`);
     const approve = button('Approve and start', `Approve and start ${name}`, { primary: true });
     body.append(el('div', { className: 'dialog-actions' }, cancel, approve));
-    cancel.focus();
+    dialog.setAttribute('tabindex', '-1');
+    dialog.focus({ preventScroll: true });
     return new Promise((resolve) => {
       let approved = false;
       cancel.addEventListener('click', () => dialog.close());
@@ -245,6 +265,73 @@ export function mountPlugins({
     return control;
   }
 
+  function openPluginLogs(id, name) {
+    const { dialog, body } = createActionDialog(`${name} · Logs`);
+    dialog.classList.add('plugin-logs');
+    dialog.dataset.pluginId = id;
+    let currentLines = [];
+    const refreshBtn = button('Refresh', `Refresh logs for ${name}`);
+    refreshBtn.dataset.pluginLogsAction = 'refresh';
+    const copyBtn = button('Copy', `Copy logs for ${name}`);
+    copyBtn.dataset.pluginLogsAction = 'copy';
+    copyBtn.disabled = true;
+    const toolbar = el('div', { className: 'plugin-logs__actions' }, refreshBtn, copyBtn);
+    const notice = el('p', { className: 'field-help plugin-logs__status', text: 'Loading logs…', attrs: { role: 'status' } });
+    const pre = el('pre', { className: 'plugin-logs__output', attrs: { hidden: true } });
+    body.append(toolbar, notice, pre);
+
+    async function loadLogs({ manual = false } = {}) {
+      if (manual) setBusy(refreshBtn, true, 'Refreshing…');
+      try {
+        const payload = await requestJson(api(id, 'logs'));
+        currentLines = list(payload?.lines).map((entry) => String(entry));
+        if (currentLines.length === 0) {
+          pre.textContent = '';
+          pre.hidden = true;
+          notice.textContent = 'No stdout/stderr output captured yet.';
+          notice.hidden = false;
+          copyBtn.disabled = true;
+        } else {
+          pre.textContent = currentLines.join('\n');
+          pre.hidden = false;
+          pre.scrollTop = pre.scrollHeight;
+          notice.textContent = '';
+          notice.hidden = true;
+          copyBtn.disabled = false;
+        }
+      } catch (error) {
+        currentLines = [];
+        pre.textContent = '';
+        pre.hidden = true;
+        notice.textContent = `Could not load logs: ${errorText(error)}`;
+        notice.hidden = false;
+        copyBtn.disabled = true;
+      } finally {
+        if (manual) setBusy(refreshBtn, false);
+      }
+    }
+
+    refreshBtn.addEventListener('click', () => loadLogs({ manual: true }));
+    copyBtn.addEventListener('click', async () => {
+      if (currentLines.length === 0) return;
+      try {
+        await copyText(currentLines.join('\n'));
+        flashCopied(copyBtn);
+        notify('Plugin logs copied.', 'success', 2600);
+      } catch (error) {
+        notify(`Could not copy logs: ${errorText(error)}`, 'error');
+      }
+    });
+    loadLogs();
+  }
+
+  function logsButton(id, name) {
+    const control = button('Logs', `Logs for ${name}`);
+    control.dataset.pluginAction = 'logs';
+    control.addEventListener('click', () => openPluginLogs(id, name));
+    return control;
+  }
+
   function actions(plugin, { catalog = false } = {}) {
     const name = nameOf(plugin);
     const wrap = el('div', { className: 'plugin-row__actions' });
@@ -260,6 +347,7 @@ export function mountPlugins({
       if (settings) wrap.append(settings);
       return wrap;
     }
+    const logs = logsButton(plugin.id, name);
     const generation = { generation: plugin.generation };
     if (plugin.state === 'approval_required' && plugin.approval) {
       const approve = button('Review…', `Review and approve ${name}`, { primary: true });
@@ -269,6 +357,7 @@ export function mountPlugins({
       });
       wrap.append(approve);
       if (settings) wrap.append(settings);
+      wrap.append(logs);
       return wrap;
     }
     if (['failed', 'stopped', 'running', 'backoff'].includes(plugin.state)) {
@@ -282,6 +371,7 @@ export function mountPlugins({
       wrap.append(stop);
     }
     if (settings) wrap.append(settings);
+    wrap.append(logs);
     if (plugin.approval_revocable ?? (plugin.trust === 'user' && plugin.approved)) {
       const revoke = button('Revoke approval', `Revoke approval for ${name}`, { danger: true });
       revoke.addEventListener('click', async () => {
@@ -344,6 +434,9 @@ export function mountPlugins({
     if (!process && load?.status === 'loaded' && runtime === 'in-process' && record.has_settings !== false) {
       const settings = settingsButton(record.id, displayName);
       if (settings) wrap.append(settings);
+    }
+    if (!process && runtime === 'process') {
+      wrap.append(logsButton(record.id, displayName));
     }
     if (record.installed_for === 'dependency') {
       const keep = button('Keep', `Keep ${displayName} even when nothing needs it`);

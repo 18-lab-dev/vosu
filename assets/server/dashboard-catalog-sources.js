@@ -95,6 +95,7 @@ export function mountCatalogSources({ root, requestJson, notify, errorText, setB
   section.append(node('legend', 'Catalog sources'));
   const intro = node('p', 'Sources are tried in this order. The three 18-lab-dev catalogs are official and always trusted. '
     + 'Other sources start untrusted: their plugins run only as separate processes after you approve them.', 'settings-item__description catalog-sources__intro');
+  const formatHint = node('p', 'Paste owner/repo (or owner/repo@tag), a full GitHub URL like https://github.com/owner/repo or https://github.com/owner/repo/releases/tag/v1.0.0, another Git forge URL, or a static catalog-v2.json URL.', 'field-help catalog-sources__format-hint');
   const rows = node('div', undefined, 'catalog-source-list');
   const status = node('p', '', 'field-help'); status.setAttribute('role', 'status');
   const dirtyHint = node('p', 'Save source changes before editing trust or credentials.', 'field-help catalog-sources__dirty-hint');
@@ -141,7 +142,7 @@ export function mountCatalogSources({ root, requestJson, notify, errorText, setB
     const enabled = node('input', undefined, 'v-toggle'); enabled.type = 'checkbox'; enabled.setAttribute('role', 'switch');
     enabled.addEventListener('change', () => { source.enabled = enabled.checked; markDirty(); });
     const input = node('input', undefined, 'settings-control settings-control--mono'); input.type = 'text';
-    input.placeholder = 'owner/repo@tag, https://host/group/repo or https://…/catalog-v2.json'; input.spellcheck = false;
+    input.placeholder = 'owner/repo, https://github.com/owner/repo, .../releases/tag/v1.0.0 or catalog-v2.json'; input.spellcheck = false;
     input.addEventListener('input', () => { source.source = input.value.trim(); markDirty(); });
     input.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter') return;
@@ -271,7 +272,7 @@ export function mountCatalogSources({ root, requestJson, notify, errorText, setB
   const check = button('Fetch sources', checkSources);
   const actions = node('div', undefined, 'network-actions');
   actions.append(add, check, save, status);
-  section.append(intro, failures, rows, dirtyHint, actions);
+  section.append(intro, formatHint, failures, rows, dirtyHint, actions);
   const anchor = root.querySelector('.settings-group--about');
   if (anchor) anchor.before(section); else root.append(section);
   load().catch((error) => { status.textContent = errorText(error); });

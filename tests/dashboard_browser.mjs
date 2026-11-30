@@ -19,6 +19,7 @@
 //    service-era tool route from any page.
 import fs from 'node:fs';
 import {browserReceipt, watchBrowser} from './browser_diagnostics.mjs';
+import {runUxR2Checks} from './dashboard_ux_r2_browser.mjs';
 
 const [modulePath, evidence] = process.argv.slice(2);
 if (!modulePath || !evidence) throw new Error('Usage: node dashboard_browser.mjs <playwright index.mjs> <evidence directory>');
@@ -937,6 +938,8 @@ async function openRouted(path, routes) {
   check(await page.locator('#toast').isVisible(), 'H4: pending_restart toast on Save must not auto-dismiss after 3.2s');
   await context.close();
 }
+
+await runUxR2Checks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD });
 
 await browser.close();
 report.failures = failures;
