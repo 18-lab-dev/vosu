@@ -158,11 +158,11 @@ async fn fixture() -> Fixture {
         Some(root.path().join("broken")),
         "manifest.toml: not found".into(),
     );
-    let management = Arc::new(PluginManagement::new(
-        Arc::clone(&host),
-        Arc::clone(&store),
-        roster,
-    ));
+    let management = Arc::new(
+        PluginManagement::new(Arc::clone(&host), Arc::clone(&store), roster)
+            .with_version(semver::Version::parse("2.0.0-alpha.1").unwrap())
+            .with_local_plugins_dir(root.path().join("local-plugins")),
+    );
     Fixture {
         _root: root,
         package,
@@ -847,6 +847,123 @@ async fn process_plugin_logs_endpoint_returns_buffered_stdio_lines() {
             serde_json::from_str::<Value>(&body).unwrap(),
             json!({"id": LOCAL_ID, "lines": []})
         );
+        fixture.shutdown().await;
+    });
+}
+
+#[tokio::test]
+async fn plugins_open_root_creates_local_plugins_dir_and_opens_it() {
+    vosu_proptest::bounded!(async {
+        #[derive(Default)]
+        struct RecordingOpener(Mutex<Vec<PathBuf>>);
+        impl crate::server::overlay_folders::FolderOpener for RecordingOpener {
+            fn open(&self, path: &std::path::Path) -> std::io::Result<()> {
+                self.0.lock().unwrap().push(path.to_owned());
+                Ok(())
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let local_plugins = root.path().join("local-plugins");
+        let logger = crate::logging::Logger::new(
+            root.path(),
+            crate::logging::LoggerOptions::default(),
+            Arc::new(crate::logging::StdoutConsole),
+        )
+        .unwrap();
+        let host = PluginHost::new(
+            logger.clone(),
+            Arc::new(plugin::settings::PluginSettingsService::new(Arc::new(
+                plugin::settings::PluginSettingsStore::open(root.path()),
+            ))),
+            tokio::runtime::Handle::current(),
+        );
+        let opener = Arc::new(RecordingOpener::default());
+        let management = Arc::new(
+            PluginManagement::new(
+                Arc::clone(&host),
+                Arc::new(ApprovalStore::open(root.path())),
+                Roster::default(),
+            )
+            .with_local_plugins_dir(local_plugins.clone())
+            .with_opener(
+                Arc::clone(&opener) as Arc<dyn crate::server::overlay_folders::FolderOpener>
+            ),
+        );
+        assert!(!local_plugins.exists());
+        let (status, body) = send(&management, Method::POST, "/api/plugins/open-root", Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({"ok": true}));
+        assert!(local_plugins.is_dir());
+        assert_eq!(opener.0.lock().unwrap().as_slice(), &[local_plugins]);
+
+        host.destroy_all(Duration::from_secs(2));
+        logger.shutdown().await.unwrap();
+    });
+}
+
+#[tokio::test]
+async fn dev_plugin_restart_reloads_manifest_from_disk_and_rejects_invalid_edits() {
+    vosu_proptest::bounded!(async {
+        let fixture = fixture().await;
+        // Approve and start the initial generation.
+        let (status, body) = send(&fixture.management, Method::GET, "/api/plugins", Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let list: Value = serde_json::from_str(&body).unwrap();
+        let entry = list["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == PROCESS_ID)
+            .unwrap();
+        let (status, body) = send(
+            &fixture.management,
+            Method::POST,
+            &format!("/api/plugins/{PROCESS_ID}/approval"),
+            entry["approval"].clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let running: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(running["state"], "running");
+        let generation = running["generation"].as_u64().unwrap();
+
+        // Corrupt manifest.toml on disk: restart must return 400 without stopping the running plugin.
+        let manifest_path = fixture.package.path().join("manifest.toml");
+        let original = std::fs::read_to_string(&manifest_path).unwrap();
+        std::fs::write(&manifest_path, "kind = [broken toml").unwrap();
+        let (status, body) = send(
+            &fixture.management,
+            Method::POST,
+            &format!("/api/plugins/{PROCESS_ID}/restart"),
+            json!({"generation": generation}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let err: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(err["code"], "invalid_manifest");
+
+        // Now write a valid edited manifest (new version + name): restart refreshes metadata
+        // and updates the manifest digest (triggering fresh approval for the changed manifest).
+        let updated = original
+            .replacen("version = '1.0.0'", "version = '1.2.0'", 1)
+            .replacen("version = \"1.0.0\"", "version = \"1.2.0\"", 1)
+            .replacen("version='1.0.0'", "version='1.2.0'", 1);
+        assert_ne!(updated, original, "fixture manifest must change: {original}");
+        std::fs::write(&manifest_path, &updated).unwrap();
+        let (status, body) = send(
+            &fixture.management,
+            Method::POST,
+            &format!("/api/plugins/{PROCESS_ID}/restart"),
+            json!({"generation": generation}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reloaded: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(reloaded["version"], "1.2.0", "{reloaded}");
+        assert_eq!(reloaded["state"], "approval_required", "{reloaded}");
+        assert!(reloaded["approval"]["manifest_sha256"].is_string());
+
         fixture.shutdown().await;
     });
 }

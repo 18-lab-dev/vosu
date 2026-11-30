@@ -64,6 +64,21 @@ pub fn reserve_core_routes(
     if dashboard {
         reserve(Dashboard, "GET", RoutePath::Exact("/api/settings".into()));
         reserve(Dashboard, "GET", RoutePath::Exact("/api/tools".into()));
+        reserve(
+            Dashboard,
+            "POST",
+            RoutePath::Exact("/api/tools/open-root".into()),
+        );
+        reserve(
+            Dashboard,
+            "POST",
+            RoutePath::Exact("/api/tools/rescan".into()),
+        );
+        reserve(
+            Dashboard,
+            "POST",
+            RoutePath::Exact("/api/plugins/open-root".into()),
+        );
         for (method, path) in [
             ("GET", "/api/tools/{id}"),
             ("GET", "/api/tools/{id}/settings"),

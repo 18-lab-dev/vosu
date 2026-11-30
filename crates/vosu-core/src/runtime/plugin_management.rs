@@ -104,7 +104,7 @@ pub(super) struct ManagedPlugin {
     trust: Trust,
     directory: Option<PathBuf>,
     installed_provenance: Option<Provenance>,
-    package: Option<Package>,
+    package: parking_lot::RwLock<Option<Arc<Package>>>,
     /// Why it never became a supervised instance: a load refusal, or an
     /// in-process `create` failure.
     failure: Option<String>,
@@ -116,6 +116,14 @@ pub(super) struct ManagedPlugin {
 impl ManagedPlugin {
     pub(super) fn instance(&self) -> PluginInstanceId {
         self.instance
+    }
+
+    fn current_package(&self) -> Option<Arc<Package>> {
+        self.package.read().clone()
+    }
+
+    fn set_package(&self, package: Package) {
+        *self.package.write() = Some(Arc::new(package));
     }
 }
 
@@ -167,7 +175,7 @@ impl Roster {
             trust,
             directory,
             installed_provenance: None,
-            package: Some(package),
+            package: parking_lot::RwLock::new(Some(Arc::new(package))),
             failure,
             inactive: None,
         });
@@ -186,7 +194,7 @@ impl Roster {
             trust,
             directory: None,
             installed_provenance: None,
-            package: Some(Package::of(plugin)),
+            package: parking_lot::RwLock::new(Some(Arc::new(Package::of(plugin)))),
             failure: None,
             inactive: Some(reason),
         });
@@ -205,7 +213,7 @@ impl Roster {
             trust,
             directory,
             installed_provenance: None,
-            package: None,
+            package: parking_lot::RwLock::new(None),
             failure: Some(error),
             inactive: None,
         });
@@ -215,8 +223,7 @@ impl Roster {
     pub(super) fn contains(&self, id: &str) -> bool {
         self.0.iter().any(|plugin| {
             plugin
-                .package
-                .as_ref()
+                .current_package()
                 .is_some_and(|package| package.id == id)
         })
     }
@@ -234,6 +241,9 @@ pub(super) struct PluginManagement {
     /// Where a saved plugin setting goes: every live instance of the id
     /// (the host in production).
     delivery: Arc<dyn SettingsChangeDelivery>,
+    version: semver::Version,
+    local_plugins_dir: Option<PathBuf>,
+    opener: Arc<dyn crate::server::overlay_folders::FolderOpener>,
 }
 
 /// A listing hash is scoped to this package and generation. Approval and
@@ -315,35 +325,6 @@ struct GenerationInput {
     generation: u64,
 }
 
-/// One submitted value (`POST /api/plugins/<id>/settings`).
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SettingInput {
-    #[serde(rename = "uniqueID")]
-    unique_id: String,
-    value: Value,
-}
-
-/// A refused settings read or write: fixed text naming at most a setting's
-/// key, never a submitted value or a storage path.
-fn settings_refusal(plugin: &str, error: &SettingsError) -> Response {
-    match error {
-        SettingsError::Schema(error) => refusal(
-            StatusCode::BAD_REQUEST,
-            "invalid_settings",
-            error.to_string(),
-        ),
-        SettingsError::Storage(detail) => {
-            tracing::warn!(%plugin, %detail, "plugin settings storage failed");
-            refusal(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "settings_not_saved",
-                "vosu could not read or save this plugin's settings",
-            )
-        }
-    }
-}
-
 fn capabilities(list: &[Capability]) -> Value {
     list.iter()
         .map(|capability| json!({"id": capability.id, "version": capability.version}))
@@ -378,7 +359,26 @@ impl PluginManagement {
             catalog: None,
             overlay_root: None,
             actions: Arc::new(tokio::sync::Mutex::new(())),
+            version: semver::Version::new(2, 0, 0),
+            local_plugins_dir: None,
+            opener: Arc::new(crate::server::overlay_folders::SystemOpener),
         }
+    }
+
+    pub(super) fn with_version(mut self, version: semver::Version) -> Self {
+        self.version = version;
+        self
+    }
+
+    pub(super) fn with_local_plugins_dir(mut self, dir: PathBuf) -> Self {
+        self.local_plugins_dir = Some(dir);
+        self
+    }
+
+    #[cfg(all(test, feature = "test-harness"))]
+    fn with_opener(mut self, opener: Arc<dyn crate::server::overlay_folders::FolderOpener>) -> Self {
+        self.opener = opener;
+        self
     }
 
     pub(super) fn approvals(&self) -> &ApprovalStore {
@@ -464,6 +464,7 @@ impl PluginManagement {
         } else {
             None
         };
+        let current_package = plugin.current_package();
         let provenance = match (plugin.trust, &plugin.directory) {
             (Trust::Installed, _) => self.installed_provenance(plugin),
             (Trust::Bundled, _) => json!({"kind": "bundled"}),
@@ -471,9 +472,8 @@ impl PluginManagement {
             (Trust::FixtureOfficial, _) => json!({"kind": "fixture-official"}),
             (_, directory) => json!({
                 "kind": "development",
-                "path": plugin
-                    .package
-                    .as_ref()
+                "path": current_package
+                    .as_deref()
                     .and_then(|package| package.process.as_ref())
                     .map(|process| process.root().to_owned())
                     .or_else(|| directory.clone()),
@@ -497,7 +497,7 @@ impl PluginManagement {
         if plugin.trust == Trust::Installed {
             view["source"] = json!("catalog");
         }
-        let Some(package) = reviewed.as_ref().or(plugin.package.as_ref()) else {
+        let Some(package) = reviewed.as_ref().or(current_package.as_deref()) else {
             view["reason"] = json!("load");
             view["detail"] = json!(plugin.failure);
             return view;
@@ -614,15 +614,14 @@ impl PluginManagement {
     fn find(&self, id: &str) -> Option<usize> {
         self.roster.0.iter().position(|plugin| {
             plugin
-                .package
-                .as_ref()
+                .current_package()
                 .is_some_and(|package| package.id == id)
         })
     }
 
     /// A validated development package that can receive explicit approval.
-    fn user_process(plugin: &ManagedPlugin) -> Option<(&str, &ProcessPackage)> {
-        let package = plugin.package.as_ref()?;
+    fn user_process(plugin: &ManagedPlugin) -> Option<(String, ProcessPackage)> {
+        let package = plugin.current_package()?;
         match plugin.trust {
             Trust::User => (),
             #[cfg(feature = "test-harness")]
@@ -632,7 +631,7 @@ impl PluginManagement {
         package
             .process
             .as_ref()
-            .map(|process| (package.id.as_str(), process))
+            .map(|process| (package.id.clone(), process.clone()))
     }
 
     /// `POST /api/plugins/<id>/approval`: both digests must equal the
@@ -653,7 +652,7 @@ impl PluginManagement {
             Ok(requested) => requested,
             Err(message) => return invalid_approval_request(message),
         };
-        let current = match Digests::of(process) {
+        let current = match Digests::of(&process) {
             Ok(current) => current,
             Err(failure) => {
                 return refusal(StatusCode::CONFLICT, "approval_stale", failure.to_string());
@@ -666,9 +665,9 @@ impl PluginManagement {
                 "the package changed since it was shown; review it again",
             );
         }
-        let provenance = Provenance::of(process);
-        let record = current.record(id, provenance.clone());
-        let unchanged = self.store.record(id, &provenance) == Ok(Some(record.clone()));
+        let provenance = Provenance::of(&process);
+        let record = current.record(&id, provenance.clone());
+        let unchanged = self.store.record(&id, &provenance) == Ok(Some(record.clone()));
         if let Err(error) = self.store.approve(record) {
             return refusal(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -684,7 +683,7 @@ impl PluginManagement {
             )
         });
         if !(unchanged && live) {
-            self.start(plugin, id, None);
+            self.start(plugin, &id, None);
         }
         respond(StatusCode::OK, self.view(plugin, Some(current)))
     }
@@ -758,7 +757,7 @@ impl PluginManagement {
                 "only a user-trust process plugin has an approval",
             );
         };
-        if let Err(error) = self.store.revoke(id, &Provenance::of(process)) {
+        if let Err(error) = self.store.revoke(&id, &Provenance::of(&process)) {
             return refusal(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "approval_not_saved",
@@ -774,7 +773,7 @@ impl PluginManagement {
     /// its own lock, so an automatic restart after this request was sent
     /// refuses it instead of letting it act on the new generation.
     fn lifecycle(&self, plugin: &ManagedPlugin, body: &[u8], restart: bool) -> Response {
-        let Some(package) = &plugin.package else {
+        let Some(package) = plugin.current_package() else {
             return refusal(
                 StatusCode::CONFLICT,
                 "not_loaded",
@@ -795,6 +794,12 @@ impl PluginManagement {
                 "expected {\"generation\"}",
             );
         };
+        if restart
+            && plugin.trust != Trust::Installed
+            && let Some(dir) = plugin.directory.as_deref()
+        {
+            return self.reload_and_restart_dev(plugin, &package.id, dir, input.generation);
+        }
         let refused = if restart {
             self.start(plugin, &package.id, Some(input.generation))
         } else {
@@ -809,6 +814,9 @@ impl PluginManagement {
     fn route(&self, method: &Method, path: &str, body: &[u8]) -> Response {
         if method == Method::GET && path == "/api/plugins" {
             return respond(StatusCode::OK, self.list());
+        }
+        if method == Method::POST && path == "/api/plugins/open-root" {
+            return self.open_plugins_root();
         }
         let Some((id, action)) = path
             .strip_prefix("/api/plugins/")
@@ -853,8 +861,7 @@ impl PluginManagement {
         match (method, action) {
             (&Method::GET, "logs") => {
                 let is_process = plugin
-                    .package
-                    .as_ref()
+                    .current_package()
                     .is_some_and(|package| package.process.is_some());
                 let lines = if is_process {
                     self.host.process_logs(&id)
@@ -868,96 +875,6 @@ impl PluginManagement {
             (&Method::POST, "restart") => self.lifecycle(plugin, body, true),
             (&Method::POST, "stop") => self.lifecycle(plugin, body, false),
             _ => refusal(StatusCode::NOT_FOUND, "unknown_route", "no such route"),
-        }
-    }
-
-    /// `id`'s validated `settings_schema`: `Some(None)` for a known plugin
-    /// that declares none, `None` for an id no listed or loaded plugin has.
-    /// Live catalog in-process plugins have no lifecycle roster entry.
-    fn settings_schema(&self, id: &str) -> Option<Option<SettingsSchema>> {
-        if let Some(index) = self.find(id) {
-            return self.roster.0[index]
-                .package
-                .as_ref()
-                .map(|package| package.settings_schema.clone());
-        }
-        if let Some(plugin) = self
-            .catalog
-            .as_ref()
-            .and_then(|(_, handoff)| handoff.installed_plugin(id))
-        {
-            return plugin
-                .package
-                .as_ref()
-                .map(|package| package.settings_schema.clone());
-        }
-        if let Some(schema) = self.host.schema_for(id) {
-            return Some(Some(schema));
-        }
-        self.host
-            .validation_snapshot()
-            .providers
-            .iter()
-            .any(|provider| provider.id == id)
-            .then_some(None)
-    }
-
-    /// `GET`/`POST /api/plugins/<id>/settings` (A7.1 `PluginSettings`). A
-    /// valid write is stored, then delivered once; an invalid one changes
-    /// and delivers nothing.
-    fn settings(
-        &self,
-        id: &str,
-        schema: Option<SettingsSchema>,
-        method: &Method,
-        body: &[u8],
-    ) -> Response {
-        let service = self.host.settings();
-        if method == Method::GET {
-            return match service.dashboard_view(id, schema.as_ref()) {
-                Ok(view) => respond(StatusCode::OK, view),
-                Err(error) => settings_refusal(id, &error),
-            };
-        }
-        let Some(schema) = schema else {
-            return refusal(
-                StatusCode::BAD_REQUEST,
-                "no_settings",
-                "this plugin declares no settings",
-            );
-        };
-        let Ok(inputs) = serde_json::from_slice::<Vec<SettingInput>>(body) else {
-            return refusal(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "expected [{\"uniqueID\", \"value\"}]",
-            );
-        };
-        let inputs: Vec<(String, Value)> = inputs
-            .into_iter()
-            .map(|input| (input.unique_id, input.value))
-            .collect();
-        let next_overlay_root = match self
-            .overlay_root
-            .as_ref()
-            .map(|handler| handler.resolve_submission(id, &inputs))
-            .transpose()
-        {
-            Ok(resolved) => resolved.flatten(),
-            Err(message) => return refusal(StatusCode::BAD_REQUEST, "invalid_settings", message),
-        };
-        let message = match service.submit(id, &schema, inputs) {
-            Ok(message) => message,
-            Err(error) => return settings_refusal(id, &error),
-        };
-        if let (Some(handler), Some(resolved)) = (&self.overlay_root, next_overlay_root) {
-            handler.overlay.reload_root(resolved);
-        } else {
-            self.delivery.settings_changed(id, message);
-        }
-        match service.dashboard_view(id, Some(&schema)) {
-            Ok(view) => respond(StatusCode::OK, view),
-            Err(error) => settings_refusal(id, &error),
         }
     }
 }
@@ -993,6 +910,8 @@ impl PluginManagementRoutes for PluginManagement {
 
 #[path = "plugin_management_catalog.rs"]
 mod catalog;
+#[path = "plugin_management_dev.rs"]
+mod dev;
 
 #[cfg(all(test, feature = "test-harness"))]
 #[path = "tests/plugin_management.rs"]

@@ -413,6 +413,18 @@ impl Supervisor {
         id: PluginInstanceId,
         expected: Option<u64>,
     ) -> Result<(Template, StartGuard), RestartRefused> {
+        self.manual_restart_with_plugin(id, expected, None)
+    }
+
+    /// [`Self::manual_restart`], optionally swapping `entry.template.plugin`
+    /// atomically under the supervisor lock once generation and phase checks
+    /// pass (reloading `manifest.toml` from disk on dev/local plugin restart).
+    pub fn manual_restart_with_plugin(
+        self: &Arc<Self>,
+        id: PluginInstanceId,
+        expected: Option<u64>,
+        updated_plugin: Option<LoadedPlugin>,
+    ) -> Result<(Template, StartGuard), RestartRefused> {
         let mut inner = self.lock();
         if inner.shut_down {
             return Err(RestartRefused::ShuttingDown);
@@ -428,6 +440,9 @@ impl Supervisor {
         }
         if entry.phase == ProcessPhase::Starting {
             return Err(RestartRefused::Busy);
+        }
+        if let Some(plugin) = updated_plugin {
+            entry.template.plugin = plugin;
         }
         entry.window.reset();
         entry.timer = None;

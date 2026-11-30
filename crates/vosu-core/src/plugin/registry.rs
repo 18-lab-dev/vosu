@@ -206,34 +206,27 @@ pub fn load_bundled(
         .collect()
 }
 
-/// Loads one development package from `--plugin <dir>` (§7.1, the
-/// `--tool <dir>` analog, `src/tools/mod.rs::development_roots`), under the
-/// build policy of catalog-v2.md A5.5:
+/// Loads one local or development package from `--plugin <dir>` or
+/// `<data>/local-plugins/<subdir>` (§7.1, the `--tool <dir>` analog):
 ///
 /// - **Debug** (`debug_build` is `cfg!(debug_assertions)` at the call
 ///   site): a `runtime = "in-process"` request gets the documented
 ///   developer exception and its library is loaded here.
-/// - **Prerelease release** (not debug, and `application_version`, the
-///   executable's own version, has a semver prerelease part): every
-///   package is `user` trust. An `in-process` request is refused with
+/// - **Release** (both prerelease and stable): every package is `user`
+///   trust. An `in-process` request is refused with
 ///   [`HostError::InProcessRefused`] before any asset is read; it is never
 ///   rewritten to `process`.
-/// - **Stable release**: every package is refused with
-///   [`HostError::DevelopmentRefused`].
 ///
-/// A `runtime = "process"` request is validated identically in every
-/// allowed build and returned as a process package whose library core
-/// never maps. It runs only after approval, which the launcher installed
-/// by composition enforces (`plugin::approval`).
+/// A `runtime = "process"` request is validated identically in every build
+/// and returned as a process package whose library core never maps. It runs
+/// only after approval, which the launcher installed by composition enforces
+/// (`plugin::approval`).
 pub fn load_development(
     application_version: &semver::Version,
     snapshot: &super::host::ValidationSnapshot,
     dir: &Path,
     debug_build: bool,
 ) -> Result<LoadedPlugin, HostError> {
-    if !debug_build && application_version.pre.is_empty() {
-        return Err(HostError::DevelopmentRefused);
-    }
     load_package_dir(
         application_version,
         snapshot,

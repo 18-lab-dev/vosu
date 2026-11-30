@@ -941,3 +941,40 @@ async fn catalog_tool_from_trusted_user_source_is_trusted_automatically() {
 
     bounded!(registry.shutdown());
 }
+
+#[tokio::test]
+async fn open_root_and_rescan_endpoints_create_folder_and_discover_new_tools() {
+    #[derive(Default)]
+    struct RecordingOpener(Mutex<Vec<PathBuf>>);
+    impl crate::server::overlay_folders::FolderOpener for RecordingOpener {
+        fn open(&self, path: &Path) -> io::Result<()> {
+            self.0.lock().push(path.to_owned());
+            Ok(())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let registry = bounded!(host(root.path(), Vec::new()));
+    let opener = Arc::new(RecordingOpener::default());
+    registry.set_opener(Arc::clone(&opener) as Arc<dyn crate::server::overlay_folders::FolderOpener>);
+
+    // Remove the tools root to confirm open-root recreates it before opening.
+    let tools_dir = root.path().join("data");
+    fs::remove_dir_all(&tools_dir).unwrap();
+    let response = post(&registry, "/api/tools/open-root", b"").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(bounded!(value(response)), json!({"ok": true}));
+    assert!(tools_dir.is_dir());
+    assert_eq!(opener.0.lock().as_slice(), &[tools_dir.clone()]);
+
+    // Drop a new tool and trigger POST /api/tools/rescan.
+    put(&tools_dir, "fresh-drop", "");
+    let response = post(&registry, "/api/tools/rescan", b"").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(bounded!(value(response)), json!({"ok": true}));
+    assert!(registry.entry("fresh-drop").is_ok());
+
+    bounded!(registry.shutdown());
+}

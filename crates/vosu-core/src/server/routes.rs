@@ -874,6 +874,7 @@ pub fn classify(method: &Method, path: &str) -> Option<Endpoint> {
         _ if path.starts_with("/tools/") => file_read.then_some(ToolHost),
         _ if tool_management(method, path) => Some(ToolManagement),
         "/api/plugins" if get => Some(PluginManagement),
+        "/api/plugins/open-root" if post => Some(PluginManagement),
         _ if plugin_management_action(method, path) => Some(PluginManagement),
         _ if (get || post || method == Method::DELETE) && path.starts_with("/api/catalog/") => {
             Some(Catalog)
@@ -957,6 +958,9 @@ fn plugin_management_action(method: &Method, path: &str) -> bool {
 fn tool_management(method: &Method, path: &str) -> bool {
     if path == "/api/tools" {
         return method == Method::GET;
+    }
+    if matches!(path, "/api/tools/open-root" | "/api/tools/rescan") {
+        return method == Method::POST;
     }
     let Some(rest) = path.strip_prefix("/api/tools/") else {
         return false;

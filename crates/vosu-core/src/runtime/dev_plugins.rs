@@ -258,15 +258,56 @@ fn install_gate(
     }
 }
 
-/// Loads and registers every `--plugin <dir>` directory with `host`, in
-/// order, numbering instances starting at `id_offset` (past whatever
-/// [`load_bundled`] already assigned) so the two groups' ids never
-/// collide. A directory that fails to load or start is logged and listed,
-/// never fatal: a development plugin must not take the daemon down.
+/// Persistent drop-in local-plugins directory (`<data>/local-plugins/`), kept
+/// distinct from `<data>/plugins/<id>/` (which holds plugin durable `data_dir`).
+pub(crate) fn local_plugins_dir(paths: &Paths) -> PathBuf {
+    paths.data().join("local-plugins")
+}
+
+/// Scans `root` for direct non-symlink subdirectories containing a regular
+/// (non-symlink) `manifest.toml` file, returning sorted absolute paths.
+pub(super) fn discover_local_plugins(root: &std::path::Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        // `symlink_metadata().file_type().is_dir()` is false for symlinks.
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_dir() {
+            continue;
+        }
+        let manifest = path.join("manifest.toml");
+        if std::fs::symlink_metadata(&manifest).is_ok_and(|m| m.file_type().is_file()) {
+            dirs.push(std::path::absolute(&path).unwrap_or(path));
+        }
+    }
+    dirs.sort();
+    dirs
+}
+
+/// Loads and registers every `--plugin <dir>` and `<data>/local-plugins/*`
+/// directory with `host`, in order, numbering instances starting at `id_offset`
+/// (past whatever [`load_bundled`] already assigned) so the two groups' ids
+/// never collide. A directory that fails to load or start is logged and listed,
+/// never fatal: a local plugin must not take the daemon down.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit startup composition inputs for CLI, local-plugins, and fixture packages"
+)]
 pub(super) fn load_development(
     bundle: &Bundle,
     host: &Arc<PluginHost>,
     inputs: StartupPlugins,
+    local_dirs: Vec<PathBuf>,
+    paths: &Paths,
     id_offset: u64,
     logger: &crate::logging::Logger,
     pool: &Arc<WorkerPool>,
@@ -274,15 +315,33 @@ pub(super) fn load_development(
 ) {
     let debug_build = cfg!(debug_assertions);
     let version = bundle.version();
-    let dirs = inputs.development;
-    for (index, (dir, official)) in dirs
+    let mut all_dirs = inputs.development.clone();
+    all_dirs.extend(local_dirs.iter().cloned());
+    let plugin_data_root = paths.data().join("plugins");
+
+    #[derive(Clone, Copy)]
+    enum SourceKind {
+        Cli,
+        LocalDropIn,
+        OfficialFixture,
+    }
+
+    let entries: Vec<(&PathBuf, SourceKind)> = inputs
+        .development
         .iter()
-        .map(|dir| (dir, false))
-        .chain(inputs.official_fixtures.iter().map(|(dir, _)| (dir, true)))
-        .enumerate()
-    {
+        .map(|dir| (dir, SourceKind::Cli))
+        .chain(local_dirs.iter().map(|dir| (dir, SourceKind::LocalDropIn)))
+        .chain(
+            inputs
+                .official_fixtures
+                .iter()
+                .map(|(dir, _)| (dir, SourceKind::OfficialFixture)),
+        )
+        .collect();
+
+    for (index, (dir, kind)) in entries.into_iter().enumerate() {
         let instance = PluginInstanceId::new(id_offset + index as u64);
-        let mut snapshot = source_snapshot(host, &[], &dirs);
+        let mut snapshot = source_snapshot(host, &[], &all_dirs);
         // Pending fixtures reserve namespace identities, not capabilities.
         snapshot.providers.extend(
             inputs
@@ -290,6 +349,7 @@ pub(super) fn load_development(
                 .iter()
                 .map(|(_, registration)| registration.clone()),
         );
+        let official = matches!(kind, SourceKind::OfficialFixture);
         let (label, trust, loaded) = if official {
             #[cfg(feature = "test-harness")]
             {
@@ -302,8 +362,12 @@ pub(super) fn load_development(
             #[cfg(not(feature = "test-harness"))]
             unreachable!("the official fixture input is refused before startup")
         } else {
+            let label = match kind {
+                SourceKind::LocalDropIn => "local-plugins",
+                SourceKind::Cli | SourceKind::OfficialFixture => "--plugin",
+            };
             (
-                "--plugin",
+                label,
                 Trust::User,
                 plugin::load_development(&version, &snapshot, dir, debug_build),
             )
@@ -322,7 +386,13 @@ pub(super) fn load_development(
                 continue;
             }
         };
-        let created = host.create_instance(instance, &loaded, dir.clone(), Some(Arc::clone(pool)));
+        // Persistent drop-in local-plugins use the standard `<data>/plugins/<id>`
+        // durable data directory; explicit `--plugin <dir>` keeps its existing dir.
+        let data_dir = match kind {
+            SourceKind::LocalDropIn => plugin_data_root.join(&loaded.manifest().id),
+            SourceKind::Cli | SourceKind::OfficialFixture => dir.clone(),
+        };
+        let created = host.create_instance(instance, &loaded, data_dir, Some(Arc::clone(pool)));
         match &created {
             // The gate already logged that approval needs the dashboard.
             Err(HostError::ProcessStartupFailed(failure))
@@ -344,11 +414,12 @@ pub(super) fn load_development(
     }
 }
 
-/// Loads every bundled plugin, then every `--plugin <dir>` development
-/// plugin, as one combined, uniquely-numbered set registered with `host`
-/// (`lifecycle::ProductionRuntime::plugins`), and returns the dashboard's
-/// management of that set. Approvals live under `paths.config()`.
-/// `dashboard` is the A7.3 switch `run_cli` resolved for this run.
+/// Loads every bundled plugin, then every `--plugin <dir>` and
+/// `<data>/local-plugins/*` local plugin, as one combined, uniquely-numbered
+/// set registered with `host` (`lifecycle::ProductionRuntime::plugins`), and
+/// returns the dashboard's management of that set. Approvals live under
+/// `paths.config()`. `dashboard` is the A7.3 switch `run_cli` resolved for
+/// this run.
 pub(super) fn load_all(
     bundle: &Bundle,
     host: &Arc<PluginHost>,
@@ -359,6 +430,22 @@ pub(super) fn load_all(
 ) -> std::io::Result<PluginManagement> {
     let pool = WorkerPool::new(PLUGIN_CONCURRENT_WORKERS, DEFAULT_QUEUE_CAPACITY);
     let mut roster = Roster::default();
+    let local_root = local_plugins_dir(paths);
+    let cli_canonical: Vec<PathBuf> = inputs
+        .development
+        .iter()
+        .filter_map(|dir| std::fs::canonicalize(dir).ok())
+        .collect();
+    let local_dirs: Vec<PathBuf> = discover_local_plugins(&local_root)
+        .into_iter()
+        .filter(|dir| {
+            std::fs::canonicalize(dir)
+                .ok()
+                .is_none_or(|canon| !cli_canonical.contains(&canon))
+        })
+        .collect();
+    let mut all_dev_dirs = inputs.development.clone();
+    all_dev_dirs.extend(local_dirs.iter().cloned());
     let offset = load_bundled(
         bundle,
         host,
@@ -366,14 +453,26 @@ pub(super) fn load_all(
         logger,
         &pool,
         bundle.plugins,
-        &inputs.development,
+        &all_dev_dirs,
         &mut roster,
         dashboard,
     )?;
     let store = Arc::new(ApprovalStore::open(paths.config()));
     install_gate(host, &store, logger, bundle.plugin_host_identity);
-    load_development(bundle, host, inputs, offset, logger, &pool, &mut roster);
-    Ok(PluginManagement::new(Arc::clone(host), store, roster))
+    load_development(
+        bundle,
+        host,
+        inputs,
+        local_dirs,
+        paths,
+        offset,
+        logger,
+        &pool,
+        &mut roster,
+    );
+    Ok(PluginManagement::new(Arc::clone(host), store, roster)
+        .with_version(bundle.version())
+        .with_local_plugins_dir(local_root))
 }
 
 /// Rebuild registered source identities directly from the currently enabled
@@ -432,5 +531,40 @@ mod official_switch_tests {
             assert!(debug.is_err());
             assert!(plural.is_err());
         }
+    }
+
+    #[test]
+    fn local_plugins_discovery_skips_symlinks_hidden_and_non_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let local = root.path().join("local-plugins");
+        std::fs::create_dir_all(local.join("alpha")).unwrap();
+        std::fs::write(local.join("alpha/manifest.toml"), "kind='plugin'\n").unwrap();
+        std::fs::create_dir_all(local.join("beta")).unwrap();
+        std::fs::write(local.join("beta/manifest.toml"), "kind='plugin'\n").unwrap();
+        // Ignored: missing manifest.toml, plain file, hidden directory.
+        std::fs::create_dir_all(local.join("no-manifest")).unwrap();
+        std::fs::write(local.join("README.txt"), "hi").unwrap();
+        std::fs::create_dir_all(local.join(".hidden")).unwrap();
+        std::fs::write(local.join(".hidden/manifest.toml"), "kind='plugin'\n").unwrap();
+        #[cfg(unix)]
+        {
+            let outside = root.path().join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("manifest.toml"), "kind='plugin'\n").unwrap();
+            std::os::unix::fs::symlink(&outside, local.join("linked-dir")).unwrap();
+            std::fs::create_dir_all(local.join("linked-manifest")).unwrap();
+            std::os::unix::fs::symlink(
+                outside.join("manifest.toml"),
+                local.join("linked-manifest/manifest.toml"),
+            )
+            .unwrap();
+        }
+        let discovered = discover_local_plugins(&local);
+        let names: Vec<_> = discovered
+            .iter()
+            .filter_map(|path| path.file_name().and_then(|n| n.to_str()))
+            .collect();
+        assert_eq!(names, ["alpha", "beta"]);
+        assert!(discover_local_plugins(&root.path().join("missing")).is_empty());
     }
 }

@@ -253,7 +253,7 @@ impl PluginHost {
     /// resets the crash window and the `failed` latch, cancels any delay,
     /// tears a running generation down, and starts a new generation.
     pub fn restart_process_instance(&self, id: PluginInstanceId) -> Result<(), HostError> {
-        self.restart(id, None)
+        self.restart(id, None, None)
     }
 
     /// The management restart (§7.6): [`Self::restart_process_instance`]
@@ -264,13 +264,30 @@ impl PluginHost {
         id: PluginInstanceId,
         generation: u64,
     ) -> Result<(), HostError> {
-        self.restart(id, Some(generation))
+        self.restart(id, Some(generation), None)
     }
 
-    fn restart(&self, id: PluginInstanceId, expected: Option<u64>) -> Result<(), HostError> {
+    /// Management restart that also refreshes the supervisor's `LoadedPlugin`
+    /// template atomically with the generation check (used when reloading a
+    /// local/development plugin's `manifest.toml` from disk).
+    pub fn restart_process_generation_with_plugin(
+        &self,
+        id: PluginInstanceId,
+        generation: u64,
+        plugin: LoadedPlugin,
+    ) -> Result<(), HostError> {
+        self.restart(id, Some(generation), Some(plugin))
+    }
+
+    fn restart(
+        &self,
+        id: PluginInstanceId,
+        expected: Option<u64>,
+        updated_plugin: Option<LoadedPlugin>,
+    ) -> Result<(), HostError> {
         let (template, guard) = self
             .supervisor
-            .manual_restart(id, expected)
+            .manual_restart_with_plugin(id, expected, updated_plugin)
             .map_err(|refused| restart_refused(id, refused))?;
         if let Some(Err(error)) = self.stop_live(id) {
             tracing::warn!(?id, %error, "the running generation needed a kill before the manual restart");

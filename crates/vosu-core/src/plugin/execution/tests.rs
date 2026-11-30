@@ -121,27 +121,50 @@ fn process_package_library_symlink_cannot_escape_the_package() {
     }
 }
 
-/// catalog-v2.md A5.5 "Builds": a stable release refuses every `--plugin`
-/// package, whatever its runtime.
+/// Stable release builds allow `--plugin <dir>` / local-plugins packages
+/// with `runtime = "process"` (normal approval on first run), while still
+/// refusing `runtime = "in-process"` before touching any library.
 #[test]
-fn stable_release_builds_refuse_every_development_package() {
+fn stable_release_builds_load_process_and_refuse_in_process() {
     let stable = semver::Version::parse("2.0.0").unwrap();
-    for runtime in ["process", "in-process"] {
-        let dir = tempfile::tempdir().unwrap();
-        write_development_package(
-            dir.path(),
-            "test.h0.release",
-            "h0-release",
-            runtime,
-            "plugin.bin",
-            NOT_A_LIBRARY,
-        )
-        .unwrap();
-        assert!(matches!(
-            load_development(&stable, &ValidationSnapshot::default(), dir.path(), false),
-            Err(HostError::DevelopmentRefused)
-        ));
-    }
+    let process_dir = tempfile::tempdir().unwrap();
+    write_development_package(
+        process_dir.path(),
+        "test.h0.release",
+        "h0-release",
+        "process",
+        "plugin.bin",
+        NOT_A_LIBRARY,
+    )
+    .unwrap();
+    let loaded = load_development(
+        &stable,
+        &ValidationSnapshot::default(),
+        process_dir.path(),
+        false,
+    )
+    .expect("stable release builds allow process plugins via --plugin / local-plugins");
+    assert!(matches!(loaded.execution(), Execution::Process(_)));
+
+    let in_process_dir = tempfile::tempdir().unwrap();
+    write_development_package(
+        in_process_dir.path(),
+        "test.h0.release-local",
+        "h0-release-local",
+        "in-process",
+        "plugin.bin",
+        NOT_A_LIBRARY,
+    )
+    .unwrap();
+    assert!(matches!(
+        load_development(
+            &stable,
+            &ValidationSnapshot::default(),
+            in_process_dir.path(),
+            false,
+        ),
+        Err(HostError::InProcessRefused { .. })
+    ));
 }
 
 /// A5.5: a prerelease release build loads a process package as user trust

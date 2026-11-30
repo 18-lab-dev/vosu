@@ -74,6 +74,8 @@ fn plugin_routes_have_exact_methods_and_shapes() {
     let pm = Some(Endpoint::PluginManagement);
     for (method, path, expected) in [
         (Method::GET, "/api/plugins", pm),
+        (Method::POST, "/api/plugins/open-root", pm),
+        (Method::GET, "/api/plugins/open-root", None),
         (Method::POST, "/api/plugins", None),
         (Method::DELETE, "/api/plugins", None),
         (Method::POST, "/api/plugins/test.u0/approval", pm),
@@ -109,6 +111,7 @@ fn plugin_routes_have_exact_methods_and_shapes() {
 #[tokio::test]
 async fn plugin_mutations_need_the_dashboard_origin_and_csrf_token() {
     for (method, path) in [
+        (Method::POST, "/api/plugins/open-root"),
         (Method::POST, "/api/plugins/test.u0/approval"),
         (Method::DELETE, "/api/plugins/test.u0/approval"),
         (Method::POST, "/api/plugins/test.u0/restart"),

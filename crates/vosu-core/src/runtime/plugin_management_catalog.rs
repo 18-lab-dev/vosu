@@ -39,7 +39,7 @@ impl ManagedPlugin {
             trust: Trust::Installed,
             directory: None,
             installed_provenance: None,
-            package: Some(Package::of(plugin)),
+            package: parking_lot::RwLock::new(Some(Arc::new(Package::of(plugin)))),
             failure: None,
             inactive: None,
         }
@@ -56,7 +56,7 @@ impl ManagedPlugin {
             trust: Trust::Installed,
             directory: None,
             installed_provenance: provenance,
-            package: Some(Package::of(plugin)),
+            package: parking_lot::RwLock::new(Some(Arc::new(Package::of(plugin)))),
             failure,
             inactive: None,
         }
@@ -72,7 +72,7 @@ impl ManagedPlugin {
             trust: Trust::Installed,
             directory: None,
             installed_provenance: record.provenance(),
-            package: Some(Package {
+            package: parking_lot::RwLock::new(Some(Arc::new(Package {
                 id: record.id.clone(),
                 name: record.id.clone(),
                 version: record.version.clone(),
@@ -84,7 +84,7 @@ impl ManagedPlugin {
                 process: None,
                 library_digest: Mutex::new(None),
                 settings_schema: None,
-            }),
+            }))),
             failure: Some(failure),
             inactive: None,
         }
@@ -94,8 +94,8 @@ impl ManagedPlugin {
 impl PluginManagement {
     pub(super) fn installed_provenance(&self, plugin: &ManagedPlugin) -> Value {
         if let Some(provenance) = plugin
-            .package
-            .as_ref()
+            .current_package()
+            .as_deref()
             .and_then(|package| package.process.as_ref())
             .and_then(ProcessPackage::installed_provenance)
         {
@@ -146,7 +146,8 @@ impl PluginManagement {
             return None;
         }
         let (runtime, _) = self.catalog.as_ref()?;
-        let record = runtime.installed()?.plugin(&plugin.package.as_ref()?.id)?;
+        let package = plugin.current_package()?;
+        let record = runtime.installed()?.plugin(&package.id)?;
         Some(match runtime.plugin_requirement(&record)?.trust {
             TrustTier::Official => "official",
             TrustTier::OfficialFixture => "official-fixture",
@@ -159,7 +160,7 @@ impl PluginManagement {
     /// building a replacement template. A validated manifest is always the
     /// one bound by the digest passed to the gate.
     pub(super) fn updated_installed(&self, plugin: &ManagedPlugin) -> Option<LoadedPlugin> {
-        let package = plugin.package.as_ref()?;
+        let package = plugin.current_package()?;
         let process = package.process.as_ref()?;
         let manifest = Digests::installed_manifest(process.root()).ok()?;
         if manifest.0 == *process.manifest_sha256() {
@@ -180,7 +181,7 @@ impl PluginManagement {
 
     fn installed_record(&self, plugin: &ManagedPlugin) -> Option<InstalledRecord> {
         let (runtime, _) = self.catalog.as_ref()?;
-        let package = plugin.package.as_ref()?;
+        let package = plugin.current_package()?;
         let process = package.process.as_ref()?;
         let record = runtime.installed()?.plugin(&package.id)?;
         (record.provenance().as_ref() == process.installed_provenance()).then_some(record)
@@ -201,11 +202,11 @@ impl PluginManagement {
             Err(message) => return invalid_approval_request(message),
         };
         let replacement = self.updated_installed(plugin);
+        let current_package = plugin.current_package();
         let process = match replacement.as_ref().map(LoadedPlugin::execution) {
             Some(Execution::Process(process)) => Some(process),
-            _ => plugin
-                .package
-                .as_ref()
+            _ => current_package
+                .as_deref()
                 .and_then(|package| package.process.as_ref()),
         };
         let Some(process) = process else {
@@ -282,8 +283,8 @@ impl PluginManagement {
         if !requirement.needs_approval
             && (record.approval.is_none()
                 || plugin
-                    .package
-                    .as_ref()
+                    .current_package()
+                    .as_deref()
                     .and_then(|package| package.process.as_ref())
                     .and_then(|process| Digests::of(process).ok())
                     .is_some_and(|current| record.process_digests == Some(current)))

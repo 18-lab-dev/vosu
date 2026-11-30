@@ -5,6 +5,8 @@ use vosu_proptest::bounded;
 async fn tool_routes_are_the_exact_a7_2_inventory_and_mutations_require_dashboard_csrf() {
     for (method, path) in [
         (Method::GET, "/api/tools"),
+        (Method::POST, "/api/tools/open-root"),
+        (Method::POST, "/api/tools/rescan"),
         (Method::GET, "/api/tools/fixture"),
         (Method::GET, "/api/tools/fixture/settings"),
         (Method::POST, "/api/tools/fixture/settings"),
@@ -30,6 +32,8 @@ async fn tool_routes_are_the_exact_a7_2_inventory_and_mutations_require_dashboar
         (Method::POST, "/api/tools/fixture/clear-cache"),
         (Method::GET, "/api/tools/fixture/logs"),
         (Method::POST, "/api/tools"),
+        (Method::GET, "/api/tools/open-root"),
+        (Method::GET, "/api/tools/rescan"),
         (Method::HEAD, "/api/tools"),
         (Method::GET, "/api/tools/"),
         (Method::GET, "/api/tools/fixture/"),

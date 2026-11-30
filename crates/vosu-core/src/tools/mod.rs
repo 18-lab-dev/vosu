@@ -129,6 +129,8 @@ pub struct ToolRegistry {
     /// Catalog source trust check, used to treat tools installed from a
     /// source the user already marked `trusted: true` as trusted automatically.
     trusted_sources: std::sync::OnceLock<TrustedSourceCheck>,
+    /// System file manager opener for `POST /api/tools/open-root`.
+    opener: Mutex<Arc<dyn crate::server::overlay_folders::FolderOpener>>,
 }
 
 /// Whether a newer installable version of the installed tool `id` is
@@ -358,10 +360,15 @@ impl ToolRegistry {
             watcher: Mutex::new(None),
             updates: std::sync::OnceLock::new(),
             trusted_sources: std::sync::OnceLock::new(),
+            opener: Mutex::new(Arc::new(crate::server::overlay_folders::SystemOpener)),
         });
         registry.recover_replacement().map_err(io::Error::other)?;
         registry.rescan().await;
         Ok(registry)
+    }
+    /// Replaces the file manager opener used by `POST /api/tools/open-root` (tests).
+    pub fn set_opener(&self, opener: Arc<dyn crate::server::overlay_folders::FolderOpener>) {
+        *self.opener.lock() = opener;
     }
     /// Attaches core's catalog update source once (M7 D1); a second call
     /// keeps the first source.

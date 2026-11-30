@@ -18,14 +18,50 @@ const CODE_LIFETIME: Duration = Duration::from_secs(60);
 fn json_response(status: StatusCode, value: Value) -> Response {
     (status, axum::Json(value)).into_response()
 }
+fn no_store_json(status: StatusCode, value: Value) -> Response {
+    (
+        status,
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(value),
+    )
+        .into_response()
+}
 fn error(status: StatusCode, message: impl AsRef<str>) -> Response {
     json_response(status, json!({"error": message.as_ref()}))
 }
 
 impl ToolRegistry {
-    /// `GET /api/tools[/<id>[/settings]]` and
+    /// `GET /api/tools[/<id>[/settings]]`,
+    /// `POST /api/tools/{open-root,rescan}`, and
     /// `POST /api/tools/<id>/{enable,disable,trust,launch,settings}`.
     pub async fn dashboard(self: &Arc<Self>, request: Request, body: Bytes) -> Response {
+        if request.method() == Method::POST {
+            match request.uri().path() {
+                "/api/tools/rescan" => {
+                    self.rescan_installed().await;
+                    return no_store_json(StatusCode::OK, json!({"ok": true}));
+                }
+                "/api/tools/open-root" => {
+                    let dir = self.data.clone();
+                    let opener = Arc::clone(&self.opener.lock());
+                    let opened = tokio::task::spawn_blocking(move || {
+                        fs::create_dir_all(&dir)?;
+                        opener.open(&dir)
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result.map_err(|error| error.to_string()));
+                    return match opened {
+                        Ok(()) => no_store_json(StatusCode::OK, json!({"ok": true})),
+                        Err(message) => no_store_json(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            json!({"error": message}),
+                        ),
+                    };
+                }
+                _ => {}
+            }
+        }
         match self.dashboard_result(request, body).await {
             Ok(value) => json_response(StatusCode::OK, value),
             Err(message) => error(StatusCode::BAD_REQUEST, message),
