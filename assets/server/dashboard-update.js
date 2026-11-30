@@ -84,3 +84,41 @@ export function createAppUpdater({ pending, requestJson, notify, errorText, setB
     }
   };
 }
+
+export function createUpdateChecker({ pending, requestJson, notify, errorText, setBusy, onUpdateAvailable }) {
+  return async function checkAppUpdates(button) {
+    if (pending.has('check-updates')) return;
+    pending.add('check-updates');
+    setBusy(button, true, 'Checking…');
+    try {
+      const result = await requestJson('/api/updater/check', { method: 'POST' });
+      const status = typeof result?.status === 'string' ? result.status : '';
+      if (status === 'latest') {
+        notify('vosu is already up to date.', 'info');
+      } else if (status === 'managedExternally') {
+        notify('Updates are managed externally.', 'info');
+      } else if (status === 'available' || status === 'majorAvailable') {
+        if (result.update && typeof result.update === 'object') {
+          const update = {
+            ...result.update,
+            major: result.update.major === true || status === 'majorAvailable',
+          };
+          onUpdateAvailable?.(update);
+        }
+        notify('Update available.', 'info');
+      } else if (status === 'error') {
+        const message = typeof result.message === 'string' && result.message.trim()
+          ? result.message.trim()
+          : 'Could not check for updates.';
+        notify(message, 'error', 5000);
+      } else {
+        notify('Could not check for updates.', 'error', 5000);
+      }
+    } catch (error) {
+      notify(`Could not check for updates: ${errorText(error)}`, 'error', 5000);
+    } finally {
+      setBusy(button, false);
+      pending.delete('check-updates');
+    }
+  };
+}

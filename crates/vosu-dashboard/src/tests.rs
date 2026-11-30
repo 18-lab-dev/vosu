@@ -95,7 +95,6 @@ fn settings_shell_has_every_control_and_bound_but_no_value() {
     for binding in [
         "ENABLE_AUTOUPDATE",
         "OPEN_DASHBOARD_ON_STARTUP",
-        #[cfg(target_os = "linux")]
         "START_AT_LOGIN",
         "API_V1_SUBSCRIPTION_DEBOUNCE",
         "SERVER_IP",
@@ -111,15 +110,14 @@ fn settings_shell_has_every_control_and_bound_but_no_value() {
             "{binding}"
         );
     }
+    assert!(settings.contains(
+        r#"data-id="START_AT_LOGIN" type="checkbox" role="switch" aria-describedby="setting-START_AT_LOGIN-description">"#
+    ));
+    assert!(settings.contains(r#"data-action="check-updates">Check for updates</button>"#));
     #[cfg(target_os = "linux")]
-    {
-        assert!(settings.contains("Run vosu as a systemd user service when you log in."));
-        assert!(settings.contains(
-            r#"data-id="START_AT_LOGIN" type="checkbox" role="switch" aria-describedby="setting-START_AT_LOGIN-description">"#
-        ));
-    }
+    assert!(settings.contains("Run vosu as a systemd user service when you log in."));
     #[cfg(windows)]
-    assert!(!settings.contains("START_AT_LOGIN"));
+    assert!(settings.contains("Launch vosu automatically when you sign in to Windows."));
     // The dashboard never offers to disable itself (A7.3); retired keys and
     // keys moved to plugin settings (D19, A7.1-OR) stay off this page.
     for key in [

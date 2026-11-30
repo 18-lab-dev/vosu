@@ -49,6 +49,29 @@ fn switch(id: &str, name: &str, description: &str) -> String {
     item(id, name, description, &switch_control(id))
 }
 
+fn static_action(name: &str, description: &str, control: &str) -> String {
+    format!(
+        r#"<div class="settings-item settings-item--static"><span class="settings-item__copy"><span class="settings-item__name">{}</span><span class="settings-item__description">{}</span></span><span class="settings-item__control">{control}</span></div>"#,
+        crate::page::escape_html(name),
+        crate::page::escape_html(description),
+    )
+}
+
+fn start_at_login_description() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        "Run vosu as a systemd user service when you log in."
+    }
+    #[cfg(windows)]
+    {
+        "Launch vosu automatically when you sign in to Windows."
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        "Start vosu automatically when you log in."
+    }
+}
+
 fn interval(id: &str, name: &str, description: &str, min: u32) -> String {
     item(
         id,
@@ -75,16 +98,20 @@ pub(crate) fn form(version: &str) -> String {
                 "Automatic updates",
                 "Install new vosu releases automatically during startup. vosu checks for them at every start either way, so it can show the update notice.",
             ),
+            static_action(
+                "Updates",
+                "Check for a newer vosu release now.",
+                r#"<button class="button button--sm" type="button" data-action="check-updates">Check for updates</button>"#,
+            ),
             switch(
                 "OPEN_DASHBOARD_ON_STARTUP",
                 "Open dashboard at startup",
                 "Open this local dashboard in the default browser after vosu starts.",
             ),
-            #[cfg(target_os = "linux")]
             switch(
                 "START_AT_LOGIN",
                 "Start at login",
-                "Run vosu as a systemd user service when you log in.",
+                start_at_login_description(),
             ),
         ],
     );

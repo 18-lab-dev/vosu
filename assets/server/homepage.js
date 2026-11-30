@@ -1,6 +1,6 @@
 import { createSettingsEditor, createActionDialog, createOverflow, showModal } from './homepage-settings.js';
 import { mountCatalogSources, mountCatalogOverlays, mountCatalogStatus, mountPluginAttention } from './dashboard-catalog.js';
-import { createAppUpdater } from './dashboard-update.js';
+import { createAppUpdater, createUpdateChecker } from './dashboard-update.js';
 import { mountDashboardStatus } from './dashboard-status.js';
 import { mountRemovedRouteNotices } from './dashboard-notices.js';
 import {
@@ -48,6 +48,10 @@ import {
     updates: new Map(),
   };
   const runAppUpdate = createAppUpdater({ pending: state.pending, requestJson, notify, errorText, setBusy });
+  const checkAppUpdates = createUpdateChecker({
+    pending: state.pending, requestJson, notify, errorText, setBusy,
+    onUpdateAvailable: (update) => { storageSet(UPDATE_DISMISSED_KEY, ''); applyUpdateNotice(update, '', { force: true }); },
+  });
 
   function storageGet(key) {
     try {
@@ -1947,6 +1951,8 @@ import {
       loadCounterSettings(control.dataset.folder, { name: control.closest('.counter-card')?.dataset.counterTitle });
     } else if (action === 'app-update') {
       runAppUpdate(control);
+    } else if (action === 'check-updates') {
+      checkAppUpdates(control);
     } else if (action === 'show-update') {
       showUpdateNotice();
     } else if (action === 'dismiss-update') {
@@ -2032,7 +2038,7 @@ import {
   initializeCounts();
   const renderRemovedRoutes = mountRemovedRouteNotices({ requestJson, notify, errorText, currentTheme, absoluteHttpUrl });
   mountDashboardStatus({
-    requestJson, overlayOrigin: context.overlayOrigin, installedCards, notify,
+    requestJson, overlayOrigin: context.overlayOrigin, installedCards, notify, setBusy, errorText,
     onStatus: (status) => {
       applyUpdateNotice(status.update, storageGet(UPDATE_DISMISSED_KEY));
       renderRemovedRoutes(status.removed_routes);

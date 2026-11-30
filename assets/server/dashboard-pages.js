@@ -237,11 +237,12 @@ function httpUrl(value) {
 
 // Shows `DashboardStatus.update` once per version. "Later" (the stored
 // dismissed version) hides the notice; the status strip keeps a way back.
-export function applyUpdateNotice(update, dismissedVersion) {
+// Manual checks pass `{ force: true }` to surface the notice immediately.
+export function applyUpdateNotice(update, dismissedVersion, { force = false } = {}) {
   const notice = document.querySelector('#update-notice');
   const chip = document.querySelector('.status-update');
   const version = typeof update?.version === 'string' ? update.version.trim() : '';
-  if (!notice || !chip || !version || notice.dataset.version === version) return;
+  if (!notice || !chip || !version || (!force && notice.dataset.version === version)) return;
   const major = update.major === true;
   notice.dataset.version = version;
   notice.dataset.major = String(major);
@@ -253,5 +254,5 @@ export function applyUpdateNotice(update, dismissedVersion) {
   if (href) link.href = href;
   else link.removeAttribute('href');
   chip.hidden = false;
-  notice.hidden = dismissedVersion === version;
+  notice.hidden = !force && dismissedVersion === version;
 }
