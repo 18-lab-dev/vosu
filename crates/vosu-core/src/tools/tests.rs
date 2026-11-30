@@ -246,9 +246,91 @@ async fn discovery_precedence_and_invalid_settings() {
             .unwrap()
             .contains("settings.json")
     );
-    assert_eq!(host.status(&host.entry("wrong").unwrap()).0, "invalid");
+    // Unmanaged drop-in folder with dir_name != manifest.id is accepted as untrusted.
+    assert_eq!(host.status(&host.entry("wrong").unwrap()).0, "untrusted");
     assert!(host.entry("empty").is_err());
     assert!(host.entry(".stage-x").is_err());
+    bounded!(host.shutdown());
+}
+
+#[tokio::test]
+async fn actionable_manifest_errors_missing_manifest_hint_and_duplicate_id_protection() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+
+    // 1. Broken manifest.toml + broken settings.json: keep manifest.toml error first,
+    //    with line/col and actual TOML syntax cause (never opaque "manifest.shape at ").
+    let syntax_dir = data.join("broken-syntax");
+    fs::create_dir_all(&syntax_dir).unwrap();
+    fs::write(
+        syntax_dir.join("manifest.toml"),
+        "manifest_version = 1\nkind = [unterminated\n",
+    )
+    .unwrap();
+    fs::write(syntax_dir.join("settings.json"), "{not valid json").unwrap();
+
+    // 2. Missing required field in valid TOML: reports missing field cleanly.
+    let missing_dir = data.join("missing-field");
+    fs::create_dir_all(&missing_dir).unwrap();
+    fs::write(
+        missing_dir.join("manifest.toml"),
+        "manifest_version = 1\nkind = 'tool'\nid = 'missing-field'\n",
+    )
+    .unwrap();
+
+    // 3. Dropped folder with index.html and no manifest.toml surfaces as invalid with hint.
+    let html_only = data.join("dropped-overlay");
+    fs::create_dir_all(&html_only).unwrap();
+    fs::write(html_only.join("index.html"), "<html></html>").unwrap();
+
+    // 4. Two user-dropped folders declaring the same manifest.id still collide strictly.
+    let first = put(&data, "dup-tool", "");
+    fs::rename(&first, data.join("dup-tool-a")).unwrap();
+    let second = put(&data, "dup-tool", "");
+    fs::rename(&second, data.join("dup-tool-b")).unwrap();
+
+    let host = bounded!(host(root.path(), Vec::new()));
+
+    let (status, detail) = host.status(&host.entry("broken-syntax").unwrap());
+    assert_eq!(status, "invalid");
+    let detail = detail.unwrap();
+    assert!(detail.contains("line 2"), "{detail}");
+    assert!(detail.contains("col "), "{detail}");
+    assert!(!detail.contains("settings.json"), "{detail}");
+    assert!(!detail.contains("manifest.shape at "), "{detail}");
+
+    let (status, detail) = host.status(&host.entry("missing-field").unwrap());
+    assert_eq!(status, "invalid");
+    let detail = detail.unwrap();
+    assert!(detail.contains("missing field"), "{detail}");
+    assert!(!detail.contains("manifest.shape at "), "{detail}");
+
+    let (status, detail) = host.status(&host.entry("dropped-overlay").unwrap());
+    assert_eq!(status, "invalid");
+    assert_eq!(
+        detail.as_deref(),
+        Some(
+            "Missing manifest.toml (add a manifest.toml for a web tool, or place overlays in the Overlays folder)"
+        )
+    );
+
+    // First copy discovered cleanly; second copy rejected as duplicate.
+    assert_eq!(host.status(&host.entry("dup-tool").unwrap()).0, "untrusted");
+    let entries = host.entries.lock();
+    let duplicate = entries
+        .iter()
+        .find(|(k, _)| k.starts_with("dup-tool:duplicate-"))
+        .map(|(_, e)| e.clone())
+        .expect("duplicate tool id must be flagged");
+    drop(entries);
+    assert_eq!(host.status(&duplicate).0, "invalid");
+    assert!(
+        host.status(&duplicate)
+            .1
+            .unwrap()
+            .contains("duplicate tool id dup-tool")
+    );
+
     bounded!(host.shutdown());
 }
 

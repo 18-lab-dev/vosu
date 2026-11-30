@@ -211,14 +211,27 @@ fn inspect(path: &Path, version: &semver::Version) -> Found {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             // Legacy detection never parses `tool.toml`.
             let legacy = path.join("tool.toml").is_file();
+            let looks_like_web = !legacy && path.join("index.html").is_file();
+            let err = if legacy {
+                None
+            } else if looks_like_web {
+                Some(
+                    "Missing manifest.toml (add a manifest.toml for a web tool, or place overlays in the Overlays folder)"
+                        .into(),
+                )
+            } else {
+                Some("manifest.toml: not found".into())
+            };
             return Found {
                 id: fallback_id(),
                 manifest: None,
                 legacy,
-                error: (!legacy).then(|| "manifest.toml: not found".into()),
+                error: err,
                 settings: None,
                 fingerprint: if legacy {
                     b"legacy".to_vec()
+                } else if looks_like_web {
+                    b"missing-manifest-html".to_vec()
                 } else {
                     Vec::new()
                 },
@@ -241,7 +254,9 @@ fn inspect(path: &Path, version: &semver::Version) -> Found {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => {
-            error = Some(format!("settings.json: {e}"));
+            if error.is_none() {
+                error = Some(format!("settings.json: {e}"));
+            }
             None
         }
     };
@@ -250,7 +265,9 @@ fn inspect(path: &Path, version: &semver::Version) -> Found {
         .and_then(|bytes| match settings::Schema::parse(bytes) {
             Ok(schema) => Some(schema),
             Err(e) => {
-                error = Some(format!("settings.json: {e}"));
+                if error.is_none() {
+                    error = Some(format!("settings.json: {e}"));
+                }
                 None
             }
         });
@@ -528,7 +545,7 @@ impl ToolRegistry {
             let paths = if *source == "dev" {
                 vec![root.clone()]
             } else {
-                fs::read_dir(root)
+                let mut dirs: Vec<PathBuf> = fs::read_dir(root)
                     .into_iter()
                     .flatten()
                     .filter_map(Result::ok)
@@ -538,11 +555,13 @@ impl ToolRegistry {
                     // a hidden name is never a valid tool id either.
                     .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
                     .map(|e| e.path())
-                    .collect()
+                    .collect();
+                dirs.sort();
+                dirs
             };
             for path in paths {
                 let mut candidate = inspect(&path, &self.version);
-                // A user-root directory with neither manifest is not a tool.
+                // A user-root directory with neither manifest nor index.html is not a tool.
                 if *source != "dev"
                     && candidate.manifest.is_none()
                     && !candidate.legacy
@@ -551,6 +570,12 @@ impl ToolRegistry {
                     continue;
                 }
                 let id = candidate.id.clone();
+                let catalog_managed = *source == "user"
+                    && self.catalog.as_ref().is_some_and(|store| {
+                        store
+                            .map_record(PackageKind::Tool, &id, |_| true)
+                            .unwrap_or(false)
+                    });
                 let (source, inactive_fixture) = if *source == "user" {
                     self.catalog
                         .as_ref()
@@ -568,7 +593,10 @@ impl ToolRegistry {
                 } else {
                     (*source, false)
                 };
-                if source != "dev" && path.file_name().and_then(|v| v.to_str()) != Some(&id) {
+                if catalog_managed
+                    && candidate.error.is_none()
+                    && path.file_name().and_then(|v| v.to_str()) != Some(&id)
+                {
                     candidate.error = Some("directory name must equal manifest id".into());
                 }
                 let mut key = id.clone();

@@ -4,8 +4,82 @@
 use super::*;
 use std::io::Read as _;
 use vosu_plugin_api::manifest::{
-    HostSupport, PackageManifest, Registration, ValidationContext, ValidationError,
+    HostSupport, OverlayManifest, PackageManifest, PluginManifest, Registration, ToolManifest,
+    ValidationContext, ValidationError,
 };
+
+fn line_col(text: &str, byte_offset: usize) -> (usize, usize) {
+    let mut end = byte_offset.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = &text[..end];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+    let col = prefix
+        .rsplit_once('\n')
+        .map_or(prefix, |(_, tail)| tail)
+        .chars()
+        .count()
+        + 1;
+    (line, col)
+}
+
+fn format_manifest_error(text: &str, error: &ValidationError) -> String {
+    if error.rule != "manifest.shape" {
+        return error.to_string();
+    }
+    let (detail, span) = match toml::from_str::<toml::Table>(text) {
+        Err(toml_err) => (
+            toml_err.message().to_owned(),
+            error.source_span.clone().or_else(|| toml_err.span()),
+        ),
+        Ok(table) => match table.get("kind") {
+            None => (
+                "missing required field `kind` (expected \"overlay\", \"tool\", or \"plugin\")"
+                    .to_owned(),
+                error.source_span.clone(),
+            ),
+            Some(value) => match value.as_str() {
+                None => (
+                    "field `kind` must be a string".to_owned(),
+                    error.source_span.clone(),
+                ),
+                Some("overlay") => match toml::from_str::<OverlayManifest>(text) {
+                    Err(e) => (
+                        e.message().to_owned(),
+                        error.source_span.clone().or_else(|| e.span()),
+                    ),
+                    Ok(_) => (error.to_string(), error.source_span.clone()),
+                },
+                Some("tool") => match toml::from_str::<ToolManifest>(text) {
+                    Err(e) => (
+                        e.message().to_owned(),
+                        error.source_span.clone().or_else(|| e.span()),
+                    ),
+                    Ok(_) => (error.to_string(), error.source_span.clone()),
+                },
+                Some("plugin") => match toml::from_str::<PluginManifest>(text) {
+                    Err(e) => (
+                        e.message().to_owned(),
+                        error.source_span.clone().or_else(|| e.span()),
+                    ),
+                    Ok(_) => (error.to_string(), error.source_span.clone()),
+                },
+                Some(other) => (
+                    format!("unsupported kind `{other}`"),
+                    error.source_span.clone(),
+                ),
+            },
+        },
+    };
+    match span {
+        Some(range) => {
+            let (line, col) = line_col(text, range.start);
+            format!("manifest.toml (line {line}, col {col}): {detail}")
+        }
+        None => format!("manifest.toml: {detail}"),
+    }
+}
 
 /// The M6b installed-graph input to overlay host-support validation,
 /// injected by composition as a pure validation callback: it returns one
@@ -84,7 +158,8 @@ pub(super) fn read(path: &Path) -> Result<PackageManifest, CounterError> {
     if text.len() > MAX_METADATA_BYTES {
         return Err(invalid("overlay manifest exceeds limit".into()));
     }
-    let package = PackageManifest::parse(&text).map_err(|error| invalid(error.to_string()))?;
+    let package = PackageManifest::parse(&text)
+        .map_err(|error| invalid(format_manifest_error(&text, &error)))?;
     if !matches!(package, PackageManifest::Overlay(_)) {
         return Err(invalid("overlay manifest requires kind='overlay'".into()));
     }
@@ -135,4 +210,25 @@ pub(super) fn counter(
 
 fn invalid(message: String) -> CounterError {
     CounterError::Io(io::Error::new(io::ErrorKind::InvalidData, message))
+}
+
+#[cfg(test)]
+mod manifest_error_tests {
+    use super::*;
+
+    #[test]
+    fn manifest_shape_errors_report_line_column_and_cause() {
+        let bad_toml = "manifest_version = 1\nkind = [unterminated\n";
+        let err = PackageManifest::parse(bad_toml).unwrap_err();
+        let formatted = format_manifest_error(bad_toml, &err);
+        assert!(formatted.contains("line 2"), "{formatted}");
+        assert!(formatted.contains("col "), "{formatted}");
+        assert!(!formatted.contains("manifest.shape at "), "{formatted}");
+
+        let missing_field = "manifest_version = 1\nkind = 'overlay'\nid = 'demo'\n";
+        let err = PackageManifest::parse(missing_field).unwrap_err();
+        let formatted = format_manifest_error(missing_field, &err);
+        assert!(formatted.contains("missing field"), "{formatted}");
+        assert!(!formatted.contains("manifest.shape at "), "{formatted}");
+    }
 }
