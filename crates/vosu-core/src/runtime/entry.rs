@@ -114,20 +114,18 @@ async fn run_daemon(
         config.shutdown().await?;
         return Ok(DaemonExit::AlreadyRunningNoDashboard);
     }
+    let startup_decision = StartupDecision::evaluate(
+        &startup_flags,
+        &config.current(),
+        &environment,
+        StartupPlatform::CURRENT,
+        paths.program(),
+    );
     let mut recovery_warning = None;
     let mut updater_warning = None;
     if ordinary_role
         && crate::desktop::directory_writable(paths.program())
-        && matches!(
-            StartupDecision::evaluate(
-                &startup_flags,
-                &config.current(),
-                &environment,
-                StartupPlatform::CURRENT,
-                paths.program(),
-            ),
-            StartupDecision::Run { .. }
-        )
+        && matches!(startup_decision, StartupDecision::Run { .. })
     {
         match recover_startup_update(paths.program(), &NativePlatform) {
             Ok(Some(RecoveryAction::ResumeCandidate | RecoveryAction::RestoreRollback)) => {
@@ -193,7 +191,7 @@ async fn run_daemon(
     }
 
     #[cfg(any(target_os = "linux", windows))]
-    if ordinary_role {
+    if startup_allows_login_reconcile(ordinary_role, &startup_decision) {
         let enabled = config.current().start_at_login;
         match tokio::task::spawn_blocking(move || crate::desktop::login::reconcile(enabled)).await {
             Ok(Ok(())) => {}
@@ -300,4 +298,29 @@ async fn run_daemon(
     finish_runtime_run(run_result, app.hooks().shutdown())
         .await
         .map(|()| exit)
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+fn startup_allows_login_reconcile(ordinary_role: bool, decision: &StartupDecision) -> bool {
+    ordinary_role && matches!(decision, StartupDecision::Run { .. })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::StartupGuard;
+
+    #[test]
+    fn login_reconcile_is_skipped_when_startup_guard_blocks_launch() {
+        let run = StartupDecision::Run {
+            update: false,
+            onedrive_bypass: false,
+        };
+        let archive = StartupDecision::Stop(StartupGuard::Archive);
+        let onedrive = StartupDecision::Stop(StartupGuard::OneDrive);
+        assert!(startup_allows_login_reconcile(true, &run));
+        assert!(!startup_allows_login_reconcile(false, &run));
+        assert!(!startup_allows_login_reconcile(true, &archive));
+        assert!(!startup_allows_login_reconcile(true, &onedrive));
+    }
 }
