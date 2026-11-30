@@ -34,6 +34,8 @@ fn page_shells_carry_chrome_but_no_core_data() {
     assert!(html.contains(r#"<h1 id="page-title" tabindex="-1">Overlays</h1>"#));
     assert!(html.contains(r#"data-page="installed" href="/" aria-current="page""#));
     assert!(html.contains(r#"placeholder="Search overlays""#));
+    assert!(html.contains(r#"data-action="open-overlays-root""#));
+    assert!(html.contains(r#"data-action="rescan-overlays""#));
     assert!(html.contains("search-bar"));
     assert!(html.contains(r#"<span class="status-value">2.0.0-alpha.1</span>"#));
     // Lists, counts and the update notice arrive from core's JSON routes.

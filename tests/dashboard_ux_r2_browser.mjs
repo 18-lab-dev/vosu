@@ -1,0 +1,373 @@
+// Batch 1B Playwright coverage (invoked from tests/dashboard_browser.mjs):
+// - Persistent folder/rescan controls on /, /tools, and /plugins
+// - Tools empty state copy, create-a-tool.md Authoring guide link, invalid tool card detail
+// - Plugins local-folder button, process plugin Logs modal (empty, refresh, copy, XSS safety),
+//   and approval dialog focus (does not pre-focus Cancel)
+// - Inline "Copied" feedback on overlay URL/resolution copy buttons, #capability-warning
+//   "Copy command" button, and Catalog sources placeholder/helper text.
+
+const AUTHORING_GUIDE = 'https://github.com/18-lab-dev/vosu/blob/v2/main/docs/tools/create-a-tool.md';
+
+async function installClipboardSpy(page) {
+  await page.addInitScript(() => {
+    window.__copiedTexts = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text) => { window.__copiedTexts.push(String(text)); },
+      },
+    });
+  });
+}
+
+export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD }) {
+  async function openSpyRouted(path, routes = []) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    watchBrowser(context, diagnostics);
+    const page = await context.newPage();
+    await installClipboardSpy(page);
+    page.on('pageerror', (error) => failures.push(`${path}: page error ${error.message}`));
+    for (const [url, handler] of routes) await page.route(url, handler);
+    await page.goto(DASHBOARD + path, { waitUntil: 'domcontentloaded' });
+    return { context, page };
+  }
+
+  report.uxR2 = {};
+
+  // 1. Overlays (/): persistent Open overlays folder + Rescan + inline Copied + capability warning copy.
+  {
+    let openRootCalls = 0;
+    let searchCalls = 0;
+    const { context, page } = await openSpyRouted('/', [
+      [`${DASHBOARD}/api/counters/open-root`, (route) => {
+        if (route.request().method() === 'POST') openRootCalls += 1;
+        return route.fulfill({ json: { status: 'opened' } });
+      }],
+      [`${DASHBOARD}/api/counters/search/*`, async (route) => {
+        searchCalls += 1;
+        return route.continue();
+      }],
+      [`${DASHBOARD}/api/dashboard/status`, (route) => route.fulfill({
+        json: { available: true, connections: {}, instances: [], capability_warning: 'Missing CAP_SYS_PTRACE permission.' },
+      })],
+    ]);
+    await page.locator('#counter-results > .counter-card').first().waitFor({ timeout: 8000 });
+
+    const openBtn = page.locator('.page-head .page-actions [data-action="open-overlays-root"]');
+    const rescanBtn = page.locator('.page-head .page-actions [data-action="rescan-overlays"]');
+    check(await openBtn.isVisible() && await rescanBtn.isVisible(),
+      'ux-r2 overlays: Open overlays folder and Rescan buttons must stay visible when overlays exist');
+
+    await openBtn.click();
+    await page.waitForFunction(() => document.querySelector('#toast .toast__message')?.textContent === 'Opened the overlays folder.', null, { timeout: 5000 });
+    check(openRootCalls === 1, `ux-r2 overlays: Open overlays folder must POST /api/counters/open-root, got ${openRootCalls}`);
+
+    const beforeRescan = searchCalls;
+    await rescanBtn.click();
+    await page.waitForFunction(() => document.querySelector('#toast .toast__message')?.textContent?.startsWith('Overlays rescanned'), null, { timeout: 5000 });
+    check(searchCalls > beforeRescan, `ux-r2 overlays: Rescan must reload the overlay list (${beforeRescan} -> ${searchCalls})`);
+
+    // Inline "Copied" feedback on overlay URL button (preserving <code>) and resolution menu item.
+    const urlBtn = page.locator('.counter-card__url').first();
+    const originalCode = await urlBtn.locator('code').textContent();
+    await urlBtn.click();
+    check(await urlBtn.getAttribute('data-copied') === 'true'
+      && await urlBtn.locator('.counter-card__url-action').textContent() === 'Copied'
+      && await urlBtn.locator('code').textContent() === originalCode,
+      'ux-r2 overlays: clicking URL copy button must show inline Copied while preserving URL code');
+    await page.waitForFunction(
+      () => document.querySelector('.counter-card__url')?.getAttribute('data-copied') === null
+        && document.querySelector('.counter-card__url .counter-card__url-action')?.textContent === 'Copy URL',
+      null, { timeout: 4000 },
+    );
+
+    const firstCard = page.locator('.counter-card').first();
+    await firstCard.locator('.card-menu-toggle').click();
+    const resBtn = firstCard.locator('[data-action="copy-metadata"][data-copy-label="Resolution"]');
+    await resBtn.click();
+    check(await resBtn.getAttribute('data-copied') === 'true' && await resBtn.textContent() === 'Copied',
+      'ux-r2 overlays: clicking resolution copy button must set inline Copied state');
+
+    // Capability warning Copy command button.
+    const capCopy = page.locator('#capability-warning [data-action="copy-setup-command"]');
+    await capCopy.waitFor({ state: 'visible', timeout: 6000 });
+    await capCopy.click();
+    const copied = await page.evaluate(() => window.__copiedTexts);
+    check(copied.includes('vosu --setup'), `ux-r2 status: Copy command must copy vosu --setup, got ${JSON.stringify(copied)}`);
+    check(await capCopy.getAttribute('data-copied') === 'true' && await capCopy.textContent() === 'Copied',
+      'ux-r2 status: Copy command button must show inline Copied feedback');
+    report.uxR2.overlays = { openRootCalls, searchCalls, copiedCount: copied.length };
+    await context.close();
+  }
+
+  // 2. Tools (/tools): header Open tools folder + Rescan, invalid tool status_detail on card,
+  //    updated empty state copy + Open tools folder + create-a-tool.md Authoring guide link.
+  {
+    let openToolsCalls = 0;
+    let rescanToolsCalls = 0;
+    let toolsListCalls = 0;
+    let toolsPayload = [
+      {
+        id: 'broken.manifest',
+        name: 'Broken Manifest Tool',
+        version: '0.1.0',
+        source: 'user',
+        status: 'invalid',
+        status_detail: "manifest.toml: missing required field 'entry'",
+        trusted: false,
+        enabled: false,
+        fixture: false,
+        requires: [],
+        optional: [],
+      },
+    ];
+    const { context, page } = await openSpyRouted('/tools', [
+      [`${DASHBOARD}/api/tools`, (route) => {
+        toolsListCalls += 1;
+        return route.fulfill({ json: { tools: toolsPayload } });
+      }],
+      [`${DASHBOARD}/api/tools/open-root`, (route) => {
+        if (route.request().method() === 'POST') openToolsCalls += 1;
+        return route.fulfill({ json: { status: 'opened' } });
+      }],
+      [`${DASHBOARD}/api/tools/rescan`, (route) => {
+        if (route.request().method() === 'POST') rescanToolsCalls += 1;
+        return route.fulfill({ json: { status: 'rescanned' } });
+      }],
+    ]);
+
+    const invalidCard = page.locator('#tools-root > [data-tool-id="broken.manifest"]');
+    await invalidCard.waitFor({ timeout: 6000 });
+    const invalidError = await invalidCard.locator('.tool-card__error').textContent();
+    check(invalidError?.includes("missing required field 'entry'"),
+      `ux-r2 tools: invalid tool card must render status_detail directly on card, got ${JSON.stringify(invalidError)}`);
+
+    const headerOpen = page.locator('.tools-installed__header [data-tools-action="open-root"]');
+    const headerRescan = page.locator('.tools-installed__header [data-tools-action="rescan"]');
+    check(await headerOpen.isVisible() && await headerRescan.isVisible(),
+      'ux-r2 tools: Open tools folder and Rescan buttons must appear in Tools header');
+
+    await headerOpen.click();
+    await page.waitForFunction(() => document.querySelector('#toast .toast__message')?.textContent === 'Opened the tools folder.', null, { timeout: 5000 });
+    check(openToolsCalls === 1, `ux-r2 tools: header Open tools folder must POST /api/tools/open-root, got ${openToolsCalls}`);
+
+    // Switch tools payload to empty and click Rescan so empty state renders.
+    toolsPayload = [];
+    const beforeRefresh = toolsListCalls;
+    await headerRescan.click();
+    await page.locator('#tools-root > .empty-state').waitFor({ timeout: 6000 });
+    check(rescanToolsCalls === 1 && toolsListCalls > beforeRefresh,
+      `ux-r2 tools: Rescan must POST /api/tools/rescan and refresh /api/tools (${rescanToolsCalls}, ${beforeRefresh}->${toolsListCalls})`);
+
+    const emptyText = await page.locator('#tools-root > .empty-state p').textContent();
+    check(emptyText?.includes('Available') && emptyText.includes('tools folder') && emptyText.includes('vosu --tool <directory>'),
+      `ux-r2 tools: empty state copy must mention Available, tools folder, and vosu --tool <directory>, got ${JSON.stringify(emptyText)}`);
+    const guideHref = await page.locator('#tools-root > .empty-state a', { hasText: 'Authoring guide' }).getAttribute('href');
+    check(guideHref === AUTHORING_GUIDE, `ux-r2 tools: Authoring guide href must point to create-a-tool.md, got ${JSON.stringify(guideHref)}`);
+    await page.locator('#tools-root > .empty-state [data-tools-action="open-root"]').click();
+    await page.waitForTimeout(200);
+    check(openToolsCalls === 2, `ux-r2 tools: empty state Open tools folder must POST /api/tools/open-root, got ${openToolsCalls}`);
+    report.uxR2.tools = { openToolsCalls, rescanToolsCalls, guideHref };
+    await context.close();
+  }
+
+  // 3. Plugins (/plugins): Open local plugins folder, process plugin Logs modal (empty -> refresh -> copy),
+  //    in-process plugins omit Logs, approval dialog does not pre-focus Cancel.
+  {
+    let openPluginsCalls = 0;
+    let logCalls = 0;
+    let logLines = [];
+    const { context, page } = await openSpyRouted('/plugins', [
+      [`${DASHBOARD}/api/plugins`, (route) => route.fulfill({
+        json: {
+          plugins: [
+            { id: 'vosu.osu', name: 'osu!', runtime: 'in-process', trust: 'bundled', state: 'running', has_settings: true },
+            {
+              id: 'acme.proc',
+              name: 'Process Worker',
+              version: '1.0.0',
+              runtime: 'process',
+              trust: 'user',
+              state: 'approval_required',
+              generation: 1,
+              approval: { manifest_sha256: 'a'.repeat(64), library_sha256: 'b'.repeat(64) },
+              provenance: { path: '/tmp/acme-proc' },
+              provides: [],
+              requires: [],
+              optional: [],
+            },
+          ],
+        },
+      })],
+      [`${DASHBOARD}/api/catalog/installed`, (route) => route.fulfill({ json: { packages: [] } })],
+      [`${DASHBOARD}/api/plugins/open-root`, (route) => {
+        if (route.request().method() === 'POST') openPluginsCalls += 1;
+        return route.fulfill({ json: { status: 'opened' } });
+      }],
+      [`${DASHBOARD}/api/plugins/acme.proc/logs`, (route) => {
+        logCalls += 1;
+        return route.fulfill({ json: { id: 'acme.proc', lines: logLines } });
+      }],
+    ]);
+
+    const procRow = page.locator('[data-plugin-id="acme.proc"]');
+    await procRow.waitFor({ timeout: 6000 });
+    const openPluginsBtn = page.locator('section.plugins [data-plugins-action="open-root"]');
+    check(await openPluginsBtn.isVisible(), 'ux-r2 plugins: Open local plugins folder button must appear in header');
+    const introText = await page.locator('section.plugins .plugins__intro').textContent();
+    check(introText?.includes('local plugins folder') && introText.includes('startup'),
+      `ux-r2 plugins: intro must hint that dropping a folder loads on startup, got ${JSON.stringify(introText)}`);
+    await openPluginsBtn.click();
+    await page.waitForFunction(() => document.querySelector('#toast .toast__message')?.textContent === 'Opened the local plugins folder.', null, { timeout: 5000 });
+    check(openPluginsCalls === 1, `ux-r2 plugins: Open local plugins folder must POST /api/plugins/open-root, got ${openPluginsCalls}`);
+
+    // Bundled in-process plugin must not show Logs.
+    await page.locator('details.plugins-bundled summary').click();
+    check(await page.locator('[data-plugin-id="vosu.osu"] [data-plugin-action="logs"]').count() === 0,
+      'ux-r2 plugins: in-process plugins must not show a Logs button');
+
+    // Process plugin Logs modal: empty -> refresh -> captured lines + Copy.
+    await procRow.locator('[data-plugin-action="logs"]').click();
+    const logsDialog = page.locator('dialog.plugin-logs[open]');
+    await logsDialog.waitFor({ timeout: 6000 });
+    await page.waitForFunction(
+      () => document.querySelector('dialog.plugin-logs .plugin-logs__status')?.textContent === 'No stdout/stderr output captured yet.',
+      null, { timeout: 5000 },
+    );
+    check(await logsDialog.locator('[data-plugin-logs-action="copy"]').isDisabled(),
+      'ux-r2 plugins: Copy button must be disabled when no log lines exist');
+
+    logLines = ['[stdout] started worker', '<img src=x onerror="window.__logXss=1">[stderr] warning'];
+    await logsDialog.locator('[data-plugin-logs-action="refresh"]').click();
+    await logsDialog.locator('.plugin-logs__output').waitFor({ state: 'visible', timeout: 5000 });
+    const logText = await logsDialog.locator('.plugin-logs__output').textContent();
+    const xss = await page.evaluate(() => window.__logXss ?? null);
+    check(logText.includes('[stdout] started worker') && logText.includes('<img src=x') && xss === null,
+      `ux-r2 plugins: Logs <pre> must render lines safely as text, got ${JSON.stringify({ logText, xss })}`);
+
+    const copyLogsBtn = logsDialog.locator('[data-plugin-logs-action="copy"]');
+    await copyLogsBtn.click();
+    const copiedLogs = await page.evaluate(() => window.__copiedTexts);
+    check(copiedLogs.at(-1) === logLines.join('\n') && await copyLogsBtn.getAttribute('data-copied') === 'true',
+      `ux-r2 plugins: Copy logs must copy lines and show Copied feedback, got ${JSON.stringify(copiedLogs)}`);
+
+    // Fallback copy inside open modal <dialog> (when navigator.clipboard is absent):
+    // must mount textarea inside the open dialog, select the real text, restore focus,
+    // and reject without flashing Copied when execCommand('copy') returns false.
+    const fallbackResult = await page.evaluate(async () => {
+      const dialog = document.querySelector('dialog.plugin-logs[open]');
+      const copyBtn = dialog.querySelector('[data-plugin-logs-action="copy"]');
+      delete copyBtn.dataset.copied;
+      copyBtn.textContent = 'Copy';
+      const savedClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+      const origExec = document.execCommand.bind(document);
+      let captured = null;
+      let parentIsDialog = false;
+      let execReturn = true;
+      document.execCommand = (cmd) => {
+        if (cmd === 'copy') {
+          const active = document.activeElement;
+          captured = active instanceof HTMLTextAreaElement
+            ? active.value.slice(active.selectionStart, active.selectionEnd)
+            : '';
+          parentIsDialog = active?.parentElement === dialog;
+          return execReturn;
+        }
+        return origExec(cmd);
+      };
+      try {
+        copyBtn.focus();
+        copyBtn.click();
+        await new Promise((r) => setTimeout(r, 30));
+        const okCopied = copyBtn.dataset.copied === 'true';
+        const okFocusRestored = document.activeElement === copyBtn;
+
+        delete copyBtn.dataset.copied;
+        copyBtn.textContent = 'Copy';
+        execReturn = false;
+        copyBtn.click();
+        await new Promise((r) => setTimeout(r, 30));
+        const rejectedFlashed = copyBtn.dataset.copied === 'true';
+        const toastTone = document.querySelector('#toast')?.getAttribute('data-tone');
+        return { captured, parentIsDialog, okCopied, okFocusRestored, rejectedFlashed, toastTone };
+      } finally {
+        document.execCommand = origExec;
+        if (savedClipboard) Object.defineProperty(navigator, 'clipboard', savedClipboard);
+      }
+    });
+    check(fallbackResult.captured === logLines.join('\n') && fallbackResult.parentIsDialog && fallbackResult.okCopied && fallbackResult.okFocusRestored,
+      `ux-r2 plugins: fallback copyText inside modal dialog must copy text from dialog host and restore focus ${JSON.stringify(fallbackResult)}`);
+    check(!fallbackResult.rejectedFlashed && fallbackResult.toastTone === 'error',
+      `ux-r2 plugins: failed execCommand('copy') must not flash Copied and must show error toast ${JSON.stringify(fallbackResult)}`);
+    await logsDialog.getByRole('button', { name: 'Close', exact: true }).click();
+
+    // Concurrent initial load vs Refresh race: slower initial response must not overwrite newer Refresh.
+    let releaseStale;
+    const staleGate = new Promise((resolve) => { releaseStale = resolve; });
+    let raceCall = 0;
+    await page.route(`${DASHBOARD}/api/plugins/acme.proc/logs`, async (route) => {
+      raceCall += 1;
+      if (raceCall === 1) {
+        await staleGate;
+        return route.fulfill({ json: { id: 'acme.proc', lines: ['stale initial line'] } });
+      }
+      return route.fulfill({ json: { id: 'acme.proc', lines: ['fresh refreshed line'] } });
+    });
+    await procRow.locator('[data-plugin-action="logs"]').click();
+    const raceDialog = page.locator('dialog.plugin-logs[open]');
+    await raceDialog.waitFor({ timeout: 6000 });
+    await raceDialog.locator('[data-plugin-logs-action="refresh"]').click();
+    await raceDialog.locator('.plugin-logs__output').waitFor({ state: 'visible', timeout: 5000 });
+    releaseStale();
+    await page.waitForTimeout(200);
+    const raceText = await raceDialog.locator('.plugin-logs__output').textContent();
+    check(raceText === 'fresh refreshed line',
+      `ux-r2 plugins: stale initial log load must not overwrite newer Refresh output, got ${JSON.stringify(raceText)}`);
+    await raceDialog.getByRole('button', { name: 'Close', exact: true }).click();
+
+    // Approval dialog: must not pre-focus Cancel, must keep single OS permissions warning.
+    await procRow.getByRole('button', { name: /Review/ }).click();
+    const approvalDialog = page.locator('dialog.plugin-approval[open]');
+    await approvalDialog.waitFor({ timeout: 6000 });
+    const approvalFocus = await page.evaluate(() => {
+      const dialog = document.querySelector('dialog.plugin-approval[open]');
+      const warning = dialog?.querySelectorAll('.plugin-approval__warning');
+      return {
+        activeText: document.activeElement?.textContent?.trim() ?? '',
+        isCancelFocused: document.activeElement?.tagName === 'BUTTON' && document.activeElement?.textContent?.trim() === 'Cancel',
+        warningCount: warning?.length ?? 0,
+        warningText: warning?.[0]?.textContent ?? '',
+      };
+    });
+    check(!approvalFocus.isCancelFocused, `ux-r2 plugins: approval dialog must not pre-focus Cancel ${JSON.stringify(approvalFocus)}`);
+    check(approvalFocus.warningCount === 1 && approvalFocus.warningText.includes('OS account'),
+      `ux-r2 plugins: approval dialog must keep single clear OS permissions warning ${JSON.stringify(approvalFocus)}`);
+    await approvalDialog.getByRole('button', { name: /Cancel/ }).click();
+    report.uxR2.plugins = { openPluginsCalls, logCalls, isCancelFocused: approvalFocus.isCancelFocused };
+    await context.close();
+  }
+
+  // 4. Settings (/settings): Catalog sources placeholder and helper text mention owner/repo and GitHub URLs.
+  {
+    const { context, page } = await openSpyRouted('/settings', [
+      [`${DASHBOARD}/api/catalog/sources`, (route) => route.fulfill({
+        json: {
+          sources: [
+            { source: '18-lab-dev/vosu-tools', enabled: true, official: true, trusted: true, form: 'github', status: 'ok', entries: 1, order: 0 },
+          ],
+        },
+      })],
+    ]);
+    const input = page.locator('#catalog-sources .catalog-source-row input[type="text"]').first();
+    await input.waitFor({ timeout: 6000 });
+    const placeholder = await input.getAttribute('placeholder');
+    const formatHint = await page.locator('#catalog-sources .catalog-sources__format-hint').textContent();
+    check(placeholder?.includes('owner/repo') && placeholder.includes('https://github.com/owner/repo') && placeholder.includes('releases/tag/v1.0.0'),
+      `ux-r2 settings: source placeholder must show owner/repo and GitHub URLs, got ${JSON.stringify(placeholder)}`);
+    check(formatHint?.includes('owner/repo') && formatHint.includes('https://github.com/owner/repo') && formatHint.includes('/releases/tag/v1.0.0'),
+      `ux-r2 settings: source format hint must explain owner/repo and GitHub URLs, got ${JSON.stringify(formatHint)}`);
+    report.uxR2.catalogSources = { placeholder, formatHint };
+    await context.close();
+  }
+}

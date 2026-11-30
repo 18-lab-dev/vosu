@@ -4,6 +4,79 @@
 // `DashboardStatus.update`. Every value is written through the DOM, never
 // spliced into markup.
 
+const copiedTimers = new WeakMap();
+const copiedIdleLabels = new WeakMap();
+
+export async function copyText(value) {
+  const text = String(value ?? '');
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const host = [...document.querySelectorAll('dialog[open]')].at(-1) ?? document.body;
+  const temporary = document.createElement('textarea');
+  temporary.value = text;
+  temporary.setAttribute('readonly', '');
+  temporary.style.position = 'fixed';
+  temporary.style.left = '-10000px';
+  host.appendChild(temporary);
+  try {
+    temporary.focus({ preventScroll: true });
+    temporary.select();
+    temporary.setSelectionRange(0, temporary.value.length);
+    if (!document.execCommand('copy')) {
+      throw new Error('clipboard copy was rejected');
+    }
+  } finally {
+    temporary.remove();
+    if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+  }
+}
+
+// Briefly updates a copy button's visible label and visual state (`Copied`)
+// without clobbering sibling elements inside `.counter-card__url`.
+export function flashCopied(button, { label = 'Copied', durationMs = 1500 } = {}) {
+  if (!button) return;
+  const target = button.querySelector('.counter-card__url-action') ?? button;
+  if (!copiedIdleLabels.has(target)) copiedIdleLabels.set(target, target.textContent ?? '');
+  const previous = copiedTimers.get(button);
+  if (previous) window.clearTimeout(previous);
+  target.textContent = label;
+  button.dataset.copied = 'true';
+  const timer = window.setTimeout(() => {
+    copiedTimers.delete(button);
+    const idle = copiedIdleLabels.get(target);
+    if (idle !== undefined) target.textContent = idle;
+    delete button.dataset.copied;
+  }, durationMs);
+  copiedTimers.set(button, timer);
+}
+
+// Same markup as the overlay host's empty state (INSTALLED_EMPTY_STATE).
+export function createInstalledEmptyState() {
+  const empty = document.createElement('div');
+  empty.className = 'empty-state';
+  const heading = document.createElement('h2');
+  heading.textContent = 'No overlays yet';
+  const text = document.createElement('p');
+  text.textContent = 'Install one, or copy an overlay folder into the overlays folder.';
+  const actions = document.createElement('div');
+  actions.className = 'counter-actions';
+  const link = document.createElement('a');
+  link.className = 'button button-primary';
+  link.href = '/available';
+  link.textContent = 'Browse available overlays';
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'button';
+  open.dataset.action = 'open-overlays-root';
+  open.textContent = 'Open overlays folder';
+  actions.append(link, open);
+  empty.append(heading, text, actions);
+  return empty;
+}
+
 function alertState(title, message, actions) {
   const state = document.createElement('div');
   state.className = 'empty-state';

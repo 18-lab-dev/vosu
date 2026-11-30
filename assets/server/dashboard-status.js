@@ -4,6 +4,8 @@
 // page never subscribes, so it creates no sampling demand, and polling stops
 // while the page is hidden or closed. The summaries are an ordinary public
 // cross-origin read without credentials, cookies or the CSRF header.
+import { copyText, flashCopied } from './dashboard-pages.js';
+
 const POLL_MS = 2000;
 
 function text(value) {
@@ -60,7 +62,7 @@ async function readSessions(overlayOrigin) {
   return sessionSummaries(await response.json());
 }
 
-export function mountDashboardStatus({ requestJson, overlayOrigin, installedCards, onStatus }) {
+export function mountDashboardStatus({ requestJson, overlayOrigin, installedCards, notify, onStatus }) {
   const header = document.querySelector('#attachment-status');
   if (!header) return;
   const clientCell = document.querySelector('[data-status-cell="client"]');
@@ -92,7 +94,22 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
     const title = document.createElement('strong');
     title.textContent = 'Memory reading permission needed: ';
     line.append(title, message);
-    warningBanner.replaceChildren(line);
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'button button--sm capability-warning__copy';
+    copy.dataset.action = 'copy-setup-command';
+    copy.textContent = 'Copy command';
+    copy.setAttribute('aria-label', 'Copy vosu --setup command');
+    copy.addEventListener('click', async () => {
+      try {
+        await copyText('vosu --setup');
+        flashCopied(copy);
+        notify?.('Copied `vosu --setup`.', 'success', 2600);
+      } catch (error) {
+        notify?.(`Could not copy command: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      }
+    });
+    warningBanner.replaceChildren(line, copy);
     warningBanner.hidden = false;
   }
   // Rewriting identical text would make some screen readers re-announce the

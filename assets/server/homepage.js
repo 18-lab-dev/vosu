@@ -3,7 +3,9 @@ import { mountCatalogSources, mountCatalogOverlays, mountCatalogStatus, mountPlu
 import { createAppUpdater } from './dashboard-update.js';
 import { mountDashboardStatus } from './dashboard-status.js';
 import { mountRemovedRouteNotices } from './dashboard-notices.js';
-import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings, setCommunityResults } from './dashboard-pages.js';
+import {
+  applyUpdateNotice, copyText, createInstalledEmptyState, flashCopied, loadOverlayList, loadRuntimeSettings, setCommunityResults,
+} from './dashboard-pages.js';
 
 (() => {
   'use strict';
@@ -375,30 +377,6 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings, setCommunityRe
 
   function installedCards() {
     return Array.from(results?.querySelectorAll(':scope > .counter-card[data-overlay-id]') ?? []);
-  }
-
-  // Same markup as the overlay host's empty state (INSTALLED_EMPTY_STATE).
-  function createInstalledEmptyState() {
-    const empty = document.createElement('div');
-    empty.className = 'empty-state';
-    const heading = document.createElement('h2');
-    heading.textContent = 'No overlays yet';
-    const text = document.createElement('p');
-    text.textContent = 'Install one, or copy an overlay folder into the overlays folder.';
-    const actions = document.createElement('div');
-    actions.className = 'counter-actions';
-    const link = document.createElement('a');
-    link.className = 'button button-primary';
-    link.href = '/available';
-    link.textContent = 'Browse available overlays';
-    const open = document.createElement('button');
-    open.type = 'button';
-    open.className = 'button';
-    open.dataset.action = 'open-overlays-root';
-    open.textContent = 'Open overlays folder';
-    actions.append(link, open);
-    empty.append(heading, text, actions);
-    return empty;
   }
 
   // Moving a card re-parents its iframe, which restarts the live overlay.
@@ -840,6 +818,28 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings, setCommunityRe
     }
   }
 
+  async function rescanOverlays(button) {
+    if (pageKey() !== 'installed') return;
+    setBusy(button, true, 'Rescanning…');
+    try {
+      const { count, html } = await loadOverlayList({
+        results, source: 'installed', csrf, overlayOrigin: context.overlayOrigin, emptyState: createInstalledEmptyState,
+      });
+      state.originalResults = html;
+      if (count !== null) {
+        setCount('installed', count);
+        initializePins({ sanitize: !window.location.search });
+        if (searchInput?.value) filterInstalled();
+        observePreviews();
+        state.roving?.refresh();
+        refreshCounterUpdates();
+        notify(`Overlays rescanned (${count}).`, 'success');
+      }
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
   async function openFolder(button) {
     const folder = button.dataset.folder;
     if (!folder) return;
@@ -858,19 +858,8 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings, setCommunityRe
     const value = button.dataset.copyValue ?? '';
     const label = button.dataset.copyLabel ?? 'Value';
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
-      } else {
-        const temporary = document.createElement('textarea');
-        temporary.value = value;
-        temporary.setAttribute('readonly', '');
-        temporary.style.position = 'fixed';
-        temporary.style.left = '-10000px';
-        document.body.appendChild(temporary);
-        temporary.select();
-        document.execCommand('copy');
-        temporary.remove();
-      }
+      await copyText(value);
+      flashCopied(button);
       notify(`${label} copied.`, 'success', 2600);
     } catch (error) {
       notify(`Could not copy ${label.toLowerCase()}: ${errorText(error)}`, 'error');
@@ -1952,6 +1941,8 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings, setCommunityRe
       renameCounter(control);
     } else if (action === 'open-overlays-root') {
       openOverlaysRoot(control);
+    } else if (action === 'rescan-overlays') {
+      rescanOverlays(control);
     } else if (action === 'counter-settings') {
       loadCounterSettings(control.dataset.folder, { name: control.closest('.counter-card')?.dataset.counterTitle });
     } else if (action === 'app-update') {
@@ -2041,7 +2032,7 @@ import { applyUpdateNotice, loadOverlayList, loadRuntimeSettings, setCommunityRe
   initializeCounts();
   const renderRemovedRoutes = mountRemovedRouteNotices({ requestJson, notify, errorText, currentTheme, absoluteHttpUrl });
   mountDashboardStatus({
-    requestJson, overlayOrigin: context.overlayOrigin, installedCards,
+    requestJson, overlayOrigin: context.overlayOrigin, installedCards, notify,
     onStatus: (status) => {
       applyUpdateNotice(status.update, storageGet(UPDATE_DISMISSED_KEY));
       renderRemovedRoutes(status.removed_routes);

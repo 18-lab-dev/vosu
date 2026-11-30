@@ -160,6 +160,46 @@
   list-style: none;
 }
 
+.plugin-logs .dialog-body {
+  display: grid;
+  gap: var(--space-3);
+  width: min(48rem, calc(100vw - 4rem));
+  max-width: 100%;
+}
+
+.plugin-logs__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.plugin-logs__status {
+  margin: 0;
+}
+
+.plugin-logs__status[hidden] {
+  display: none;
+}
+
+.plugin-logs__output {
+  max-height: min(60vh, 28rem);
+  margin: 0;
+  padding: var(--space-3);
+  overflow: auto;
+  color: var(--fg);
+  font: 400 var(--step--2) / 1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg-sunken);
+  border: var(--hair) solid var(--rule-strong);
+  border-radius: var(--radius);
+}
+
+.plugin-logs__output[hidden] {
+  display: none;
+}
+
 @media (max-width: 40rem) {
   .plugin-row {
     grid-template-columns: minmax(0, 1fr);
