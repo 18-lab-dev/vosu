@@ -270,6 +270,8 @@ export function mountPlugins({
     dialog.classList.add('plugin-logs');
     dialog.dataset.pluginId = id;
     let currentLines = [];
+    let requestId = 0;
+    let activeController = null;
     const refreshBtn = button('Refresh', `Refresh logs for ${name}`);
     refreshBtn.dataset.pluginLogsAction = 'refresh';
     const copyBtn = button('Copy', `Copy logs for ${name}`);
@@ -280,10 +282,21 @@ export function mountPlugins({
     const pre = el('pre', { className: 'plugin-logs__output', attrs: { hidden: true } });
     body.append(toolbar, notice, pre);
 
+    dialog.addEventListener('close', () => {
+      requestId += 1;
+      activeController?.abort();
+      activeController = null;
+    }, { once: true });
+
     async function loadLogs({ manual = false } = {}) {
+      const idForRequest = ++requestId;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
       if (manual) setBusy(refreshBtn, true, 'Refreshing…');
       try {
-        const payload = await requestJson(api(id, 'logs'));
+        const payload = await requestJson(api(id, 'logs'), { signal: controller.signal });
+        if (idForRequest !== requestId || !dialog.open) return;
         currentLines = list(payload?.lines).map((entry) => String(entry));
         if (currentLines.length === 0) {
           pre.textContent = '';
@@ -300,6 +313,7 @@ export function mountPlugins({
           copyBtn.disabled = false;
         }
       } catch (error) {
+        if (idForRequest !== requestId || !dialog.open || error?.name === 'AbortError') return;
         currentLines = [];
         pre.textContent = '';
         pre.hidden = true;
@@ -307,7 +321,8 @@ export function mountPlugins({
         notice.hidden = false;
         copyBtn.disabled = true;
       } finally {
-        if (manual) setBusy(refreshBtn, false);
+        if (activeController === controller) activeController = null;
+        if (manual && idForRequest === requestId) setBusy(refreshBtn, false);
       }
     }
 

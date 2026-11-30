@@ -13,15 +13,25 @@ export async function copyText(value) {
     await navigator.clipboard.writeText(text);
     return;
   }
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const host = [...document.querySelectorAll('dialog[open]')].at(-1) ?? document.body;
   const temporary = document.createElement('textarea');
   temporary.value = text;
   temporary.setAttribute('readonly', '');
   temporary.style.position = 'fixed';
   temporary.style.left = '-10000px';
-  document.body.appendChild(temporary);
-  temporary.select();
-  document.execCommand('copy');
-  temporary.remove();
+  host.appendChild(temporary);
+  try {
+    temporary.focus({ preventScroll: true });
+    temporary.select();
+    temporary.setSelectionRange(0, temporary.value.length);
+    if (!document.execCommand('copy')) {
+      throw new Error('clipboard copy was rejected');
+    }
+  } finally {
+    temporary.remove();
+    if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+  }
 }
 
 // Briefly updates a copy button's visible label and visual state (`Copied`)

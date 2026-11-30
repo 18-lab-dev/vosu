@@ -250,7 +250,81 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     const copiedLogs = await page.evaluate(() => window.__copiedTexts);
     check(copiedLogs.at(-1) === logLines.join('\n') && await copyLogsBtn.getAttribute('data-copied') === 'true',
       `ux-r2 plugins: Copy logs must copy lines and show Copied feedback, got ${JSON.stringify(copiedLogs)}`);
+
+    // Fallback copy inside open modal <dialog> (when navigator.clipboard is absent):
+    // must mount textarea inside the open dialog, select the real text, restore focus,
+    // and reject without flashing Copied when execCommand('copy') returns false.
+    const fallbackResult = await page.evaluate(async () => {
+      const dialog = document.querySelector('dialog.plugin-logs[open]');
+      const copyBtn = dialog.querySelector('[data-plugin-logs-action="copy"]');
+      delete copyBtn.dataset.copied;
+      copyBtn.textContent = 'Copy';
+      const savedClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+      const origExec = document.execCommand.bind(document);
+      let captured = null;
+      let parentIsDialog = false;
+      let execReturn = true;
+      document.execCommand = (cmd) => {
+        if (cmd === 'copy') {
+          const active = document.activeElement;
+          captured = active instanceof HTMLTextAreaElement
+            ? active.value.slice(active.selectionStart, active.selectionEnd)
+            : '';
+          parentIsDialog = active?.parentElement === dialog;
+          return execReturn;
+        }
+        return origExec(cmd);
+      };
+      try {
+        copyBtn.focus();
+        copyBtn.click();
+        await new Promise((r) => setTimeout(r, 30));
+        const okCopied = copyBtn.dataset.copied === 'true';
+        const okFocusRestored = document.activeElement === copyBtn;
+
+        delete copyBtn.dataset.copied;
+        copyBtn.textContent = 'Copy';
+        execReturn = false;
+        copyBtn.click();
+        await new Promise((r) => setTimeout(r, 30));
+        const rejectedFlashed = copyBtn.dataset.copied === 'true';
+        const toastTone = document.querySelector('#toast')?.getAttribute('data-tone');
+        return { captured, parentIsDialog, okCopied, okFocusRestored, rejectedFlashed, toastTone };
+      } finally {
+        document.execCommand = origExec;
+        if (savedClipboard) Object.defineProperty(navigator, 'clipboard', savedClipboard);
+      }
+    });
+    check(fallbackResult.captured === logLines.join('\n') && fallbackResult.parentIsDialog && fallbackResult.okCopied && fallbackResult.okFocusRestored,
+      `ux-r2 plugins: fallback copyText inside modal dialog must copy text from dialog host and restore focus ${JSON.stringify(fallbackResult)}`);
+    check(!fallbackResult.rejectedFlashed && fallbackResult.toastTone === 'error',
+      `ux-r2 plugins: failed execCommand('copy') must not flash Copied and must show error toast ${JSON.stringify(fallbackResult)}`);
     await logsDialog.getByRole('button', { name: 'Close', exact: true }).click();
+
+    // Concurrent initial load vs Refresh race: slower initial response must not overwrite newer Refresh.
+    let releaseStale;
+    const staleGate = new Promise((resolve) => { releaseStale = resolve; });
+    let raceCall = 0;
+    await page.route(`${DASHBOARD}/api/plugins/acme.proc/logs`, async (route) => {
+      raceCall += 1;
+      if (raceCall === 1) {
+        await staleGate;
+        return route.fulfill({ json: { id: 'acme.proc', lines: ['stale initial line'] } });
+      }
+      return route.fulfill({ json: { id: 'acme.proc', lines: ['fresh refreshed line'] } });
+    });
+    await procRow.locator('[data-plugin-action="logs"]').click();
+    const raceDialog = page.locator('dialog.plugin-logs[open]');
+    await raceDialog.waitFor({ timeout: 6000 });
+    await raceDialog.locator('[data-plugin-logs-action="refresh"]').click();
+    await raceDialog.locator('.plugin-logs__output').waitFor({ state: 'visible', timeout: 5000 });
+    releaseStale();
+    await page.waitForTimeout(200);
+    const raceText = await raceDialog.locator('.plugin-logs__output').textContent();
+    check(raceText === 'fresh refreshed line',
+      `ux-r2 plugins: stale initial log load must not overwrite newer Refresh output, got ${JSON.stringify(raceText)}`);
+    await raceDialog.getByRole('button', { name: 'Close', exact: true }).click();
 
     // Approval dialog: must not pre-focus Cancel, must keep single OS permissions warning.
     await procRow.getByRole('button', { name: /Review/ }).click();
