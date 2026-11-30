@@ -50,7 +50,7 @@ import {
   const runAppUpdate = createAppUpdater({ pending: state.pending, requestJson, notify, errorText, setBusy });
   const checkAppUpdates = createUpdateChecker({
     pending: state.pending, requestJson, notify, errorText, setBusy,
-    onUpdateAvailable: (update) => { storageSet(UPDATE_DISMISSED_KEY, ''); applyUpdateNotice(update, '', { force: true }); },
+    onUpdateAvailable: (update) => { if (typeof update?.version !== 'string' || !update.version.trim()) return; storageSet(UPDATE_DISMISSED_KEY, ''); applyUpdateNotice(update, '', { force: true }); },
   });
 
   function storageGet(key) {

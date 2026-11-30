@@ -85,6 +85,19 @@ export function createAppUpdater({ pending, requestJson, notify, errorText, setB
   };
 }
 
+function normalizeCheckedUpdate(result, status) {
+  const raw = result?.update && typeof result.update === 'object' ? result.update : result;
+  const version = typeof raw?.version === 'string' ? raw.version.trim() : '';
+  if (!version) return null;
+  const releaseUrl = raw.release_url ?? raw.releaseUrl ?? result?.release_url ?? result?.releaseUrl;
+  return {
+    ...raw,
+    version,
+    major: raw.major === true || status === 'majorAvailable',
+    ...(releaseUrl !== undefined ? { release_url: releaseUrl } : {}),
+  };
+}
+
 export function createUpdateChecker({ pending, requestJson, notify, errorText, setBusy, onUpdateAvailable }) {
   return async function checkAppUpdates(button) {
     if (pending.has('check-updates')) return;
@@ -97,14 +110,15 @@ export function createUpdateChecker({ pending, requestJson, notify, errorText, s
         notify('vosu is already up to date.', 'info');
       } else if (status === 'managedExternally') {
         notify('Updates are managed externally.', 'info');
+      } else if (status === 'noFiles') {
+        notify('No update package found for this platform.', 'warn', 5000);
       } else if (status === 'available' || status === 'majorAvailable') {
-        if (result.update && typeof result.update === 'object') {
-          const update = {
-            ...result.update,
-            major: result.update.major === true || status === 'majorAvailable',
-          };
-          onUpdateAvailable?.(update);
+        const update = normalizeCheckedUpdate(result, status);
+        if (!update) {
+          notify('Could not check for updates: missing update version.', 'error', 5000);
+          return;
         }
+        onUpdateAvailable?.(update);
         notify('Update available.', 'info');
       } else if (status === 'error') {
         const message = typeof result.message === 'string' && result.message.trim()

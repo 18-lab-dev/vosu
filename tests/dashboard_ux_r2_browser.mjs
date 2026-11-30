@@ -459,6 +459,29 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     check(await page.locator('#toast').getAttribute('data-tone') === 'info',
       'ux-r2 check-updates: managedExternally must show info toast');
 
+    // noFiles
+    checkResponse = { status: 'noFiles' };
+    await checkBtn.click();
+    await page.waitForFunction(
+      () => document.querySelector('#toast .toast__message')?.textContent === 'No update package found for this platform.',
+      null, { timeout: 5000 },
+    );
+    check(await page.locator('#toast').getAttribute('data-tone') === 'warn',
+      'ux-r2 check-updates: noFiles must show warn toast');
+
+    // available without a valid version must show an error toast without clearing dismissed state or revealing banner.
+    await page.evaluate(() => window.localStorage.setItem('vosu.update-dismissed.v1', '2.1.0'));
+    checkResponse = { status: 'available', update: { version: '   ' } };
+    await checkBtn.click();
+    await page.waitForFunction(
+      () => document.querySelector('#toast')?.getAttribute('data-tone') === 'error'
+        && document.querySelector('#toast .toast__message')?.textContent?.includes('missing update version'),
+      null, { timeout: 5000 },
+    );
+    check(await page.locator('#update-notice').isHidden()
+      && await page.evaluate(() => window.localStorage.getItem('vosu.update-dismissed.v1') === '2.1.0'),
+      'ux-r2 check-updates: missing-version available must keep banner hidden and preserve dismissed version');
+
     // available
     checkResponse = { status: 'available', update: { version: '2.2.0', major: false } };
     await checkBtn.click();
@@ -476,10 +499,11 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     await checkBtn.click();
     await page.locator('#update-notice').waitFor({ state: 'visible', timeout: 5000 });
 
-    // majorAvailable
+    // majorAvailable (also verifies top-level version/releaseUrl normalization when result.update is absent)
     checkResponse = {
       status: 'majorAvailable',
-      update: { version: '3.0.0', major: true, release_url: 'https://github.com/18-lab-dev/vosu/releases/tag/v3.0.0' },
+      version: '3.0.0',
+      releaseUrl: 'https://github.com/18-lab-dev/vosu/releases/tag/v3.0.0',
     };
     await checkBtn.click();
     await page.waitForFunction(
@@ -487,8 +511,9 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
         && document.querySelector('#update-notice')?.dataset.major === 'true',
       null, { timeout: 5000 },
     );
-    check(await page.locator('#update-notice .update-notice__major').isVisible(),
-      'ux-r2 check-updates: majorAvailable must show the major update block');
+    check(await page.locator('#update-notice .update-notice__major').isVisible()
+      && await page.locator('#update-notice [data-role="release-url"]').getAttribute('href') === 'https://github.com/18-lab-dev/vosu/releases/tag/v3.0.0',
+      'ux-r2 check-updates: majorAvailable must show the major update block and release link');
 
     // error
     checkResponse = { status: 'error', message: 'GitHub API rate limit exceeded.' };
@@ -499,7 +524,7 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     );
     check(await page.locator('#toast').getAttribute('data-tone') === 'error',
       'ux-r2 check-updates: error status must show error toast');
-    check(checkRequests.length === 6 && checkRequests.every((req) => req.method === 'POST' && req.csrf.length > 0),
+    check(checkRequests.length === 8 && checkRequests.every((req) => req.method === 'POST' && req.csrf.length > 0),
       `ux-r2 check-updates: every check must POST /api/updater/check with X-Vosu-CSRF ${JSON.stringify(checkRequests)}`);
     report.uxR2.checkUpdates = { calls: checkRequests.length };
     await context.close();
