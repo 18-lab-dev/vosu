@@ -358,7 +358,8 @@ pub(super) fn start(
     // core runs, so a broker worker still answering an older generation's
     // request can never be mistaken for one of this endpoint's.
     let identity = NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed);
-    let mut threads = Vec::with_capacity(4);
+    let mut threads = Vec::with_capacity(2);
+    let mut stderr_drain = None;
     if let Some(buffer) = &logs {
         for (stream, pipe) in [(LogStream::Stdout, stdout), (LogStream::Stderr, stderr)] {
             if let Some(pipe) = pipe {
@@ -369,7 +370,11 @@ pub(super) fn start(
                     Arc::clone(buffer),
                     start.logger.clone(),
                 ) {
-                    Ok(handle) => threads.push(handle),
+                    Ok(completion) => {
+                        if stream == LogStream::Stderr {
+                            stderr_drain = Some(completion);
+                        }
+                    }
                     Err(error) => {
                         tracing::warn!(
                             plugin = %shared.plugin_id,
@@ -443,11 +448,15 @@ pub(super) fn start(
     match result {
         Ok(()) => Ok(Arc::new(endpoint)),
         Err(mut failure) => {
-            // Kill, reap, and join all threads (including stdio drains) BEFORE
-            // reading the captured stderr tail so any crash/panic/dlopen output
-            // flushed by the dying child is included.
+            // Kill, reap, and join the watcher/ring threads, then wait at most
+            // a short bounded window for the detached stderr drain to observe
+            // EOF so crash/panic/dlopen output is included without deadlocking
+            // if a grandchild inherited fd 2 and outlives the plugin host.
             lock(&endpoint.shared.state).phase = Phase::Gone;
             drop(endpoint);
+            if let Some(drain) = stderr_drain {
+                let _ = drain.wait_timeout(Duration::from_millis(50));
+            }
             if let Some(snippet) = logs
                 .as_ref()
                 .and_then(|buffer| buffer.stderr_tail_since(start_seq))
@@ -721,8 +730,8 @@ mod stdio_tests {
         writeln!(stderr_w, "fatal: aborting create").unwrap();
         drop(stdout_w);
         drop(stderr_w);
-        t_out.join().unwrap();
-        t_err.join().unwrap();
+        assert!(t_out.wait_timeout(Duration::from_secs(2)));
+        assert!(t_err.wait_timeout(Duration::from_secs(2)));
         let snippet = logs.stderr_tail_since(start_seq).unwrap();
         assert!(snippet.contains("libmissing.so.1"), "{snippet}");
         assert!(snippet.contains("fatal: aborting create"), "{snippet}");

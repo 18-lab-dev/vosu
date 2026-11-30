@@ -158,19 +158,30 @@ impl PluginManagement {
         snapshot
             .providers
             .retain(|provider| provider.id != current_id);
-        let debug_build = cfg!(debug_assertions);
+        // Pass `debug_build = false` to `load_development` so an edited
+        // manifest requesting `runtime = "in-process"` is refused BEFORE any
+        // shared library is `dlopen`'d in core, even in debug builds.
+        // (`load_official_test_fixture` already rejects `in-process` before
+        // opening any library.)
         let loaded = match plugin.trust {
             #[cfg(feature = "test-harness")]
             Trust::FixtureOfficial => crate::plugin::load_official_test_fixture(
                 &self.version,
                 &snapshot,
                 dir,
-                debug_build,
+                cfg!(debug_assertions),
             ),
-            _ => crate::plugin::load_development(&self.version, &snapshot, dir, debug_build),
+            _ => crate::plugin::load_development(&self.version, &snapshot, dir, false),
         };
         let reloaded = match loaded {
             Ok(loaded) => loaded,
+            Err(HostError::InProcessRefused { .. }) => {
+                return refusal(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_manifest",
+                    "cannot switch a running process plugin to in-process on restart",
+                );
+            }
             Err(error) => {
                 return refusal(
                     StatusCode::BAD_REQUEST,
@@ -196,14 +207,16 @@ impl PluginManagement {
                 "cannot switch a running process plugin to in-process on restart",
             );
         }
-        let started = self.host.restart_process_generation_with_plugin(
+        let (swapped, started) = self.host.restart_process_generation_with_plugin(
             plugin.instance,
             generation,
             reloaded.clone(),
         );
+        if swapped {
+            plugin.set_package(Package::of(&reloaded));
+        }
         match started {
             Ok(()) | Err(HostError::ProcessStartupFailed(_) | HostError::InstanceLost) => {
-                plugin.set_package(Package::of(&reloaded));
                 respond(StatusCode::OK, self.view(plugin, None))
             }
             Err(HostError::GenerationChanged) => generation_changed(),

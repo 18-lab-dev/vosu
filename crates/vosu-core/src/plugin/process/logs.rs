@@ -8,8 +8,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::logging::Logger;
 
@@ -146,24 +146,80 @@ impl ProcessLogStore {
     }
 }
 
-/// Spawns one lightweight reader thread that drains `pipe` line-by-line into
-/// `buffer` and forwards each line to the daemon logger tagged with `plugin_id`.
+/// Completion signal for a detached stdio drain thread.
+///
+/// Drain threads are intentionally detached (never joined unconditionally) so
+/// a subprocess that inherited fd 1/2 and outlives `vosu plugin-host` can
+/// never deadlock plugin teardown. Callers that want to capture a startup
+/// failure's stderr tail wait at most a short bounded timeout via
+/// [`Self::wait_timeout`].
+#[derive(Clone, Default)]
+pub(crate) struct DrainCompletion {
+    state: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl DrainCompletion {
+    fn mark_done(&self) {
+        let (lock, condvar) = &*self.state;
+        let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        *done = true;
+        condvar.notify_all();
+    }
+
+    /// Waits at most `timeout` for the drain thread to observe EOF and flush
+    /// all buffered lines. Returns `true` if the drain finished before the
+    /// deadline.
+    pub(crate) fn wait_timeout(&self, timeout: Duration) -> bool {
+        let (lock, condvar) = &*self.state;
+        let deadline = Instant::now() + timeout;
+        let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*done {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (guard, result) = condvar
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            done = guard;
+            if result.timed_out() {
+                return *done;
+            }
+        }
+        true
+    }
+}
+
+struct FinishOnDrop(DrainCompletion);
+
+impl Drop for FinishOnDrop {
+    fn drop(&mut self) {
+        self.0.mark_done();
+    }
+}
+
+/// Spawns one detached lightweight reader thread that drains `pipe`
+/// line-by-line into `buffer` and forwards each line to the daemon logger
+/// tagged with `plugin_id`.
 pub(crate) fn spawn_stdio_drain(
     plugin_id: String,
     stream: LogStream,
     pipe: std::fs::File,
     buffer: Arc<ProcessLogBuffer>,
     logger: Option<Logger>,
-) -> io::Result<JoinHandle<()>> {
+) -> io::Result<DrainCompletion> {
+    let completion = DrainCompletion::default();
+    let thread_completion = completion.clone();
     let thread_name = format!("vosu-plugin-{}", stream.as_str());
-    std::thread::Builder::new()
+    let _detached = std::thread::Builder::new()
         .name(thread_name)
         .spawn(move || {
+            let _finish = FinishOnDrop(thread_completion);
             drain_reader(pipe, |line| {
                 buffer.push(stream, &line);
                 forward_line(&plugin_id, stream, &line, logger.as_ref());
             });
-        })
+        })?;
+    Ok(completion)
 }
 
 fn forward_line(plugin_id: &str, stream: LogStream, line: &str, logger: Option<&Logger>) {

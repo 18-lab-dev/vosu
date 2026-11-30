@@ -216,3 +216,159 @@ impl ChannelChild {
         self.process.exit(status);
     }
 }
+
+#[cfg(test)]
+mod stdio_retire_tests {
+    use std::io::Write as _;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::super::super::super::control::Ready;
+    use super::super::super::super::frame::{FrameHeader, control as op};
+    use super::super::super::super::logs::ProcessLogBuffer;
+    use super::super::super::super::ring::PayloadBuffer;
+    use super::super::super::platform::Started;
+    use super::super::super::supervision::{self, Start};
+    use super::super::{ScriptedProcess, pair};
+    use crate::identity::PluginInstanceId;
+    use crate::plugin::execution::{InstanceLoss, LossState, PluginIngress};
+    use crate::plugin::host_services::PluginHostHandler;
+    use vosu_plugin_api::{Message, vosu_status};
+
+    struct NoopHandler;
+    impl PluginHostHandler for NoopHandler {
+        fn handle(
+            &self,
+            _instance: PluginInstanceId,
+            _message: Message,
+            _correlation_id: u64,
+        ) -> vosu_status {
+            vosu_status::VOSU_OK
+        }
+    }
+
+    fn pipe_file(reader: std::io::PipeReader) -> std::fs::File {
+        #[cfg(unix)]
+        {
+            std::fs::File::from(std::os::fd::OwnedFd::from(reader))
+        }
+        #[cfg(windows)]
+        {
+            std::fs::File::from(std::os::windows::io::OwnedHandle::from(reader))
+        }
+    }
+
+    #[test]
+    fn retire_does_not_hang_when_stdio_write_ends_stay_open() {
+        let (core, mut child) = pair();
+        let process = Arc::new(ScriptedProcess::default());
+        let (stdout_r, _stdout_w_held_open) = std::io::pipe().unwrap();
+        let (stderr_r, _stderr_w_held_open) = std::io::pipe().unwrap();
+        let logs = Arc::new(ProcessLogBuffer::default());
+        let id = PluginInstanceId::new(901);
+        let handler: Arc<dyn PluginHostHandler> = Arc::new(NoopHandler);
+        let start = Start {
+            generation: 1,
+            plugin_id: "acme.grandchild".into(),
+            create: Vec::new(),
+            deadline: Instant::now() + Duration::from_secs(5),
+            ingress: PluginIngress::new(id, Arc::clone(&handler)),
+            loss: InstanceLoss::new(id, LossState::new(), &handler),
+            sync_budget: Duration::from_millis(200),
+            logs: Some(logs),
+            logger: None,
+        };
+        let started = Started {
+            endpoint: core,
+            process: process.clone(),
+            stdout: Some(pipe_file(stdout_r)),
+            stderr: Some(pipe_file(stderr_r)),
+        };
+        let supervising = std::thread::spawn(move || supervision::start(started, start));
+        let mut buffer = PayloadBuffer::new();
+        let header = child
+            .receiver
+            .recv_until(&mut buffer, Some(Instant::now() + Duration::from_secs(5)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(header.opcode, op::CREATE);
+        let ready = Ready {
+            generation: 1,
+            struct_size: crate::plugin::execution::descriptor::descriptor_minimum() as u32,
+            abi_version: 1,
+        };
+        child
+            .sender
+            .send(
+                &FrameHeader {
+                    opcode: op::READY,
+                    flags: 0,
+                    correlation: 0,
+                },
+                &ready.encode(),
+            )
+            .unwrap();
+        let endpoint = supervising.join().unwrap().expect("child reached READY");
+
+        // Simulate a grandchild process still holding the write ends of stdout/stderr
+        // after the plugin host itself exits during destroy/retire.
+        process.exit(0);
+        let began = Instant::now();
+        let _ = endpoint.destroy(Duration::from_millis(200));
+        drop(endpoint);
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "retire hung while stdio write ends stayed open: {:?}",
+            began.elapsed()
+        );
+        // Keep the write ends alive past retire() to prove retire did not wait on them.
+        drop(_stdout_w_held_open);
+        drop(_stderr_w_held_open);
+    }
+
+    #[test]
+    fn startup_failure_does_not_hang_when_stderr_write_end_stays_open() {
+        let (core, _child) = pair();
+        let process = Arc::new(ScriptedProcess::default());
+        let (stderr_r, mut stderr_w_held_open) = std::io::pipe().unwrap();
+        let logs = Arc::new(ProcessLogBuffer::default());
+        writeln!(stderr_w_held_open, "dlopen: libboom.so missing").unwrap();
+        stderr_w_held_open.flush().unwrap();
+
+        let id = PluginInstanceId::new(902);
+        let handler: Arc<dyn PluginHostHandler> = Arc::new(NoopHandler);
+        let start = Start {
+            generation: 1,
+            plugin_id: "acme.crash_grandchild".into(),
+            create: Vec::new(),
+            deadline: Instant::now() + Duration::from_secs(5),
+            ingress: PluginIngress::new(id, Arc::clone(&handler)),
+            loss: InstanceLoss::new(id, LossState::new(), &handler),
+            sync_budget: Duration::from_millis(200),
+            logs: Some(logs),
+            logger: None,
+        };
+        let started = Started {
+            endpoint: core,
+            process: process.clone(),
+            stdout: None,
+            stderr: Some(pipe_file(stderr_r)),
+        };
+        process.exit(1);
+        let began = Instant::now();
+        let err = supervision::start(started, start)
+            .err()
+            .expect("exited child must fail startup");
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "startup failure teardown hung while stderr write end stayed open: {:?}",
+            began.elapsed()
+        );
+        assert!(
+            err.message.contains("dlopen: libboom.so missing"),
+            "expected stderr tail snippet in startup failure, got: {}",
+            err.message
+        );
+        drop(stderr_w_held_open);
+    }
+}

@@ -983,3 +983,5 @@ async fn open_root_and_rescan_endpoints_create_folder_and_discover_new_tools() {
 
     bounded!(registry.shutdown());
 }
+
+mod catalog_discovery;

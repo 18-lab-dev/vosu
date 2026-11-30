@@ -253,7 +253,7 @@ impl PluginHost {
     /// resets the crash window and the `failed` latch, cancels any delay,
     /// tears a running generation down, and starts a new generation.
     pub fn restart_process_instance(&self, id: PluginInstanceId) -> Result<(), HostError> {
-        self.restart(id, None, None)
+        self.restart(id, None)
     }
 
     /// The management restart (§7.6): [`Self::restart_process_instance`]
@@ -264,31 +264,49 @@ impl PluginHost {
         id: PluginInstanceId,
         generation: u64,
     ) -> Result<(), HostError> {
-        self.restart(id, Some(generation), None)
+        self.restart(id, Some(generation))
     }
 
     /// Management restart that also refreshes the supervisor's `LoadedPlugin`
     /// template atomically with the generation check (used when reloading a
     /// local/development plugin's `manifest.toml` from disk).
+    ///
+    /// Returns `(template_swapped, result)` so the caller can keep its
+    /// `ManagedPlugin` metadata synchronized whenever the supervisor template
+    /// was replaced — including when a subsequent teardown/start step fails —
+    /// while leaving it untouched on pre-swap refusals (`Busy`,
+    /// `GenerationChanged`, `ShuttingDown`, `UnknownInstance`).
     pub fn restart_process_generation_with_plugin(
         &self,
         id: PluginInstanceId,
         generation: u64,
         plugin: LoadedPlugin,
-    ) -> Result<(), HostError> {
-        self.restart(id, Some(generation), Some(plugin))
+    ) -> (bool, Result<(), HostError>) {
+        let (template, guard) =
+            match self
+                .supervisor
+                .manual_restart_with_plugin(id, Some(generation), Some(plugin))
+            {
+                Ok(started) => started,
+                Err(refused) => return (false, Err(restart_refused(id, refused))),
+            };
+        (true, self.finish_restart(id, &template, guard))
     }
 
-    fn restart(
-        &self,
-        id: PluginInstanceId,
-        expected: Option<u64>,
-        updated_plugin: Option<LoadedPlugin>,
-    ) -> Result<(), HostError> {
+    fn restart(&self, id: PluginInstanceId, expected: Option<u64>) -> Result<(), HostError> {
         let (template, guard) = self
             .supervisor
-            .manual_restart_with_plugin(id, expected, updated_plugin)
+            .manual_restart_with_plugin(id, expected, None)
             .map_err(|refused| restart_refused(id, refused))?;
+        self.finish_restart(id, &template, guard)
+    }
+
+    fn finish_restart(
+        &self,
+        id: PluginInstanceId,
+        template: &crate::plugin::process::supervisor::Template,
+        guard: crate::plugin::process::supervisor::StartGuard,
+    ) -> Result<(), HostError> {
         if let Some(Err(error)) = self.stop_live(id) {
             tracing::warn!(?id, %error, "the running generation needed a kill before the manual restart");
         }
@@ -304,7 +322,7 @@ impl PluginHost {
             );
             return Err(error);
         }
-        self.run_start(id, &template, guard, false)
+        self.run_start(id, template, guard, false)
     }
 
     /// The supervised state of process instance `id`, for the management

@@ -985,3 +985,6 @@ async fn dev_plugin_restart_reloads_manifest_from_disk_and_rejects_invalid_edits
         fixture.shutdown().await;
     });
 }
+
+#[path = "plugin_management_reload.rs"]
+mod reload;

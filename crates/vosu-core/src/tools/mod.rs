@@ -585,9 +585,16 @@ impl ToolRegistry {
             tracing::error!(%error, "tool discovery paused until replacement recovery succeeds");
             return;
         }
+        struct Scanned {
+            path: PathBuf,
+            candidate: Found,
+            source: &'static str,
+            inactive_fixture: bool,
+            dir_matches_id: bool,
+        }
         let mut found = BTreeMap::<String, Arc<Entry>>::new();
-        for (root, source) in &self.roots {
-            let paths = if *source == "dev" {
+        for (root, root_source) in &self.roots {
+            let paths = if *root_source == "dev" {
                 vec![root.clone()]
             } else {
                 let mut dirs: Vec<PathBuf> = fs::read_dir(root)
@@ -604,10 +611,11 @@ impl ToolRegistry {
                 dirs.sort();
                 dirs
             };
+            let mut scanned = Vec::with_capacity(paths.len());
             for path in paths {
                 let mut candidate = inspect(&path, &self.version);
                 // A user-root directory with neither manifest nor index.html is not a tool.
-                if *source != "dev"
+                if *root_source != "dev"
                     && candidate.manifest.is_none()
                     && !candidate.legacy
                     && candidate.error.as_deref() == Some("manifest.toml: not found")
@@ -615,13 +623,15 @@ impl ToolRegistry {
                     continue;
                 }
                 let id = candidate.id.clone();
-                let catalog_managed = *source == "user"
+                let dir_matches_id =
+                    *root_source == "dev" || path.file_name().and_then(|v| v.to_str()) == Some(&id);
+                let catalog_has_id = *root_source == "user"
                     && self.catalog.as_ref().is_some_and(|store| {
                         store
                             .map_record(PackageKind::Tool, &id, |_| true)
                             .unwrap_or(false)
                     });
-                let (source, inactive_fixture) = if *source == "user" {
+                let (source, inactive_fixture) = if *root_source == "user" && dir_matches_id {
                     self.catalog
                         .as_ref()
                         .and_then(|store| {
@@ -636,14 +646,38 @@ impl ToolRegistry {
                             }
                         })
                 } else {
-                    (*source, false)
+                    (*root_source, false)
                 };
-                if catalog_managed
-                    && candidate.error.is_none()
-                    && path.file_name().and_then(|v| v.to_str()) != Some(&id)
-                {
+                if catalog_has_id && !dir_matches_id && candidate.error.is_none() {
                     candidate.error = Some("directory name must equal manifest id".into());
                 }
+                scanned.push(Scanned {
+                    path,
+                    candidate,
+                    source,
+                    inactive_fixture,
+                    dir_matches_id,
+                });
+            }
+            // Prefer valid entries and canonical (`dir_name == manifest.id`)
+            // folders so a drop-in folder sorting earlier alphabetically can
+            // never shadow a catalog-managed or canonical tool of the same id.
+            scanned.sort_by(|a, b| {
+                (a.candidate.error.is_some(), !a.dir_matches_id, &a.path).cmp(&(
+                    b.candidate.error.is_some(),
+                    !b.dir_matches_id,
+                    &b.path,
+                ))
+            });
+            for Scanned {
+                path,
+                mut candidate,
+                source,
+                inactive_fixture,
+                ..
+            } in scanned
+            {
+                let id = candidate.id.clone();
                 let mut key = id.clone();
                 if let Some(prior) = found.get(&id) {
                     if prior.source == "dev" && source != "dev" {
@@ -690,16 +724,17 @@ impl ToolRegistry {
                 );
             }
         }
-        let replaced: Vec<Arc<Entry>> = {
+        let (replaced, current): (Vec<Arc<Entry>>, Vec<Arc<Entry>>) = {
             let mut entries = self.entries.lock();
             let replaced = entries
                 .values()
                 .filter(|entry| !found.values().any(|e| Arc::ptr_eq(e, entry)))
                 .cloned()
                 .collect();
+            let current = found.values().cloned().collect();
             *entries = found;
             self.topology_generation.fetch_add(1, Ordering::AcqRel);
-            replaced
+            (replaced, current)
         };
         for entry in &replaced {
             // A replaced or removed package's sessions, codes and lease die
@@ -707,6 +742,13 @@ impl ToolRegistry {
             entry.package.revoke();
             self.codes.lock().retain(|_, code| code.tool != entry.id);
             self.invalidate(|_, session| session.is(entry));
+        }
+        for entry in &current {
+            // Trust or enable state can change outside this entry's on-disk
+            // fingerprint (for example revoking trust on its catalog source).
+            if entry.error.is_none() && !self.enabled_and_trusted(entry) {
+                self.invalidate_tool(&entry.id);
+            }
         }
         drop(_gate);
         self.publish();
