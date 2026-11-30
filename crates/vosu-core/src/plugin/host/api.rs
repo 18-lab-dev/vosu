@@ -45,6 +45,9 @@ impl ApiStateHost for ApiHost {
     ) -> Result<ApiSubscription, ApiError> {
         self.host()?.api_subscribe(target, plan)
     }
+    fn schemas(&self) -> Result<serde_json::Map<String, serde_json::Value>, ApiError> {
+        self.host()?.api_schemas()
+    }
 }
 struct ApiUnsubscribe {
     host: Weak<PluginHost>,
@@ -142,6 +145,14 @@ impl PluginHost {
             })
             .collect();
         StateValue::Object(Arc::new(StateObject::new(values)))
+    }
+
+    pub(crate) fn api_schemas(
+        &self,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, ApiError> {
+        self.api_check_open()?;
+        let registry = self.state.registry.read().unwrap();
+        Ok(registry.schema_documents())
     }
 
     pub(crate) fn api_sessions(&self) -> Result<Vec<StateValue>, ApiError> {

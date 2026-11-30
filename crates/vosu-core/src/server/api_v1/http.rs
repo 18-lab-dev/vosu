@@ -5,6 +5,17 @@ use crate::{
 };
 use axum::{http::StatusCode, response::Response};
 
+pub(super) fn schema(source: &ApiStateSource) -> Response {
+    let namespaces = match source.schemas() {
+        Ok(namespaces) => namespaces,
+        Err(e) => return source_error(e),
+    };
+    let body = serde_json::json!({ "namespaces": namespaces })
+        .to_string()
+        .into_bytes();
+    json(StatusCode::OK, body)
+}
+
 pub(super) fn sessions(source: &ApiStateSource) -> Response {
     let values = match source.sessions() {
         Ok(values) => values,

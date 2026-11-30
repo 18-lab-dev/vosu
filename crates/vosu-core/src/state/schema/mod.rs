@@ -61,9 +61,8 @@ pub enum SchemaOwner {
     Plugin(Arc<str>),
 }
 
-/// One namespace's compiled schema: lane table and `x-visibility` subtrees
-/// extracted by the walker, not the raw JSON Schema (which is never
-/// re-walked after load).
+/// One namespace's compiled schema: lane table, `x-visibility` subtrees, and
+/// parsed JSON Schema document for read-only introspection (`GET /api/v1/schema`).
 #[derive(Debug)]
 pub struct NamespaceSchema {
     pub namespace: Arc<str>,
@@ -74,6 +73,8 @@ pub struct NamespaceSchema {
     /// `x-visibility` pointers, e.g. `[Pointer::parse("/internal")]` for
     /// `vosu.osu`; empty for every other namespace in this freeze.
     hidden: Vec<Pointer>,
+    /// Original parsed JSON Schema document for live introspection.
+    document: Arc<Value>,
 }
 
 impl NamespaceSchema {
@@ -245,6 +246,20 @@ impl SchemaRegistry {
         self.namespaces.keys().map(AsRef::as_ref)
     }
 
+    /// Registered namespace JSON schemas, sorted by namespace name, for
+    /// read-only API v1 introspection (`GET /api/v1/schema`).
+    pub fn schema_documents(&self) -> serde_json::Map<String, Value> {
+        let mut names: Vec<&str> = self.namespaces.keys().map(AsRef::as_ref).collect();
+        names.sort_unstable();
+        let mut map = serde_json::Map::with_capacity(names.len());
+        for name in names {
+            if let Some(schema) = self.namespaces.get(name) {
+                map.insert(name.to_owned(), (*schema.document).clone());
+            }
+        }
+        map
+    }
+
     /// Union of every lane annotation in `ns` that overlaps `tokens` (MJ).
     /// An unknown namespace has no demand.
     pub fn lanes(&self, ns: &str, tokens: &[&str]) -> LaneBits {
@@ -281,12 +296,12 @@ impl SchemaRegistry {
         provenance: vosu_plugin_api::manifest::schema::SchemaProvenance,
         text: &str,
     ) -> Result<Arc<NamespaceSchema>, SchemaError> {
+        let root: Value =
+            serde_json::from_str(text).map_err(|e| SchemaError::Json(e.to_string()))?;
         let version;
         let expected_version = if let Some(expected) = expected_version {
             expected
         } else {
-            let root: Value =
-                serde_json::from_str(text).map_err(|e| SchemaError::Json(e.to_string()))?;
             version = root
                 .get("version")
                 .and_then(Value::as_str)
@@ -313,6 +328,7 @@ impl SchemaRegistry {
                 .iter()
                 .map(|pointer| Pointer::parse(pointer).expect("compiler returns valid pointers"))
                 .collect(),
+            document: Arc::new(root),
         });
         self.namespaces
             .insert(Arc::from(namespace), Arc::clone(&schema));

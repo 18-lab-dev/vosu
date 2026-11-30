@@ -33,11 +33,16 @@ pub(crate) trait ApiStateHost: Send + Sync {
         target: Option<SessionTarget>,
         plan: ApiPlan,
     ) -> Result<ApiSubscription, ApiError>;
+    fn schemas(&self) -> Result<serde_json::Map<String, serde_json::Value>, ApiError>;
 }
 
 #[derive(Clone)]
 pub struct ApiStateSource(pub(crate) Arc<dyn ApiStateHost>);
 impl ApiStateSource {
+    /// Registered state namespace JSON schemas (`GET /api/v1/schema`).
+    pub fn schemas(&self) -> Result<serde_json::Map<String, serde_json::Value>, ApiError> {
+        self.0.schemas()
+    }
     /// Identified summaries only, exactly the `vosu.client` public shape.
     pub fn sessions(&self) -> Result<Vec<StateValue>, ApiError> {
         self.0.sessions()

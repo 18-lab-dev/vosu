@@ -52,6 +52,38 @@ impl ActionRoutes {
         }
     }
 
+    /// Read-only metadata for all currently registered actions (`GET /api/v1/actions`).
+    /// Never exposes internal paths, instance ids, or secrets.
+    pub(super) fn list(&self) -> Response {
+        let actions: Vec<serde_json::Value> = self
+            .registry
+            .list()
+            .into_iter()
+            .map(|action| {
+                let session = match action.session {
+                    ActionSessionMode::None => "none",
+                    ActionSessionMode::Optional => "optional",
+                    ActionSessionMode::Required => "required",
+                };
+                serde_json::json!({
+                    "id": action.id,
+                    "version": action.version.to_string(),
+                    "title": action.title,
+                    "session": session,
+                    "cli": action.cli,
+                    "args_schema": *action.args_schema_json,
+                    "result_schema": *action.result_schema_json,
+                })
+            })
+            .collect();
+        super::error::json(
+            StatusCode::OK,
+            serde_json::json!({ "actions": actions })
+                .to_string()
+                .into_bytes(),
+        )
+    }
+
     pub(super) async fn create(
         &self,
         source: &ApiStateSource,

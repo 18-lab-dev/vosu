@@ -19,11 +19,18 @@ pub struct ActionDescriptor {
     pub cli: bool,
     pub args_schema: Arc<CompiledActionSchema>,
     pub result_schema: Arc<CompiledActionSchema>,
+    pub args_schema_json: Arc<serde_json::Value>,
+    pub result_schema_json: Arc<serde_json::Value>,
 }
 
 /// Only currently loaded action providers may be returned.
 pub trait ActionRegistry: Send + Sync {
     fn get(&self, action: &str) -> Option<Arc<ActionDescriptor>>;
+
+    /// All currently loaded actions, sorted by exact action id.
+    fn list(&self) -> Vec<Arc<ActionDescriptor>> {
+        Vec::new()
+    }
 }
 
 /// Live launch/grant check, consulted for every tool invocation.

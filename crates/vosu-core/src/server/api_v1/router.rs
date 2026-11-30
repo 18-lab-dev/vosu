@@ -23,6 +23,8 @@ pub struct ApiV1Router {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Route<'a> {
+    Schema,
+    Actions,
     Sessions,
     Session(&'a str),
     State(&'a str, Option<&'a str>),
@@ -46,6 +48,12 @@ fn classify(path: &str) -> Option<Route<'_>> {
         action_segments.next(),
         action_segments.next(),
     ) {
+        (Some("schema"), None, None, None, None) => {
+            return Some(Route::Schema);
+        }
+        (Some("actions"), None, None, None, None) => {
+            return Some(Route::Actions);
+        }
         (Some("actions"), Some(action), None, None, None) if !action.is_empty() => {
             return Some(Route::Action(None, action));
         }
@@ -200,16 +208,23 @@ impl ApiV1Router {
                 response
             };
         }
-        if matches!(route, Route::Sessions | Route::Session(_))
-            && request.uri().query().is_some_and(|query| !query.is_empty())
+        if matches!(
+            route,
+            Route::Schema | Route::Actions | Route::Sessions | Route::Session(_)
+        ) && request.uri().query().is_some_and(|query| !query.is_empty())
         {
             return error(
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
-                "Unexpected session query",
+                "Unexpected query parameter",
             );
         }
         match route {
+            Route::Schema => http::schema(&self.source),
+            Route::Actions => match &self.actions {
+                Some(actions) => actions.list(),
+                None => super::error::json(StatusCode::OK, b"{\"actions\":[]}".to_vec()),
+            },
             Route::Action(session, action) => match &self.actions {
                 Some(actions) => actions.create(&self.source, request, session, action).await,
                 None => error(
@@ -412,6 +427,8 @@ mod tests {
     use super::*;
     #[test]
     fn exact_routes_and_subscription_allowlist() {
+        assert_eq!(classify("/api/v1/schema"), Some(Route::Schema));
+        assert_eq!(classify("/api/v1/actions"), Some(Route::Actions));
         assert_eq!(classify("/api/v1/sessions"), Some(Route::Sessions));
         assert_eq!(
             classify("/api/v1/sessions/subscribe"),
@@ -446,6 +463,8 @@ mod tests {
             Some(Route::Skin("active", "a/b"))
         );
         for path in [
+            "/api/v1/schema/",
+            "/api/v1/actions/",
             "/api/v1/sessions/",
             "/api/v1/sessions/subscribe/",
             "/api/v1/sessions/id/subscribe/precise",

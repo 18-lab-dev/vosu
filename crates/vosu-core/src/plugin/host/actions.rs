@@ -82,6 +82,19 @@ impl ActionRegistry for PluginHost {
             .get(action)
             .cloned()
     }
+
+    fn list(&self) -> Vec<Arc<ActionDescriptor>> {
+        let instances = self.instances.lock().unwrap_or_else(|p| p.into_inner());
+        let state = self.action_state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut actions: Vec<_> = state
+            .descriptors
+            .values()
+            .filter(|action| matches!(instances.get(&action.provider), Some(InstanceSlot::Live(_))))
+            .cloned()
+            .collect();
+        actions.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        actions
+    }
 }
 
 impl PluginHost {
@@ -177,6 +190,14 @@ impl PluginHost {
                     ),
                     result_schema: Arc::clone(
                         &plugin.compiled_action_schemas()[&declaration.result_schema],
+                    ),
+                    args_schema_json: Arc::new(
+                        serde_json::from_str(&plugin.action_schemas()[&declaration.args_schema])
+                            .unwrap_or(Value::Null),
+                    ),
+                    result_schema_json: Arc::new(
+                        serde_json::from_str(&plugin.action_schemas()[&declaration.result_schema])
+                            .unwrap_or(Value::Null),
                     ),
                 }),
             );

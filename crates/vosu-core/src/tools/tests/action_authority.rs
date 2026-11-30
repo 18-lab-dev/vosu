@@ -31,6 +31,8 @@ impl Registry {
                 cli: false,
                 args_schema: Arc::clone(&schema),
                 result_schema: schema,
+                args_schema_json: Arc::new(serde_json::Value::Bool(true)),
+                result_schema_json: Arc::new(serde_json::Value::Bool(true)),
             }),
         );
     }

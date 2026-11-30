@@ -170,6 +170,8 @@ impl crate::actions::ActionRegistry for NonCli {
             cli: false,
             args_schema: schema.clone(),
             result_schema: schema,
+            args_schema_json: Arc::new(serde_json::Value::Bool(true)),
+            result_schema_json: Arc::new(serde_json::Value::Bool(true)),
         }))
     }
 }
