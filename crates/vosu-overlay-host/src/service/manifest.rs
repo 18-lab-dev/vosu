@@ -75,9 +75,12 @@ fn format_manifest_error(text: &str, error: &ValidationError) -> String {
     match span {
         Some(range) => {
             let (line, col) = line_col(text, range.start);
-            format!("manifest.toml (line {line}, col {col}): {detail}")
+            format!(
+                "manifest.toml (line {line}, col {col}): {detail} ({})",
+                error.rule
+            )
         }
-        None => format!("manifest.toml: {detail}"),
+        None => format!("manifest.toml: {detail} ({})", error.rule),
     }
 }
 
