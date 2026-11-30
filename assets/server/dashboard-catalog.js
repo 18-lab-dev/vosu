@@ -146,7 +146,7 @@ export function mountPluginAttention({ requestJson }) {
     if (pluginsResult.status === 'fulfilled' && Array.isArray(pluginsResult.value?.plugins)) {
       pluginsResult.value.plugins.forEach((plugin, idx) => {
         if (!plugin) return;
-        const key = plugin?.id ? `plugin:${plugin.id}` : `plugin-unnamed:${plugin?.name || idx}`;
+        const key = plugin?.id ? `plugin:${plugin.id}` : `plugin-unnamed:${idx}`;
         live.set(key, plugin);
       });
     }

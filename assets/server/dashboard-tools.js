@@ -229,18 +229,25 @@ export function mountTools({
   // valid installed tool and an invalid duplicate drop-in) render side-by-side
   // without overwriting each other or rebuilding DOM on every poll.
   function keyedTools(tools = state.tools) {
-    const seenIds = new Map();
+    const seenIds = new Set();
+    const usedKeys = new Set();
     return tools.map((view) => {
-      const count = seenIds.get(view.id) || 0;
-      seenIds.set(view.id, count + 1);
-      const key = count === 0 ? view.id : `${view.id}#${count}`;
-      return { key, view };
+      const isCanonical = !seenIds.has(view.id);
+      seenIds.add(view.id);
+      let key = view.id;
+      let count = 1;
+      while (usedKeys.has(key)) {
+        key = `${view.id}#${count}`;
+        count += 1;
+      }
+      usedKeys.add(key);
+      return { key, view, isCanonical };
     });
   }
 
   // Cards carry identity, status and the primary actions; everything else
   // (description, facts, maintenance actions) lives in Details.
-  function renderCard(view, key = view.id) {
+  function renderCard(view, key = view.id, isCanonical = true) {
     const name = view.name || view.id;
     const status = statusOf(view);
     const displayStatus = cardStatus(view);
@@ -300,7 +307,7 @@ export function mountTools({
         attrs: { href: '/plugins', 'data-tool-action': 'review-plugins', 'aria-label': `Review plugins for ${name}` },
       }));
     }
-    if (view.has_settings) {
+    if (view.has_settings && status !== 'invalid' && isCanonical) {
       actions.append(actionButton('Settings', 'settings', { describe: `Settings for ${name}` }));
     }
     actions.append(actionButton('Details', 'details', { describe: `Details for ${name}` }));
@@ -308,7 +315,7 @@ export function mountTools({
     return card;
   }
 
-  function detailsContent(view) {
+  function detailsContent(view, isCanonical = true) {
     const name = view.name || view.id;
     const status = statusOf(view);
     const legacy = view.status_detail === LEGACY_DETAIL;
@@ -336,7 +343,7 @@ export function mountTools({
       actions.append(actionButton('Disable', 'disable', { danger: true, describe: `Disable ${name}` }));
     }
     // Catalog-installed tools are uninstalled here, through a preview.
-    if (catalog.record('tool', view.id)) {
+    if (isCanonical && catalog.record('tool', view.id)) {
       actions.append(actionButton('Uninstall…', 'catalog-uninstall', { danger: true, describe: `Uninstall ${name}` }));
     }
     return [
@@ -351,12 +358,12 @@ export function mountTools({
     const current = open && keyedTools().find((entry) => entry.key === open.key);
     if (current && open.dialog.open) {
       open.signature = state.signatures.get(open.key);
-      open.body.replaceChildren(...detailsContent(current.view));
+      open.body.replaceChildren(...detailsContent(current.view, current.isCanonical));
     }
   }
 
   // One drawer, refreshed by polling while it is open.
-  function openDetails(view, key = view.id) {
+  function openDetails(view, key = view.id, isCanonical = true) {
     state.details?.dialog.close();
     const titleId = `tool-details-${key}`;
     const dialog = el('dialog', {
@@ -364,7 +371,7 @@ export function mountTools({
       attrs: { 'aria-labelledby': titleId, 'data-tool-id': view.id, 'data-tool-key': key },
     });
     const close = el('button', { className: 'v-btn v-btn--ghost v-btn--icon', text: '✕', attrs: { type: 'button', 'aria-label': 'Close details' } });
-    const body = el('div', { className: 'v-drawer__body' }, ...detailsContent(view));
+    const body = el('div', { className: 'v-drawer__body' }, ...detailsContent(view, isCanonical));
     dialog.append(el('header', { className: 'v-drawer__head' }, el('h3', { text: view.name || view.id, attrs: { id: titleId } }), close), body);
     close.addEventListener('click', () => dialog.close());
     dialog.addEventListener('click', handleAction);
@@ -447,12 +454,12 @@ export function mountTools({
     const entries = keyedTools();
     const seen = new Set();
     let previous = null;
-    for (const { key, view } of entries) {
+    for (const { key, view, isCanonical } of entries) {
       seen.add(key);
-      const signature = JSON.stringify([view, Boolean(catalog.record('tool', view.id))]);
+      const signature = JSON.stringify([view, isCanonical && Boolean(catalog.record('tool', view.id))]);
       let card = state.cards.get(key);
       if (!card || (state.signatures.get(key) !== signature && !state.pending.has(view.id))) {
-        const next = renderCard(view, key);
+        const next = renderCard(view, key, isCanonical);
         if (card) {
           const focused = card.contains(document.activeElement)
             ? (document.activeElement.dataset.toolAction ?? document.activeElement.getAttribute('href'))
@@ -481,7 +488,7 @@ export function mountTools({
     const current = open && entries.find((entry) => entry.key === open.key);
     if (current && open.dialog.open && state.signatures.get(open.key) !== open.signature) {
       open.signature = state.signatures.get(open.key);
-      open.body.replaceChildren(...detailsContent(current.view));
+      open.body.replaceChildren(...detailsContent(current.view, current.isCanonical));
     } else if (open && !current) open.dialog.close();
   }
 
@@ -605,12 +612,13 @@ export function mountTools({
       ? keyedTools().find((candidate) => candidate.key === key)
       : keyedTools().find((candidate) => candidate.view.id === id);
     if (!entry) return;
-    const { view } = entry;
+    const { view, isCanonical } = entry;
     const action = button.dataset.toolAction;
     if (action === 'launch') launch(button, view);
-    else if (action === 'details') openDetails(view, entry.key);
-    else if (action === 'settings') openToolSettings(view.id, view.name || view.id);
-    else if (action === 'catalog-uninstall') {
+    else if (action === 'details') openDetails(view, entry.key, isCanonical);
+    else if (action === 'settings' && isCanonical && statusOf(view) !== 'invalid') {
+      openToolSettings(view.id, view.name || view.id);
+    } else if (action === 'catalog-uninstall' && isCanonical) {
       const record = catalog.record('tool', view.id);
       if (record) catalog.uninstall(record, view.name || view.id);
     } else if (action in BUSY_LABELS) changeState(button, view, action);
