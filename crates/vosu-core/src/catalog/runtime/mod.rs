@@ -413,7 +413,7 @@ impl CatalogRuntime {
         let handoff = Arc::clone(&self.handoff);
         let executor = self.executor.clone();
         let offers = Arc::clone(&self.offers);
-        tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             let result = policy::apply(&fetch, installed.as_deref(), &pending, &live, change)
                 .inspect(|report| {
                     for id in &report.stop_process {
@@ -432,7 +432,11 @@ impl CatalogRuntime {
         })
         .await
         .map_err(|_| CatalogError::Worker)
-        .and_then(|result| result)
+        .and_then(|result| result);
+        if result.is_ok() {
+            self.handoff.rescan_web().await;
+        }
+        result
     }
 
     pub async fn set_private_network(

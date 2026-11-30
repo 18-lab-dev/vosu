@@ -825,3 +825,119 @@ async fn password_settings_never_reach_the_dashboard_or_the_tool_host() {
     assert_eq!(bounded!(read())["secrets"]["secret"], false);
     bounded!(host.shutdown());
 }
+
+#[tokio::test]
+async fn catalog_tool_from_trusted_user_source_is_trusted_automatically() {
+    use crate::catalog::install::{
+        InstallLayout, InstalledFor, InstalledKind, InstalledRecord, InstalledStore, RECORDS_FILE,
+    };
+    use crate::catalog::sources::{
+        SourceIdentity, SourceInput, SourceLifecycle, SourceStore, SourceStoreError,
+    };
+
+    struct NoopLifecycle;
+    impl SourceLifecycle for NoopLifecycle {
+        fn reconcile_sources(&self, _identities: &[String]) -> Result<(), SourceStoreError> {
+            Ok(())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let tools_dir = root.path().join("data");
+    let catalog_state = root.path().join("catalog");
+    let sources_dir = root.path().join("sources");
+    fs::create_dir_all(&catalog_state).unwrap();
+    put(&tools_dir, "cat-tool", "");
+    put(&tools_dir, "dropped-tool", "");
+
+    let user_source = SourceIdentity::parse("community/tools").unwrap().identity;
+    let sources = Arc::new(SourceStore::open(&sources_dir, Arc::new(NoopLifecycle)).unwrap());
+    sources
+        .replace(&[SourceInput {
+            source: user_source.as_str().to_owned(),
+            enabled: true,
+        }])
+        .unwrap();
+
+    // Write committed installed record for `cat-tool` from `community/tools`.
+    let record = InstalledRecord {
+        kind: InstalledKind::Tool,
+        id: "cat-tool".into(),
+        version: "1.0.0".into(),
+        source: user_source.clone(),
+        fixture: false,
+        target: "any".into(),
+        sha256: "a".repeat(64),
+        artifact: None,
+        process_digests: None,
+        approval: None,
+        installed_for: InstalledFor::Requested,
+    };
+    atomic_json(
+        &catalog_state.join(RECORDS_FILE),
+        &json!({"format": 1, "generation": 1, "records": [record]}),
+    )
+    .unwrap();
+    let layout = InstallLayout::new(
+        catalog_state.clone(),
+        catalog_state.join("plugins"),
+        tools_dir.clone(),
+        root.path().join("overlays"),
+        root.path().join("downloads"),
+    )
+    .unwrap();
+    let installed = Arc::new(InstalledStore::open(layout).unwrap());
+
+    let registry = bounded!(ToolRegistry::new(
+        root.path().join("config"),
+        tools_dir,
+        root.path().join("cache"),
+        ExtraRoots {
+            dev: Vec::new(),
+            catalog: Some(installed),
+        },
+        "http://127.0.0.1:25150".into(),
+        Some("http://127.0.0.1:25151".into()),
+        semver::Version::parse(FIXTURE_VERSION).unwrap(),
+    ))
+    .unwrap();
+    let sources_check = Arc::clone(&sources);
+    registry.set_trusted_source_check(Arc::new(move |identity| {
+        catalog::is_source_trusted(&sources_check, identity)
+    }));
+    registry.activate(None);
+
+    // Source is still untrusted: both catalog tool and dropped tool require trust.
+    assert_eq!(registry.status(&registry.entry("cat-tool").unwrap()).0, "untrusted");
+    assert_eq!(
+        registry.status(&registry.entry("dropped-tool").unwrap()).0,
+        "untrusted"
+    );
+
+    // Mark the catalog source trusted: catalog tool becomes running automatically,
+    // while unmanaged dropped tool still requires its single explicit trust click.
+    sources.set_trust(&user_source, true).unwrap();
+    bounded!(registry.rescan());
+    let cat_entry = registry.entry("cat-tool").unwrap();
+    assert!(registry.trusted(&cat_entry));
+    assert_eq!(registry.status(&cat_entry).0, "running");
+    assert_eq!(
+        post(&registry, "/api/tools/cat-tool/launch", b"")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        registry.status(&registry.entry("dropped-tool").unwrap()).0,
+        "untrusted"
+    );
+
+    // Revoking trust on the catalog source immediately untrusts the tool again.
+    sources.set_trust(&user_source, false).unwrap();
+    bounded!(registry.rescan());
+    let cat_entry = registry.entry("cat-tool").unwrap();
+    assert!(!registry.trusted(&cat_entry));
+    assert_eq!(registry.status(&cat_entry).0, "untrusted");
+
+    bounded!(registry.shutdown());
+}

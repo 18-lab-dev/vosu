@@ -34,6 +34,19 @@ pub(super) fn installed_source(record: &InstalledRecord) -> (&'static str, bool)
     }
 }
 
+/// Whether `identity` is currently marked `trusted: true` in the catalog's
+/// source settings store (`catalog-source-settings.json`).
+pub fn is_source_trusted(
+    sources: &crate::catalog::sources::SourceStore,
+    identity: &SourceIdentity,
+) -> bool {
+    sources.snapshot().is_ok_and(|(_, records)| {
+        records
+            .iter()
+            .any(|record| record.identity == *identity && record.trusted)
+    })
+}
+
 pub(super) fn record_source(state: &mut Saved, source: &str) {
     if state.catalog_source.as_deref() != Some(source) {
         state.trusted = false;

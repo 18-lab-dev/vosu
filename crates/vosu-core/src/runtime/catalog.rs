@@ -450,6 +450,15 @@ impl CatalogComposition {
         tools.set_update_source(Arc::new(move |id: &str| {
             update_available(&runtime, PackageKind::Tool, id)
         }));
+        if let Some(fetch) = self.runtime.fetch().cloned() {
+            tools.set_trusted_source_check(Arc::new(move |identity| {
+                fetch.sources().snapshot().is_ok_and(|(_, records)| {
+                    records
+                        .iter()
+                        .any(|record| record.identity == *identity && record.trusted)
+                })
+            }));
+        }
         let _ = self.handoff.tools.set(tools);
     }
 

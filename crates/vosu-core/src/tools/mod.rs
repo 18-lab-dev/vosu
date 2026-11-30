@@ -126,11 +126,19 @@ pub struct ToolRegistry {
     /// `ToolView.update_available` for a catalog-installed tool (M7 D1);
     /// unset (no update) until the catalog composition attaches it.
     updates: std::sync::OnceLock<UpdateSource>,
+    /// Catalog source trust check, used to treat tools installed from a
+    /// source the user already marked `trusted: true` as trusted automatically.
+    trusted_sources: std::sync::OnceLock<TrustedSourceCheck>,
 }
 
 /// Whether a newer installable version of the installed tool `id` is
 /// listed by its own catalog source.
 pub type UpdateSource = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Whether a catalog source identity is currently marked `trusted: true` in
+/// the catalog source settings store.
+pub type TrustedSourceCheck =
+    Arc<dyn Fn(&crate::catalog::sources::SourceIdentity) -> bool + Send + Sync>;
 
 pub fn secret() -> io::Result<String> {
     use std::fmt::Write as _;
@@ -349,6 +357,7 @@ impl ToolRegistry {
             cancel: CancellationToken::new(),
             watcher: Mutex::new(None),
             updates: std::sync::OnceLock::new(),
+            trusted_sources: std::sync::OnceLock::new(),
         });
         registry.recover_replacement().map_err(io::Error::other)?;
         registry.rescan().await;
@@ -358,6 +367,24 @@ impl ToolRegistry {
     /// keeps the first source.
     pub fn set_update_source(&self, source: UpdateSource) {
         let _ = self.updates.set(source);
+    }
+    /// Attaches core's catalog source trust check so tools installed from a
+    /// source the user already marked `trusted: true` are trusted automatically.
+    pub fn set_trusted_source_check(&self, check: TrustedSourceCheck) {
+        if self.trusted_sources.set(check).is_ok() {
+            self.publish();
+        }
+    }
+    fn installed_from_trusted_source(&self, id: &str) -> bool {
+        let (Some(catalog), Some(check)) = (&self.catalog, self.trusted_sources.get()) else {
+            return false;
+        };
+        let Some(Some(source_id)) = catalog.map_record(PackageKind::Tool, id, |record| {
+            record.matches_fixture_source().then(|| record.source.clone())
+        }) else {
+            return false;
+        };
+        check(&source_id)
     }
     fn update_available(&self, id: &str) -> bool {
         self.updates.get().is_some_and(|source| source(id))
@@ -399,16 +426,24 @@ impl ToolRegistry {
     fn trusted(&self, entry: &Entry) -> bool {
         !entry.inactive_fixture
             && (entry.source != "user"
-                || self.saved.lock().get(&entry.id).is_some_and(|s| s.trusted))
+                || self.saved.lock().get(&entry.id).is_some_and(|s| s.trusted)
+                || self.installed_from_trusted_source(&entry.id))
     }
     fn enabled_and_trusted(&self, entry: &Entry) -> bool {
         if entry.legacy || entry.inactive_fixture {
             return false;
         }
-        let saved = self.saved.lock();
-        let state = saved.get(&entry.id);
-        let enabled = state.and_then(|s| s.enabled).unwrap_or(true);
-        let trusted = entry.source != "user" || state.is_some_and(|s| s.trusted);
+        let (enabled, locally_trusted) = {
+            let saved = self.saved.lock();
+            let state = saved.get(&entry.id);
+            (
+                state.and_then(|s| s.enabled).unwrap_or(true),
+                state.is_some_and(|s| s.trusted),
+            )
+        };
+        let trusted = entry.source != "user"
+            || locally_trusted
+            || self.installed_from_trusted_source(&entry.id);
         enabled && trusted
     }
     fn entry(&self, id: &str) -> Result<Arc<Entry>, String> {
