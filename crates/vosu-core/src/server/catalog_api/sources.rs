@@ -110,6 +110,10 @@ pub(super) fn list(inner: &Inner) -> ApiResult {
 
 pub(super) async fn replace(inner: &Inner, body: &[u8]) -> ApiResult {
     let Replacement { sources } = parse(body)?;
+    for input in &sources {
+        SourceIdentity::parse(input.source.clone())
+            .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.to_string()))?;
+    }
     let report = inner.runtime().replace_sources(sources).await?;
     let mut value = view(inner)?;
     value["revocation"] = revocation(&report);
