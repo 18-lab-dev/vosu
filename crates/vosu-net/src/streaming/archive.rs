@@ -518,7 +518,8 @@ fn extract_entries(
             return Err(NetworkError::Cancelled);
         }
         let mut entry = archive.by_index(index)?;
-        let enclosed = validate_zip_entry(entry.name(), entry.unix_mode())?;
+        let unix_mode = entry.unix_mode();
+        let enclosed = validate_zip_entry(entry.name(), unix_mode)?;
         claim_portable(&mut claimed, &enclosed, entry.is_dir())?;
         let entry_size = entry.size();
         let remaining = limits
@@ -585,6 +586,14 @@ fn extract_entries(
             return Err(NetworkError::UnsafeZip("truncated entry".into()));
         }
         expanded += copied;
+        #[cfg(unix)]
+        if unix_mode.is_some_and(|mode| (mode & 0o100) != 0) {
+            use std::os::unix::fs::PermissionsExt as _;
+            // Preserve owner-executable regular files via fchmod on the open
+            // descriptor with a fixed safe mode (never copying setuid, setgid,
+            // sticky, or group/world-write bits from archive metadata).
+            target.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        }
         target.sync_all()?;
     }
     Ok(directories)

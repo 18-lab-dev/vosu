@@ -25,7 +25,7 @@ owner operation or unit, in a later change to this file, with its receipt.
 | AF.4 coexistence | Owner | Each official repository keeps a `catalog.json` that points at frozen, independently packaged 1.x bytes ([section 2](#2-repositories-and-frozen-1x-sources)); support-window end decided later. |
 | AF.5 visibility | Owner | vosu-tools, vosulay, vosu-overlays and the quickstart release publicly when F ships; the day-0 contract is not amended. |
 | AF.6 uploads and exposure | Main (delegated) | Staged uploads, the exposure ledger and the demand-driven map-analysis timeline ([section 4](#4-actions-namespaces-and-exposure), [API v1](api-v1.md#staged-uploads-af6)). |
-| AF.7 vosulay runtime | Owner | The supervisor discovers and validates a separately installed vosulay runtime; it never elevates or installs a setuid helper ([section 6](#6-pins-toolchains-and-platforms)). |
+| AF.7 vosulay runtime | Owner (amended 2026-11-29) | vosu manages installing the `vosulay` runtime bundled inside the official `vosu.vosulay` plugin package (`runtime/`), relying on unprivileged user namespaces on Linux and native CEF sandboxing on Windows, with optional fallback to a separately installed system/installer/Scoop runtime when present or when Linux user namespaces are disabled; it never elevates or installs a setuid `chrome-sandbox` helper ([section 6](#6-pins-toolchains-and-platforms)). |
 | AF.8 vosulay data authority | Main (delegated) | The attached child subscribes to API v1 itself; private IPC carries lifecycle, configuration and editor intent only ([D16 amendment](implementation-plan.md#10-adopted-decisions-and-risks)). |
 | AF.9 SDK surface | Main (delegated) | Internal sync/bundled glue moves to a `publish = false` crate ([D11 amendment](implementation-plan.md#10-adopted-decisions-and-risks)). Implemented by F S0: `crates/vosu-plugin-internal`; `python scripts/sdk-package.py verify` checks the `.crate`. |
 | AF.10 package checker | Main (delegated) | `vosu-package-check`, an SDK example over the SDK validator ([catalog v2](catalog-v2.md#package-checker-af10)). Implemented by F S0; registry-context format 1 is documented in the example's `context.rs`. |
@@ -149,7 +149,12 @@ mutation needs one.
 - The M7 A7.5 install target is the `kind = "tool"` entry `vosulay-editor`
   in `18-lab-dev/vosulay`'s `catalog-v2.json`. The editor requires the
   supervisor's actions, so the normal install plan adds `vosu.vosulay`.
-  Installing the plugin does not install the vosulay runtime (AF.7).
+  Per the 2026-11-29 AF.7 owner amendment ([section 6](#6-pins-toolchains-and-platforms)),
+  the official `vosu.vosulay` plugin package bundles the `vosulay` runtime
+  under `runtime/` so vosu manages installing it without elevating or
+  installing a setuid `chrome-sandbox` helper (while optionally falling back
+  to a separately installed system/installer/Scoop runtime if present or when
+  Linux user namespaces are disabled).
 
 ### vosu-overlays and the quickstart
 
@@ -308,15 +313,20 @@ Rules:
   game session, broad process kill or VM restart.
 - **Public support.** The only supported game is osu!; daemon platforms are
   Windows x64 and Linux GNU x64.
-- **vosulay runtime prerequisite (AF.7).** The supervisor finds the vosulay
-  runtime installed through vosulay's own channels (its release installer or
-  archives, Winget, Scoop, AUR or distribution packages), validates the
-  executable and version it will launch, and reports an actionable
-  missing-runtime state otherwise. It never installs the runtime, never
-  creates or modifies a setuid `chrome-sandbox`, never elevates, never runs
-  CEF with `--no-sandbox`, and no catalog entry claims that unzipping a
-  package provisions the sandbox. A bundled runtime would need a separately
-  approved secure installer before catalog publication.
+- **vosulay runtime delivery and sandboxing (AF.7, amended 2026-11-29).**
+  The original 2026-11-24 AF.7 decision required a separately installed
+  vosulay runtime. By the **2026-11-29 owner amendment**, vosu manages
+  installing the `vosulay` runtime bundled inside the official `vosu.vosulay`
+  plugin package (`runtime/`), without ever elevating or installing a setuid
+  `chrome-sandbox` helper. Archive extraction safely preserves regular
+  owner-executable files (fixed `0o755`, never copying setuid, setgid,
+  sticky, or group/world-write bits); the runtime relies on unprivileged user
+  namespaces on Linux and native CEF sandboxing on Windows, and never runs
+  CEF with `--no-sandbox`. The supervisor validates the executable and
+  version it will launch and may optionally fall back to a separately
+  installed system, installer, Winget, Scoop, AUR, or distribution runtime if
+  present or when Linux user namespaces are disabled; otherwise it reports an
+  actionable missing-runtime or sandbox error state.
 
 ## 7. Version and tag lines
 
