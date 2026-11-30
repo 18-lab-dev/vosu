@@ -16,6 +16,40 @@ function interval(value) {
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
+function stringList(value) {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => text(item)).filter(Boolean);
+}
+
+function normalizeMigrationSummary(summary) {
+  if (!summary || typeof summary !== 'object') return null;
+  const disabledLegacyTools = stringList(summary.disabled_legacy_tools);
+  const pendingReplacements = stringList(summary.pending_replacements);
+  const migratedSources = Number.isInteger(summary.migrated_sources) && summary.migrated_sources > 0
+    ? summary.migrated_sources
+    : 0;
+  if (disabledLegacyTools.length === 0 && pendingReplacements.length === 0 && migratedSources === 0) {
+    return null;
+  }
+  return { disabledLegacyTools, pendingReplacements, migratedSources };
+}
+
+function migrationSummaryText(summary) {
+  const parts = [];
+  if (summary.migratedSources > 0) {
+    parts.push(`${summary.migratedSources} catalog ${summary.migratedSources === 1 ? 'source' : 'sources'} migrated`);
+  }
+  if (summary.disabledLegacyTools.length > 0) {
+    const label = summary.disabledLegacyTools.length === 1 ? 'disabled 1.x tool' : 'disabled 1.x tools';
+    parts.push(`${label}: ${summary.disabledLegacyTools.join(', ')}`);
+  }
+  if (summary.pendingReplacements.length > 0) {
+    const label = summary.pendingReplacements.length === 1 ? 'pending 2.0 replacement' : 'pending 2.0 replacements';
+    parts.push(`${label}: ${summary.pendingReplacements.join(', ')}`);
+  }
+  return `${parts.join(' · ')}.`;
+}
+
 // A summary is used only when every field the strip shows has its declared
 // type; anything else is treated as absent, never as zero or an empty game.
 export function sessionSummaries(payload) {
@@ -62,9 +96,10 @@ async function readSessions(overlayOrigin) {
   return sessionSummaries(await response.json());
 }
 
-export function mountDashboardStatus({ requestJson, overlayOrigin, installedCards, notify, onStatus }) {
+export function mountDashboardStatus({ requestJson, overlayOrigin, installedCards, notify, setBusy, errorText, onStatus }) {
   const header = document.querySelector('#attachment-status');
   if (!header) return;
+  const formatError = errorText ?? ((error) => (error instanceof Error ? error.message : String(error)));
   const clientCell = document.querySelector('[data-status-cell="client"]');
   const pollCell = document.querySelector('[data-status-cell="poll"]');
   const warningBanner = document.createElement('div');
@@ -72,8 +107,22 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
   warningBanner.className = 'capability-warning';
   warningBanner.setAttribute('role', 'status');
   warningBanner.hidden = true;
-  document.querySelector('#update-notice')?.after(warningBanner);
+  const updaterBanner = document.createElement('div');
+  updaterBanner.id = 'updater-warning';
+  updaterBanner.className = 'updater-warning';
+  updaterBanner.setAttribute('role', 'status');
+  updaterBanner.hidden = true;
+  const migrationBanner = document.createElement('div');
+  migrationBanner.id = 'migration-summary';
+  migrationBanner.className = 'migration-summary';
+  migrationBanner.setAttribute('role', 'status');
+  migrationBanner.hidden = true;
+  document.querySelector('#update-notice')?.after(warningBanner, updaterBanner, migrationBanner);
   let lastWarning = '';
+  let lastUpdaterWarning = '';
+  let dismissedUpdaterWarning = '';
+  let lastMigrationKey = '';
+  let dismissedMigrationKey = '';
   let timer = 0;
   let inFlight = false;
   function renderCapabilityWarning(warning) {
@@ -106,11 +155,111 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
         flashCopied(copy);
         notify?.('Copied `vosu --setup`.', 'success', 2600);
       } catch (error) {
-        notify?.(`Could not copy command: ${error instanceof Error ? error.message : String(error)}`, 'error');
+        notify?.(`Could not copy command: ${formatError(error)}`, 'error');
       }
     });
     warningBanner.replaceChildren(line, copy);
     warningBanner.hidden = false;
+  }
+  function renderUpdaterWarning(warning) {
+    const raw = text(warning);
+    if (!raw) {
+      dismissedUpdaterWarning = '';
+      if (lastUpdaterWarning) {
+        lastUpdaterWarning = '';
+        updaterBanner.replaceChildren();
+        updaterBanner.hidden = true;
+      }
+      return;
+    }
+    if (raw === dismissedUpdaterWarning || raw === lastUpdaterWarning) return;
+    lastUpdaterWarning = raw;
+    const line = document.createElement('p');
+    const title = document.createElement('strong');
+    title.textContent = 'Update warning: ';
+    line.append(title, document.createTextNode(raw));
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'button button--sm updater-warning__action';
+    clear.dataset.action = 'clear-updater-quarantine';
+    clear.textContent = 'Clear failed update';
+    let clearing = false;
+    clear.addEventListener('click', async () => {
+      if (clearing) return;
+      clearing = true;
+      setBusy?.(clear, true, 'Clearing…');
+      try {
+        await requestJson('/api/updater/clear-quarantine', { method: 'POST' });
+        dismissedUpdaterWarning = raw;
+        lastUpdaterWarning = '';
+        updaterBanner.replaceChildren();
+        updaterBanner.hidden = true;
+        notify?.('Cleared failed update notice.', 'success');
+      } catch (error) {
+        notify?.(`Could not clear failed update: ${formatError(error)}`, 'error', 5000);
+        setBusy?.(clear, false);
+      } finally {
+        clearing = false;
+      }
+    });
+    updaterBanner.replaceChildren(line, clear);
+    updaterBanner.hidden = false;
+  }
+  function renderMigrationSummary(rawSummary) {
+    const summary = normalizeMigrationSummary(rawSummary);
+    if (!summary) {
+      dismissedMigrationKey = '';
+      if (lastMigrationKey) {
+        lastMigrationKey = '';
+        migrationBanner.replaceChildren();
+        migrationBanner.hidden = true;
+      }
+      return;
+    }
+    const key = JSON.stringify(summary);
+    if (key === dismissedMigrationKey || key === lastMigrationKey) return;
+    lastMigrationKey = key;
+    const line = document.createElement('p');
+    const title = document.createElement('strong');
+    title.textContent = 'Imported from vosu 1.x: ';
+    line.append(title, document.createTextNode(migrationSummaryText(summary)));
+    const actions = document.createElement('div');
+    actions.className = 'migration-summary__actions';
+    const toolsLink = document.createElement('a');
+    toolsLink.className = 'button button--sm';
+    toolsLink.href = '/tools';
+    toolsLink.textContent = 'Open Tools';
+    const pluginsLink = document.createElement('a');
+    pluginsLink.className = 'button button--sm';
+    pluginsLink.href = '/plugins';
+    pluginsLink.textContent = 'Open Plugins';
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'button button--sm';
+    dismiss.dataset.action = 'dismiss-migration-summary';
+    dismiss.textContent = 'Dismiss';
+    let dismissing = false;
+    dismiss.addEventListener('click', async () => {
+      if (dismissing) return;
+      dismissing = true;
+      setBusy?.(dismiss, true, 'Dismissing…');
+      try {
+        await requestJson('/api/migration/dismiss', { method: 'POST' });
+        dismissedMigrationKey = key;
+        lastMigrationKey = '';
+        migrationBanner.replaceChildren();
+        migrationBanner.hidden = true;
+        notify?.('Migration summary dismissed.', 'info');
+      } catch (error) {
+        notify?.(`Could not dismiss migration summary: ${formatError(error)}`, 'error', 5000);
+        setBusy?.(dismiss, false);
+      } finally {
+        dismissing = false;
+      }
+    });
+    actions.append(toolsLink, pluginsLink, dismiss);
+    migrationBanner.replaceChildren(line, actions);
+    migrationBanner.hidden = false;
   }
   // Rewriting identical text would make some screen readers re-announce the
   // live region every two seconds.
@@ -135,6 +284,8 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
   }
   function render(status, sessions) {
     renderCapabilityWarning(status.capability_warning);
+    renderUpdaterWarning(status.updater_warning);
+    renderMigrationSummary(status.migration_summary);
     const instances = Array.isArray(status.instances) ? status.instances : [];
     if (status.available === false) {
       showUnavailable();

@@ -27,9 +27,11 @@
   color: var(--caution);
 }
 
-/* Global plugin attention strip and Linux capability permission notice. */
+/* Global plugin attention strip, capability notice, updater quarantine, and 1.x migration summary. */
 .plugin-attention,
-.capability-warning {
+.capability-warning,
+.updater-warning,
+.migration-summary {
   width: calc(100% - 2 * var(--gutter));
   max-width: calc(var(--max) - 2 * var(--gutter));
   margin: var(--space-3) auto 0;
@@ -42,7 +44,9 @@
   border-radius: var(--radius);
 }
 
-.capability-warning {
+.capability-warning,
+.updater-warning,
+.migration-summary {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-3);
@@ -50,23 +54,47 @@
   justify-content: space-between;
 }
 
-.capability-warning__copy {
+.migration-summary {
+  border-left-color: var(--note);
+}
+
+.capability-warning__copy,
+.updater-warning__action {
   flex: none;
 }
 
+.migration-summary__actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
 .plugin-attention[hidden],
-.capability-warning[hidden] {
+.capability-warning[hidden],
+.updater-warning[hidden],
+.migration-summary[hidden] {
   display: none;
 }
 
 .plugin-attention p,
-.capability-warning p {
+.capability-warning p,
+.updater-warning p,
+.migration-summary p {
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .plugin-attention strong,
-.capability-warning strong {
+.capability-warning strong,
+.updater-warning strong {
   color: var(--caution);
+}
+
+.migration-summary strong {
+  color: var(--note);
 }
 
 .plugin-attention__link {
