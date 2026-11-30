@@ -376,7 +376,10 @@ impl PluginManagement {
     }
 
     #[cfg(all(test, feature = "test-harness"))]
-    fn with_opener(mut self, opener: Arc<dyn crate::server::overlay_folders::FolderOpener>) -> Self {
+    fn with_opener(
+        mut self,
+        opener: Arc<dyn crate::server::overlay_folders::FolderOpener>,
+    ) -> Self {
         self.opener = opener;
         self
     }

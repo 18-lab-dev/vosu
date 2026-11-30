@@ -452,11 +452,7 @@ impl CatalogComposition {
         }));
         if let Some(fetch) = self.runtime.fetch().cloned() {
             tools.set_trusted_source_check(Arc::new(move |identity| {
-                fetch.sources().snapshot().is_ok_and(|(_, records)| {
-                    records
-                        .iter()
-                        .any(|record| record.identity == *identity && record.trusted)
-                })
+                crate::tools::is_source_trusted(fetch.sources(), identity)
             }));
         }
         let _ = self.handoff.tools.set(tools);

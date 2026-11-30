@@ -713,7 +713,11 @@ mod stdio_tests {
         )
         .unwrap();
         writeln!(stdout_w, "starting up").unwrap();
-        writeln!(stderr_w, "dlopen: libmissing.so.1: cannot open shared object").unwrap();
+        writeln!(
+            stderr_w,
+            "dlopen: libmissing.so.1: cannot open shared object"
+        )
+        .unwrap();
         writeln!(stderr_w, "fatal: aborting create").unwrap();
         drop(stdout_w);
         drop(stderr_w);

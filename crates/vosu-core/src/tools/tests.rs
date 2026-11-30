@@ -316,13 +316,14 @@ async fn actionable_manifest_errors_missing_manifest_hint_and_duplicate_id_prote
 
     // First copy discovered cleanly; second copy rejected as duplicate.
     assert_eq!(host.status(&host.entry("dup-tool").unwrap()).0, "untrusted");
-    let entries = host.entries.lock();
-    let duplicate = entries
-        .iter()
-        .find(|(k, _)| k.starts_with("dup-tool:duplicate-"))
-        .map(|(_, e)| e.clone())
-        .expect("duplicate tool id must be flagged");
-    drop(entries);
+    let duplicate = {
+        let entries = host.entries.lock();
+        entries
+            .iter()
+            .find(|(k, _)| k.starts_with("dup-tool:duplicate-"))
+            .map(|(_, e)| e.clone())
+            .expect("duplicate tool id must be flagged")
+    };
     assert_eq!(host.status(&duplicate).0, "invalid");
     assert!(
         host.status(&duplicate)
@@ -908,7 +909,10 @@ async fn catalog_tool_from_trusted_user_source_is_trusted_automatically() {
     registry.activate(None);
 
     // Source is still untrusted: both catalog tool and dropped tool require trust.
-    assert_eq!(registry.status(&registry.entry("cat-tool").unwrap()).0, "untrusted");
+    assert_eq!(
+        registry.status(&registry.entry("cat-tool").unwrap()).0,
+        "untrusted"
+    );
     assert_eq!(
         registry.status(&registry.entry("dropped-tool").unwrap()).0,
         "untrusted"
@@ -956,7 +960,8 @@ async fn open_root_and_rescan_endpoints_create_folder_and_discover_new_tools() {
     let root = tempfile::tempdir().unwrap();
     let registry = bounded!(host(root.path(), Vec::new()));
     let opener = Arc::new(RecordingOpener::default());
-    registry.set_opener(Arc::clone(&opener) as Arc<dyn crate::server::overlay_folders::FolderOpener>);
+    registry
+        .set_opener(Arc::clone(&opener) as Arc<dyn crate::server::overlay_folders::FolderOpener>);
 
     // Remove the tools root to confirm open-root recreates it before opening.
     let tools_dir = root.path().join("data");
@@ -966,7 +971,7 @@ async fn open_root_and_rescan_endpoints_create_folder_and_discover_new_tools() {
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(bounded!(value(response)), json!({"ok": true}));
     assert!(tools_dir.is_dir());
-    assert_eq!(opener.0.lock().as_slice(), &[tools_dir.clone()]);
+    assert_eq!(opener.0.lock().as_slice(), std::slice::from_ref(&tools_dir));
 
     // Drop a new tool and trigger POST /api/tools/rescan.
     put(&tools_dir, "fresh-drop", "");

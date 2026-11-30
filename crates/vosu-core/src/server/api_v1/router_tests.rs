@@ -229,7 +229,7 @@ async fn api_v1_schema_and_actions_introspection_return_metadata_without_credent
         let descriptor = Arc::new(crate::actions::ActionDescriptor {
             id: "acme.demo.search".into(),
             version: semver::Version::new(1, 2, 0),
-            provider: crate::identity::PluginInstanceId::new(9001),
+            provider: crate::plugin::PluginInstanceId::new(9001),
             provider_id: "acme.demo".into(),
             title: "Search".into(),
             session: vosu_plugin_api::ActionSessionMode::Optional,

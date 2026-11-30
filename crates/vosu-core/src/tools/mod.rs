@@ -39,6 +39,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use vosu_plugin_api::manifest::PackageKind;
 
+pub use catalog::is_source_trusted;
 pub use view::ToolHostViews;
 
 #[cfg(test)]
@@ -387,7 +388,9 @@ impl ToolRegistry {
             return false;
         };
         let Some(Some(source_id)) = catalog.map_record(PackageKind::Tool, id, |record| {
-            record.matches_fixture_source().then(|| record.source.clone())
+            record
+                .matches_fixture_source()
+                .then(|| record.source.clone())
         }) else {
             return false;
         };

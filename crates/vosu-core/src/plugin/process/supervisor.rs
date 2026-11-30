@@ -408,6 +408,7 @@ impl Supervisor {
     /// delay, and starts a new generation whatever the phase, unless one
     /// is already starting. With `expected`, refuses unless that is still
     /// the current generation, checked under the same lock that acts.
+    #[cfg(test)]
     pub fn manual_restart(
         self: &Arc<Self>,
         id: PluginInstanceId,

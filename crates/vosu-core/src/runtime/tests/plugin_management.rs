@@ -891,9 +891,18 @@ async fn plugins_open_root_creates_local_plugins_dir_and_opens_it() {
             ),
         );
         assert!(!local_plugins.exists());
-        let (status, body) = send(&management, Method::POST, "/api/plugins/open-root", Value::Null).await;
+        let (status, body) = send(
+            &management,
+            Method::POST,
+            "/api/plugins/open-root",
+            Value::Null,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({"ok": true}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"ok": true})
+        );
         assert!(local_plugins.is_dir());
         assert_eq!(opener.0.lock().unwrap().as_slice(), &[local_plugins]);
 
@@ -907,7 +916,13 @@ async fn dev_plugin_restart_reloads_manifest_from_disk_and_rejects_invalid_edits
     vosu_proptest::bounded!(async {
         let fixture = fixture().await;
         // Approve and start the initial generation.
-        let (status, body) = send(&fixture.management, Method::GET, "/api/plugins", Value::Null).await;
+        let (status, body) = send(
+            &fixture.management,
+            Method::GET,
+            "/api/plugins",
+            Value::Null,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let list: Value = serde_json::from_str(&body).unwrap();
         let entry = list["plugins"]
@@ -949,7 +964,10 @@ async fn dev_plugin_restart_reloads_manifest_from_disk_and_rejects_invalid_edits
             .replacen("version = '1.0.0'", "version = '1.2.0'", 1)
             .replacen("version = \"1.0.0\"", "version = \"1.2.0\"", 1)
             .replacen("version='1.0.0'", "version='1.2.0'", 1);
-        assert_ne!(updated, original, "fixture manifest must change: {original}");
+        assert_ne!(
+            updated, original,
+            "fixture manifest must change: {original}"
+        );
         std::fs::write(&manifest_path, &updated).unwrap();
         let (status, body) = send(
             &fixture.management,

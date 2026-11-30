@@ -156,12 +156,14 @@ pub(crate) fn spawn_stdio_drain(
     logger: Option<Logger>,
 ) -> io::Result<JoinHandle<()>> {
     let thread_name = format!("vosu-plugin-{}", stream.as_str());
-    std::thread::Builder::new().name(thread_name).spawn(move || {
-        drain_reader(pipe, |line| {
-            buffer.push(stream, &line);
-            forward_line(&plugin_id, stream, &line, logger.as_ref());
-        });
-    })
+    std::thread::Builder::new()
+        .name(thread_name)
+        .spawn(move || {
+            drain_reader(pipe, |line| {
+                buffer.push(stream, &line);
+                forward_line(&plugin_id, stream, &line, logger.as_ref());
+            });
+        })
 }
 
 fn forward_line(plugin_id: &str, stream: LogStream, line: &str, logger: Option<&Logger>) {
