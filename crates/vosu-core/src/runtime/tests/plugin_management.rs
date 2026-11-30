@@ -758,6 +758,28 @@ async fn catalog_in_process_plugin_appears_in_plugins_list_with_metadata_and_set
         assert_eq!(entry["provenance"]["kind"], "installed");
         assert_eq!(entry["provenance"]["source"], "18-lab-dev/vosu-tools");
 
+        // In-process plugin logs return an empty array; unknown plugin returns 404.
+        let (status, body) = send(
+            &management,
+            Method::GET,
+            "/api/plugins/test.catalog.inproc/logs",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"id": "test.catalog.inproc", "lines": []})
+        );
+        let (status, _) = send(
+            &management,
+            Method::GET,
+            "/api/plugins/unknown.plugin/logs",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
         // Uninstalling removes the in-process entry from GET /api/plugins.
         handoff_for_removal.remove_in_process("test.catalog.inproc");
         let (status, body) = send(&management, Method::GET, "/api/plugins", Value::Null).await;
@@ -778,5 +800,53 @@ async fn catalog_in_process_plugin_appears_in_plugins_list_with_metadata_and_set
             .await
             .unwrap();
         logger.shutdown().await.unwrap();
+    });
+}
+
+#[tokio::test]
+async fn process_plugin_logs_endpoint_returns_buffered_stdio_lines() {
+    vosu_proptest::bounded!(async {
+        let fixture = fixture().await;
+        let buffer = fixture.host.process_log_store().buffer_for(PROCESS_ID);
+        buffer.push(
+            crate::plugin::process::logs::LogStream::Stdout,
+            "plugin boot ok",
+        );
+        buffer.push(
+            crate::plugin::process::logs::LogStream::Stderr,
+            "warning: fallback mode",
+        );
+
+        let (status, body) = send(
+            &fixture.management,
+            Method::GET,
+            &format!("/api/plugins/{PROCESS_ID}/logs"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({
+                "id": PROCESS_ID,
+                "lines": [
+                    "[stdout] plugin boot ok",
+                    "[stderr] warning: fallback mode",
+                ],
+            })
+        );
+        let (status, body) = send(
+            &fixture.management,
+            Method::GET,
+            &format!("/api/plugins/{LOCAL_ID}/logs"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"id": LOCAL_ID, "lines": []})
+        );
+        fixture.shutdown().await;
     });
 }

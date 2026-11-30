@@ -19,9 +19,11 @@ use vosu_plugin_api::{vosu_opcode, vosu_status};
 use super::super::channel::{Endpoint, Receiver, RecvError, SendError, Sender, Termination};
 use super::super::control::{Failed, Ready, StartupFailure, StartupStage};
 use super::super::frame::{FrameHeader, Ledger, PRIVATE_OPCODE_BIT, control};
+use super::super::logs::{LogStream, ProcessLogBuffer, spawn_stdio_drain};
 use super::super::ring::PayloadBuffer;
 use super::ingress::{Ingress, StatusGate, SyncClaim, claim_sync_reply};
 use super::platform::{HostProcess, Started};
+use crate::logging::Logger;
 use crate::plugin::error::HostError;
 use crate::plugin::execution::descriptor::check_header;
 use crate::plugin::execution::{
@@ -40,6 +42,10 @@ pub(super) struct Start {
     /// The `SYNC` budget sent in `CREATE`: core answers a plan still
     /// unanswered after it `VOSU_ERR_TIMED_OUT` (§7.6).
     pub sync_budget: Duration,
+    /// Optional per-plugin ring buffer for captured child stdout/stderr.
+    pub logs: Option<Arc<ProcessLogBuffer>>,
+    /// Optional daemon logger receiving captured child stdout/stderr lines.
+    pub logger: Option<Logger>,
 }
 
 /// The next endpoint identity ([`claim_sync_reply`]).
@@ -317,13 +323,20 @@ pub(super) fn start(
     started: Started,
     start: Start,
 ) -> Result<Arc<dyn ProcessEndpoint>, StartupFailure> {
-    let Started { endpoint, process } = started;
+    let Started {
+        endpoint,
+        process,
+        stdout,
+        stderr,
+    } = started;
     let Endpoint {
         sender,
         receiver,
         closer,
         ledger,
     } = endpoint;
+    let logs = start.logs;
+    let start_seq = logs.as_ref().map_or(0, |buffer| buffer.seq());
     let shared = Arc::new(Shared {
         state: Mutex::new(State {
             phase: Phase::Starting,
@@ -345,7 +358,30 @@ pub(super) fn start(
     // core runs, so a broker worker still answering an older generation's
     // request can never be mistaken for one of this endpoint's.
     let identity = NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed);
-    let mut threads = Vec::with_capacity(2);
+    let mut threads = Vec::with_capacity(4);
+    if let Some(buffer) = &logs {
+        for (stream, pipe) in [(LogStream::Stdout, stdout), (LogStream::Stderr, stderr)] {
+            if let Some(pipe) = pipe {
+                match spawn_stdio_drain(
+                    shared.plugin_id.clone(),
+                    stream,
+                    pipe,
+                    Arc::clone(buffer),
+                    start.logger.clone(),
+                ) {
+                    Ok(handle) => threads.push(handle),
+                    Err(error) => {
+                        tracing::warn!(
+                            plugin = %shared.plugin_id,
+                            stream = stream.as_str(),
+                            %error,
+                            "could not start plugin stdio drain thread"
+                        );
+                    }
+                }
+            }
+        }
+    }
     let ingress = Ingress::start(
         start.ingress,
         sender.clone(),
@@ -406,9 +442,19 @@ pub(super) fn start(
         });
     match result {
         Ok(()) => Ok(Arc::new(endpoint)),
-        Err(failure) => {
-            // `endpoint` drops here: kill, reap and join.
+        Err(mut failure) => {
+            // Kill, reap, and join all threads (including stdio drains) BEFORE
+            // reading the captured stderr tail so any crash/panic/dlopen output
+            // flushed by the dying child is included.
             lock(&endpoint.shared.state).phase = Phase::Gone;
+            drop(endpoint);
+            if let Some(snippet) = logs
+                .as_ref()
+                .and_then(|buffer| buffer.stderr_tail_since(start_seq))
+                && !failure.message.contains(&snippet)
+            {
+                failure.message = format!("{} (stderr: {snippet})", failure.message);
+            }
             Err(failure)
         }
     }
@@ -616,5 +662,68 @@ impl Drop for ChildEndpoint {
     fn drop(&mut self) {
         lock(&self.shared.state).phase = Phase::Gone;
         self.retire();
+    }
+}
+
+#[cfg(test)]
+mod stdio_tests {
+    use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn startup_failure_includes_captured_stderr_tail_and_buffers_stdout() {
+        let (stdout_r, mut stdout_w) = std::io::pipe().unwrap();
+        let (stderr_r, mut stderr_w) = std::io::pipe().unwrap();
+        let stdout_file = {
+            #[cfg(unix)]
+            {
+                std::fs::File::from(std::os::fd::OwnedFd::from(stdout_r))
+            }
+            #[cfg(windows)]
+            {
+                std::fs::File::from(std::os::windows::io::OwnedHandle::from(stdout_r))
+            }
+        };
+        let stderr_file = {
+            #[cfg(unix)]
+            {
+                std::fs::File::from(std::os::fd::OwnedFd::from(stderr_r))
+            }
+            #[cfg(windows)]
+            {
+                std::fs::File::from(std::os::windows::io::OwnedHandle::from(stderr_r))
+            }
+        };
+        let logs = Arc::new(ProcessLogBuffer::default());
+        let start_seq = logs.seq();
+        let t_out = spawn_stdio_drain(
+            "acme.crash".into(),
+            LogStream::Stdout,
+            stdout_file,
+            Arc::clone(&logs),
+            None,
+        )
+        .unwrap();
+        let t_err = spawn_stdio_drain(
+            "acme.crash".into(),
+            LogStream::Stderr,
+            stderr_file,
+            Arc::clone(&logs),
+            None,
+        )
+        .unwrap();
+        writeln!(stdout_w, "starting up").unwrap();
+        writeln!(stderr_w, "dlopen: libmissing.so.1: cannot open shared object").unwrap();
+        writeln!(stderr_w, "fatal: aborting create").unwrap();
+        drop(stdout_w);
+        drop(stderr_w);
+        t_out.join().unwrap();
+        t_err.join().unwrap();
+        let snippet = logs.stderr_tail_since(start_seq).unwrap();
+        assert!(snippet.contains("libmissing.so.1"), "{snippet}");
+        assert!(snippet.contains("fatal: aborting create"), "{snippet}");
+        let lines = logs.lines();
+        assert!(lines.iter().any(|l| l == "[stdout] starting up"));
+        assert!(lines.iter().any(|l| l.contains("libmissing.so.1")));
     }
 }

@@ -66,6 +66,7 @@ pub mod frame;
 pub mod launcher;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod logs;
 #[cfg(any(target_os = "linux", windows))]
 mod relay;
 pub mod restart;

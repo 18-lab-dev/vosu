@@ -26,10 +26,12 @@ pub(super) trait HostProcess: Send + Sync {
     fn wait(&self) -> io::Result<i64>;
 }
 
-/// A started child: core's channel end and its process.
+/// A started child: core's channel end, its process, and captured stdio pipes.
 pub(super) struct Started {
     pub endpoint: Endpoint,
     pub process: Arc<dyn HostProcess>,
+    pub stdout: Option<std::fs::File>,
+    pub stderr: Option<std::fs::File>,
 }
 
 #[cfg(target_os = "linux")]
@@ -74,9 +76,13 @@ mod imp {
                 .spawner
                 .spawn(allow_user_namespaces)
                 .map_err(spawn_failure)?;
+            let stdout = child.take_stdout();
+            let stderr = child.take_stderr();
             Ok(Started {
                 endpoint: channel,
                 process: Arc::new(Child(child)),
+                stdout,
+                stderr,
             })
         }
     }
@@ -162,9 +168,13 @@ mod imp {
                     errno: None,
                     message: error.to_string(),
                 })?;
+            let stdout = process.take_stdout();
+            let stderr = process.take_stderr();
             Ok(Started {
                 endpoint,
                 process: Arc::new(Child(process)),
+                stdout,
+                stderr,
             })
         }
     }

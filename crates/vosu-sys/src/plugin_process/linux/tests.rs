@@ -417,11 +417,16 @@ fn plugin_host_reaches_the_a5_1_postcondition_with_only_its_endpoints() {
     assert_eq!(argv[3], std::process::id().to_string());
     assert_eq!(argv[4], "3,4,5,6");
 
-    // Only the null device and the four endpoint objects crossed exec,
-    // none of them close-on-exec.
+    // Only stdin (/dev/null), stdout/stderr pipes, and the four endpoint
+    // objects crossed exec, none of them close-on-exec.
     assert_eq!(get(&report, "pre.fds"), "0,1,2,3,4,5,6");
-    for fd in 0..=2 {
-        assert_eq!(get(&report, &format!("pre.fd.{fd}")), "/dev/null");
+    assert_eq!(get(&report, "pre.fd.0"), "/dev/null");
+    for fd in [1, 2] {
+        assert!(
+            get(&report, &format!("pre.fd.{fd}")).starts_with("pipe:["),
+            "fd {fd} should be a captured pipe, got {}",
+            get(&report, &format!("pre.fd.{fd}"))
+        );
     }
     for fd in [3, 5] {
         assert!(get(&report, &format!("pre.fd.{fd}")).starts_with("/memfd:vosu-plugin-ring"));

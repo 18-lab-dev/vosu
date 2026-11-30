@@ -211,6 +211,10 @@ struct Prepared {
     /// [`ENDPOINT_FDS`] order.
     endpoints: [OwnedFd; 4],
     null: OwnedFd,
+    stdout_write: OwnedFd,
+    stderr_write: OwnedFd,
+    stdout_read: std::fs::File,
+    stderr_read: std::fs::File,
 }
 
 impl Prepared {
@@ -262,12 +266,26 @@ impl Prepared {
         }
         // SAFETY: `open` returned a new descriptor this function owns.
         let null = scratch_copy(unsafe { OwnedFd::from_raw_fd(null) }.as_fd())?;
+        let (stdout_read, stdout_writer) =
+            io::pipe().map_err(os("create plugin-host stdout pipe"))?;
+        let (stderr_read, stderr_writer) =
+            io::pipe().map_err(os("create plugin-host stderr pipe"))?;
+        let stdout_write = scratch_copy(stdout_writer.as_fd())?;
+        let stderr_write = scratch_copy(stderr_writer.as_fd())?;
+        drop(stdout_writer);
+        drop(stderr_writer);
+        let stdout_read = std::fs::File::from(OwnedFd::from(stdout_read));
+        let stderr_read = std::fs::File::from(OwnedFd::from(stderr_read));
         Ok(Self {
             program,
             argv,
             env,
             endpoints,
             null,
+            stdout_write,
+            stderr_write,
+            stdout_read,
+            stderr_read,
         })
     }
 }
@@ -297,6 +315,8 @@ fn scratch_copy(fd: BorrowedFd<'_>) -> Result<OwnedFd, SpawnError> {
 struct Spawned {
     pid: libc::pid_t,
     pidfd: OwnedFd,
+    stdout: std::fs::File,
+    stderr: std::fs::File,
 }
 
 /// Forks and execs one child on the calling (launcher) thread.
@@ -338,6 +358,8 @@ fn spawn_here(prepared: Prepared) -> Result<Spawned, SpawnError> {
         envp: envp.as_ptr(),
         endpoints: prepared.endpoints.each_ref().map(AsRawFd::as_raw_fd),
         null: prepared.null.as_raw_fd(),
+        stdout: prepared.stdout_write.as_raw_fd(),
+        stderr: prepared.stderr_write.as_raw_fd(),
         error: write_end.as_raw_fd(),
         empty_mask,
     };
@@ -354,7 +376,11 @@ fn spawn_here(prepared: Prepared) -> Result<Spawned, SpawnError> {
         unsafe { run_child(&plan) }
     }
     drop(write_end);
-    drop(prepared);
+    let Prepared {
+        stdout_read,
+        stderr_read,
+        ..
+    } = prepared;
 
     // SAFETY: `pidfd_open` on our own unreaped child: the PID cannot be
     // reused before we reap it.
@@ -368,7 +394,12 @@ fn spawn_here(prepared: Prepared) -> Result<Spawned, SpawnError> {
     let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd as RawFd) };
 
     match read_report(&read_end) {
-        Ok(None) => Ok(Spawned { pid, pidfd }),
+        Ok(None) => Ok(Spawned {
+            pid,
+            pidfd,
+            stdout: stdout_read,
+            stderr: stderr_read,
+        }),
         Ok(Some((stage, errno))) => {
             kill_and_reap_pid(pid);
             Err(SpawnError::Child { stage, errno })
@@ -439,6 +470,8 @@ struct ChildPlan {
     envp: *const *const libc::c_char,
     endpoints: [RawFd; 4],
     null: RawFd,
+    stdout: RawFd,
+    stderr: RawFd,
     error: RawFd,
     empty_mask: libc::sigset_t,
 }
@@ -488,8 +521,8 @@ unsafe fn run_child(plan: &ChildPlan) -> ! {
                 child_fail(error_fd, ChildStage::Descriptors);
             }
         }
-        for target in 0..=2 {
-            if libc::dup2(plan.null, target) != target {
+        for (source, target) in [(plan.null, 0), (plan.stdout, 1), (plan.stderr, 2)] {
+            if libc::dup2(source, target) != target {
                 child_fail(error_fd, ChildStage::Descriptors);
             }
         }
@@ -564,6 +597,8 @@ unsafe fn child_fail(error_fd: RawFd, stage: ChildStage) -> ! {
 pub struct PluginHostChild {
     pid: libc::pid_t,
     pidfd: OwnedFd,
+    stdout: Mutex<Option<std::fs::File>>,
+    stderr: Mutex<Option<std::fs::File>>,
     status: Mutex<Option<ExitStatus>>,
     /// Keeps the launcher thread, the child's parent-death "parent",
     /// alive while this child may still run. `None` only for test spawns
@@ -576,9 +611,27 @@ impl PluginHostChild {
         Self {
             pid: spawned.pid,
             pidfd: spawned.pidfd,
+            stdout: Mutex::new(Some(spawned.stdout)),
+            stderr: Mutex::new(Some(spawned.stderr)),
             status: Mutex::new(None),
             _launcher: launcher,
         }
+    }
+
+    /// Takes the read end of the child's stdout pipe once.
+    pub fn take_stdout(&self) -> Option<std::fs::File> {
+        self.stdout
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// Takes the read end of the child's stderr pipe once.
+    pub fn take_stderr(&self) -> Option<std::fs::File> {
+        self.stderr
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     pub fn pid(&self) -> u32 {

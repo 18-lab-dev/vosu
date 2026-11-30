@@ -346,7 +346,11 @@ fn spawn_assigns_the_strict_job_before_resume_and_inherits_exactly_the_ring_obje
             "{label} handle reached the child: {table:?}"
         );
     }
-    assert_eq!(table.len(), 4, "nothing but the ring objects: {table:?}");
+    assert_eq!(
+        table.len(),
+        6,
+        "nothing but the 4 ring objects and stdout/stderr pipe write ends: {table:?}"
+    );
 
     wait_ready(&to_host, child.process(), dir.path());
     let marker = read_marker(dir.path(), &format!("probe-{}", child.pid()));

@@ -261,6 +261,9 @@ pub struct PluginHost {
     /// Restart and stop state of every `runtime = "process"` instance
     /// (`supervision.rs`, §7.6 "Restart"). Its lock is a leaf.
     supervisor: Arc<super::process::supervisor::Supervisor>,
+    /// Per-plugin bounded ring buffers of captured `vosu plugin-host`
+    /// stdout/stderr output (`GET /api/plugins/<id>/logs`).
+    process_logs: Arc<super::process::logs::ProcessLogStore>,
 }
 
 impl PluginHost {
@@ -393,6 +396,7 @@ impl PluginHost {
             last_dispatch_queue_full_log: Mutex::new(None),
             process_launcher: std::sync::OnceLock::new(),
             supervisor: Arc::default(),
+            process_logs: Arc::default(),
         });
         // P2-4: spawned only after `new_cyclic` has returned a real
         // `Arc<Self>` — never from inside its own closure, where no
@@ -414,6 +418,14 @@ impl PluginHost {
 
     pub fn state(&self) -> &Arc<StateRuntime> {
         &self.state
+    }
+
+    pub fn process_log_store(&self) -> Arc<super::process::logs::ProcessLogStore> {
+        Arc::clone(&self.process_logs)
+    }
+
+    pub fn process_logs(&self, plugin_id: &str) -> Vec<String> {
+        self.process_logs.lines_for(plugin_id)
     }
 
     /// The settings service every instance's `init.settings` comes from,

@@ -248,6 +248,7 @@ fn install_gate(
     identity: &str,
 ) {
     let installed = ProcessHostLauncher::start(identity)
+        .map(|launcher| launcher.with_logs(host.process_log_store(), logger.clone()))
         .map_err(HostError::Io)
         .and_then(|launcher| {
             host.install_process_launcher(Arc::new(ApprovalGate::new(Arc::clone(store), launcher)))

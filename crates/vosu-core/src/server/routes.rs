@@ -946,6 +946,7 @@ fn plugin_management_action(method: &Method, path: &str) -> bool {
             "approval" => method == Method::POST || method == Method::DELETE,
             "restart" | "stop" => method == Method::POST,
             "settings" => method == Method::GET || method == Method::POST,
+            "logs" => method == Method::GET,
             _ => false,
         }
 }

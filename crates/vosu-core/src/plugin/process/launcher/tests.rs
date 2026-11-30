@@ -267,10 +267,14 @@ fn start_harness(status: vosu_status, startup: Duration) -> Harness {
         ingress: PluginIngress::new(id, Arc::clone(&dyn_handler)),
         loss: InstanceLoss::new(id, LossState::new(), &dyn_handler),
         sync_budget: BOUND,
+        logs: None,
+        logger: None,
     };
     let started = Started {
         endpoint: core,
         process: process.clone(),
+        stdout: None,
+        stderr: None,
     };
     let launch = std::thread::spawn(move || supervision::start(started, start));
     Harness {
@@ -884,10 +888,14 @@ fn read_plan_sync_result_after_core_timed_out_is_discarded() {
         ingress: PluginIngress::new(id, Arc::clone(&dyn_handler)),
         loss: InstanceLoss::new(id, LossState::new(), &dyn_handler),
         sync_budget: Duration::from_millis(100),
+        logs: None,
+        logger: None,
     };
     let started = Started {
         endpoint: core,
         process: process.clone(),
+        stdout: None,
+        stderr: None,
     };
     let mut harness = Harness {
         launch: Some(std::thread::spawn(move || {

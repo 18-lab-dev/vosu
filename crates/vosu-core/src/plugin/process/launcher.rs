@@ -48,6 +48,8 @@ use std::time::{Duration, Instant};
 use vosu_plugin_api::{Init, decode};
 
 use super::control::{Create, StartupFailure, StartupStage};
+use super::logs::ProcessLogStore;
+use crate::logging::Logger;
 use crate::plugin::error::HostError;
 #[cfg(any(test, feature = "bench-harness"))]
 use crate::plugin::execution::ProcessLauncher;
@@ -79,6 +81,10 @@ pub struct ProcessHostLauncher {
     /// the distinct approved library contents started, each of which
     /// needed its own approval or install.
     loaded: Mutex<HashSet<[u8; 32]>>,
+    /// Per-plugin ring buffers capturing child stdout/stderr output.
+    logs: Arc<ProcessLogStore>,
+    /// Daemon logger receiving captured child stdout/stderr lines.
+    logger: Option<Logger>,
 }
 
 impl std::fmt::Debug for ProcessHostLauncher {
@@ -121,6 +127,16 @@ impl ProcessHostLauncher {
         self
     }
 
+    /// Attaches the host's per-plugin log store and daemon logger so child
+    /// stdout/stderr lines are buffered for `GET /api/plugins/<id>/logs` and
+    /// forwarded to the daemon log.
+    #[must_use]
+    pub fn with_logs(mut self, logs: Arc<ProcessLogStore>, logger: Logger) -> Self {
+        self.logs = logs;
+        self.logger = Some(logger);
+        self
+    }
+
     fn new(target: LaunchTarget) -> Self {
         Self {
             target,
@@ -128,6 +144,8 @@ impl ProcessHostLauncher {
             startup_deadline: STARTUP_DEADLINE,
             first_load_deadline: FIRST_LOAD_DEADLINE,
             loaded: Mutex::new(HashSet::new()),
+            logs: Arc::new(ProcessLogStore::default()),
+            logger: None,
         }
     }
 
@@ -193,6 +211,8 @@ impl ProcessHostLauncher {
                 ingress: launch.ingress,
                 loss: launch.loss,
                 sync_budget: Duration::from_millis(u64::from(SYNC_BUDGET_MS)),
+                logs: Some(self.logs.buffer_for(&launch.manifest.id)),
+                logger: self.logger.clone(),
             },
         )?;
         self.loaded().insert(library_sha256);

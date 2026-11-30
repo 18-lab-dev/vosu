@@ -851,6 +851,18 @@ impl PluginManagement {
             plugin
         };
         match (method, action) {
+            (&Method::GET, "logs") => {
+                let is_process = plugin
+                    .package
+                    .as_ref()
+                    .is_some_and(|package| package.process.is_some());
+                let lines = if is_process {
+                    self.host.process_logs(&id)
+                } else {
+                    Vec::new()
+                };
+                respond(StatusCode::OK, json!({"id": id, "lines": lines}))
+            }
             (&Method::POST, "approval") => self.approve(plugin, body),
             (&Method::DELETE, "approval") => self.revoke(plugin),
             (&Method::POST, "restart") => self.lifecycle(plugin, body, true),

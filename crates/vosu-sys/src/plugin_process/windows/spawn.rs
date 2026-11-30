@@ -32,10 +32,11 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    DuplicateHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Memory::{SECTION_MAP_READ, SECTION_MAP_WRITE, SECTION_QUERY};
 use windows_sys::Win32::System::Threading::{
@@ -82,11 +83,29 @@ pub struct PluginHostProcess {
     process: OwnedHandle,
     pid: u32,
     job: PluginJob,
+    stdout: Mutex<Option<std::fs::File>>,
+    stderr: Mutex<Option<std::fs::File>>,
 }
 
 impl PluginHostProcess {
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// Takes the read end of the child's stdout pipe once.
+    pub fn take_stdout(&self) -> Option<std::fs::File> {
+        self.stdout
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// Takes the read end of the child's stderr pipe once.
+    pub fn take_stderr(&self) -> Option<std::fs::File> {
+        self.stderr
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// The process handle, signaled when the plugin host exits. Exit
@@ -225,6 +244,10 @@ pub(in crate::plugin_process) fn spawn_with(
         unwound: None,
     };
     let job = PluginJob::create().map_err(|error| fail(SpawnStep::CreateJob, error))?;
+    let (stdout_read, stdout_write) =
+        io::pipe().map_err(|error| fail(SpawnStep::PrepareChild, error))?;
+    let (stderr_read, stderr_write) =
+        io::pipe().map_err(|error| fail(SpawnStep::PrepareChild, error))?;
 
     let created = {
         // Held until the block ends, after `inherited` is dropped: no other
@@ -233,6 +256,14 @@ pub(in crate::plugin_process) fn spawn_with(
         let _gate = crate::process_spawn::hold();
         let prepare = |error| fail(SpawnStep::PrepareChild, error);
         // Inheritable duplicates; dropped (closed) right after creation.
+        let stdout_inh =
+            duplicate_inheritable_same_access(stdout_write.as_handle()).map_err(prepare)?;
+        let stderr_inh =
+            duplicate_inheritable_same_access(stderr_write.as_handle()).map_err(prepare)?;
+        drop(stdout_write);
+        drop(stderr_write);
+        let stdout_handle = stdout_inh.as_raw_handle() as HANDLE;
+        let stderr_handle = stderr_inh.as_raw_handle() as HANDLE;
         let mut inherited = vec![
             duplicate_inheritable(host_to_plugin.mapping_handle(), SECTION_ACCESS)
                 .map_err(prepare)?,
@@ -242,6 +273,8 @@ pub(in crate::plugin_process) fn spawn_with(
                 .map_err(prepare)?,
             duplicate_inheritable(plugin_to_host.doorbell_handle(), EVENT_ACCESS)
                 .map_err(prepare)?,
+            stdout_inh,
+            stderr_inh,
         ];
         let values = EndpointValues {
             host_to_plugin: [raw_value(&inherited[0]), raw_value(&inherited[1])],
@@ -255,8 +288,14 @@ pub(in crate::plugin_process) fn spawn_with(
             .map(|handle| handle.as_raw_handle() as HANDLE)
             .collect();
         let attributes = HandleListAttribute::new(&list).map_err(prepare)?;
-        create_suspended(&application, &mut command_line, &attributes)
-            .map_err(|error| fail(SpawnStep::CreateProcess, error))?
+        create_suspended(
+            &application,
+            &mut command_line,
+            &attributes,
+            stdout_handle,
+            stderr_handle,
+        )
+        .map_err(|error| fail(SpawnStep::CreateProcess, error))?
         // `attributes`, `list` and `inherited` drop here: the parent's
         // inheritable duplicates exist only around `CreateProcessW`.
     };
@@ -271,7 +310,15 @@ pub(in crate::plugin_process) fn spawn_with(
                 ..
             } = created.disarm();
             drop(thread);
-            Ok(PluginHostProcess { process, pid, job })
+            let stdout = std::fs::File::from(OwnedHandle::from(stdout_read));
+            let stderr = std::fs::File::from(OwnedHandle::from(stderr_read));
+            Ok(PluginHostProcess {
+                process,
+                pid,
+                job,
+                stdout: Mutex::new(Some(stdout)),
+                stderr: Mutex::new(Some(stderr)),
+            })
         }
         Err((step, source)) => {
             let unwound = created.unwind();
@@ -390,13 +437,17 @@ fn create_suspended(
     application: &[u16],
     command_line: &mut [u16],
     attributes: &HandleListAttribute,
+    stdout: HANDLE,
+    stderr: HANDLE,
 ) -> io::Result<Guard> {
     // SAFETY: all-zero is a valid value of these plain C structs.
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    // Standard handles are explicitly absent (null): the daemon's own are
-    // never passed, and nothing beyond the four ring objects is inherited.
+    // Stdin stays explicitly null; stdout/stderr point to the captured pipe
+    // write ends listed in `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`.
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdOutput = stdout;
+    startup.StartupInfo.hStdError = stderr;
     startup.lpAttributeList = attributes.as_ptr();
     // SAFETY: all-zero is a valid value of this plain C struct.
     let mut information: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
@@ -496,6 +547,28 @@ impl Drop for HandleListAttribute<'_> {
             unsafe { DeleteProcThreadAttributeList(self.as_ptr()) };
         }
     }
+}
+
+fn duplicate_inheritable_same_access(source: BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
+    let mut target: HANDLE = std::ptr::null_mut();
+    // SAFETY: duplicates a live handle within this process (pseudo handle
+    // on both sides) into a new inheritable handle with the same access.
+    let ok = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            source.as_raw_handle() as HANDLE,
+            GetCurrentProcess(),
+            &mut target,
+            0,
+            1,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a fresh handle this function now owns exclusively.
+    Ok(unsafe { OwnedHandle::from_raw_handle(target.cast()) })
 }
 
 fn duplicate_inheritable(source: BorrowedHandle<'_>, access: u32) -> io::Result<OwnedHandle> {

@@ -73,10 +73,14 @@ impl ProcessLauncher for ChannelLauncher {
             ingress: launch.ingress,
             loss: launch.loss,
             sync_budget: self.sync_budget,
+            logs: None,
+            logger: None,
         };
         let started = Started {
             endpoint: core,
             process: process.clone(),
+            stdout: None,
+            stderr: None,
         };
         let supervising = std::thread::spawn(move || supervision::start(started, start));
         let mut child = ChannelChild {
