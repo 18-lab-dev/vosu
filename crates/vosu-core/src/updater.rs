@@ -22,7 +22,22 @@ use tokio_util::sync::CancellationToken;
 use vosu_net::streaming::{NetworkError, StreamingClient};
 
 pub const INSTALL_RECORD_NAME: &str = ".vosu-update.json";
+pub const QUARANTINE_PREFIX: &str = ".vosu-update.quarantine";
 pub const LATEST_RELEASE_API: &str = "https://api.github.com/repos/18-lab-dev/vosu/releases/latest";
+pub const RELEASES_LIST_API: &str =
+    "https://api.github.com/repos/18-lab-dev/vosu/releases?per_page=10";
+
+/// Returns the GitHub release endpoint matching `current`'s release channel:
+/// prerelease builds query the releases list so newer prereleases and the
+/// graduating stable release are discovered; stable builds strictly query
+/// `/releases/latest`.
+pub fn default_release_api(current: &Version) -> &'static str {
+    if current.pre.is_empty() {
+        LATEST_RELEASE_API
+    } else {
+        RELEASES_LIST_API
+    }
+}
 
 /// The updater's HTTP User-Agent for the running executable's `current`
 /// version. The root executable owns that version; this crate's own package

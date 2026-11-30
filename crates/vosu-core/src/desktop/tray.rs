@@ -1,19 +1,48 @@
 //! Optional desktop affordance; failures never prevent the daemon from serving.
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-#[path = "tray_logs.rs"]
-mod logs;
+use super::tray_logs as logs;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum OpenRequest {
     Dashboard,
+    OverlaysFolder,
+    ConfigFolder,
     Logs,
 }
 
 /// Called on each activation, so listener reloads do not leave a stale URL.
 pub type DashboardUrl = Arc<dyn Fn() -> String + Send + Sync>;
+
+/// Called on each folder activation, so live overlay-root changes stay current.
+pub type FolderPath = Arc<dyn Fn() -> PathBuf + Send + Sync>;
+
+/// Non-blocking status/tooltip text provider (must not perform I/O or lock across awaits).
+pub type StatusLine = Arc<dyn Fn() -> String + Send + Sync>;
+
+/// Dynamic targets opened from the system tray.
+pub struct TrayTargets {
+    pub dashboard_url: Option<DashboardUrl>,
+    pub overlays_dir: FolderPath,
+    pub config_dir: PathBuf,
+    pub logs_dir: PathBuf,
+    pub status_line: StatusLine,
+}
+
+pub const SETUP_NEEDED_STATUS: &str = "vosu — setup needed (run vosu --setup)";
+
+/// Builds the tray tooltip/status text without blocking.
+pub fn format_status_line(address: Option<&str>, capability_warning: bool) -> String {
+    if capability_warning {
+        SETUP_NEEDED_STATUS.to_owned()
+    } else if let Some(address) = address.filter(|value| !value.is_empty()) {
+        format!("vosu — {address}")
+    } else {
+        "vosu".to_owned()
+    }
+}
 
 #[derive(Clone)]
 struct Actions {
@@ -30,6 +59,14 @@ impl Actions {
         if self.dashboard {
             let _ = self.open.try_send(OpenRequest::Dashboard);
         }
+    }
+
+    fn overlays_folder(&self) {
+        let _ = self.open.try_send(OpenRequest::OverlaysFolder);
+    }
+
+    fn config_folder(&self) {
+        let _ = self.open.try_send(OpenRequest::ConfigFolder);
     }
 
     fn logs(&self) {
@@ -74,15 +111,19 @@ impl Drop for TrayHandle {
 
 /// Start inside a Tokio runtime, after the listener is ready. No desktop is required.
 ///
-/// `dashboard_url` is `None` when the dashboard is off: the tray then keeps
-/// **Show logs** and **Quit** only. `logs_dir` is this daemon's resolved log
-/// directory, opened directly when no terminal can follow it.
-pub fn start(
-    dashboard_url: Option<DashboardUrl>,
-    logs_dir: std::path::PathBuf,
-    shutdown: CancellationToken,
-) -> TrayHandle {
+/// `targets.dashboard_url` is `None` when the dashboard is off: the tray then
+/// omits **Open dashboard** and keeps folder shortcuts, **Show logs**, and
+/// **Quit**.
+pub fn start(targets: TrayTargets, shutdown: CancellationToken) -> TrayHandle {
+    let TrayTargets {
+        dashboard_url,
+        overlays_dir,
+        config_dir,
+        logs_dir,
+        status_line,
+    } = targets;
     let dashboard = dashboard_url.is_some();
+    let config_dir: Arc<std::path::Path> = config_dir.into();
     let logs_dir: Arc<std::path::Path> = logs_dir.into();
     let stop = CancellationToken::new();
     let (open, mut requests) = mpsc::channel(1);
@@ -94,22 +135,48 @@ pub fn start(
                 _ = opener_stop.cancelled() => break,
                 request = requests.recv() => {
                     let Some(request) = request else { break; };
-                    let url = match (request, &dashboard_url) {
-                        (OpenRequest::Dashboard, Some(dashboard_url)) => Some(dashboard_url()),
+                    enum Action {
+                        Url(String),
+                        Folder(PathBuf, &'static str),
+                        Logs(Arc<std::path::Path>),
+                    }
+                    let action = match (request, &dashboard_url) {
+                        (OpenRequest::Dashboard, Some(dashboard_url)) => {
+                            Action::Url(dashboard_url())
+                        }
                         (OpenRequest::Dashboard, None) => continue,
-                        (OpenRequest::Logs, _) => None,
+                        (OpenRequest::OverlaysFolder, _) => {
+                            Action::Folder(overlays_dir(), "overlays")
+                        }
+                        (OpenRequest::ConfigFolder, _) => {
+                            Action::Folder(config_dir.to_path_buf(), "config")
+                        }
+                        (OpenRequest::Logs, _) => Action::Logs(Arc::clone(&logs_dir)),
                     };
-                    let logs_dir = Arc::clone(&logs_dir);
                     // OS launch may block; never run it on a runtime/UI thread.
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if let Some(url) = url {
+                    let _ = tokio::task::spawn_blocking(move || match action {
+                        Action::Url(url) => {
                             if let Err(error) = vosu_sys::process_spawn::open_detached(url) {
                                 tracing::debug!(%error, "Tray dashboard launch unavailable");
                             }
-                        } else if let Err(error) = logs::show(&logs_dir) {
-                            tracing::warn!(%error, "Tray log launch unavailable");
                         }
-                    }).await;
+                        Action::Folder(path, label) => {
+                            if let Err(error) = vosu_sys::process_spawn::open_detached(&path) {
+                                tracing::warn!(
+                                    %error,
+                                    folder = label,
+                                    path = %path.display(),
+                                    "Tray folder launch unavailable"
+                                );
+                            }
+                        }
+                        Action::Logs(logs_dir) => {
+                            if let Err(error) = logs::show_logs(&logs_dir) {
+                                tracing::warn!(%error, "Tray log launch unavailable");
+                            }
+                        }
+                    })
+                    .await;
                 }
             }
         }
@@ -119,7 +186,7 @@ pub fn start(
         quit: shutdown,
         dashboard,
     };
-    let service = platform::start(actions, stop.clone());
+    let service = platform::start(actions, status_line, stop.clone());
     TrayHandle {
         stop,
         service: Some(service),
@@ -135,6 +202,7 @@ mod platform {
 
     struct LinuxTray {
         actions: Actions,
+        status: StatusLine,
         icon: Vec<ksni::Icon>,
     }
 
@@ -154,7 +222,7 @@ mod platform {
         fn tool_tip(&self) -> ksni::ToolTip {
             ksni::ToolTip {
                 icon_name: "vosu".into(),
-                title: "vosu".into(),
+                title: (self.status)(),
                 ..Default::default()
             }
         }
@@ -162,7 +230,18 @@ mod platform {
             self.actions.open();
         }
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-            let mut menu = Vec::with_capacity(3);
+            let mut menu = Vec::with_capacity(6);
+            let status = (self.status)();
+            if status == SETUP_NEEDED_STATUS {
+                menu.push(
+                    ksni::menu::StandardItem {
+                        label: status,
+                        enabled: false,
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
             if self.actions.dashboard {
                 menu.push(
                     ksni::menu::StandardItem {
@@ -173,6 +252,22 @@ mod platform {
                     .into(),
                 );
             }
+            menu.push(
+                ksni::menu::StandardItem {
+                    label: "Open overlays folder".into(),
+                    activate: Box::new(|tray: &mut Self| tray.actions.overlays_folder()),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            menu.push(
+                ksni::menu::StandardItem {
+                    label: "Open config folder".into(),
+                    activate: Box::new(|tray: &mut Self| tray.actions.config_folder()),
+                    ..Default::default()
+                }
+                .into(),
+            );
             menu.push(
                 ksni::menu::StandardItem {
                     label: "Show logs".into(),
@@ -193,7 +288,11 @@ mod platform {
         }
     }
 
-    pub(super) fn start(actions: Actions, stop: CancellationToken) -> JoinHandle<()> {
+    pub(super) fn start(
+        actions: Actions,
+        status: StatusLine,
+        stop: CancellationToken,
+    ) -> JoinHandle<()> {
         tokio::spawn(async move {
             let icon = match embedded_icons() {
                 Ok(icons) => icons,
@@ -202,7 +301,11 @@ mod platform {
                     Vec::new()
                 }
             };
-            let tray = LinuxTray { actions, icon };
+            let tray = LinuxTray {
+                actions,
+                status,
+                icon,
+            };
             let result = tokio::select! {
                 biased;
                 _ = stop.cancelled() => return,
@@ -286,10 +389,13 @@ mod platform {
                     quit: quit.clone(),
                     dashboard: true,
                 },
+                status: Arc::new(|| "vosu — http://127.0.0.1:24051".into()),
                 icon: vec![],
             };
+            assert_eq!(tray.tool_tip().title, "vosu — http://127.0.0.1:24051");
             let menu = tray.menu();
             if let ksni::MenuItem::Standard(item) = &menu[0] {
+                assert_eq!(item.label, "Open dashboard");
                 (item.activate)(&mut tray);
                 (item.activate)(&mut tray);
             } else {
@@ -298,6 +404,24 @@ mod platform {
             assert_eq!(receiver.try_recv().unwrap(), OpenRequest::Dashboard);
             assert!(receiver.try_recv().is_err());
             if let ksni::MenuItem::Standard(item) = &menu[1] {
+                assert_eq!(item.label, "Open overlays folder");
+                (item.activate)(&mut tray);
+                (item.activate)(&mut tray);
+            } else {
+                panic!("Expected Open overlays folder");
+            }
+            assert_eq!(receiver.try_recv().unwrap(), OpenRequest::OverlaysFolder);
+            assert!(receiver.try_recv().is_err());
+            if let ksni::MenuItem::Standard(item) = &menu[2] {
+                assert_eq!(item.label, "Open config folder");
+                (item.activate)(&mut tray);
+                (item.activate)(&mut tray);
+            } else {
+                panic!("Expected Open config folder");
+            }
+            assert_eq!(receiver.try_recv().unwrap(), OpenRequest::ConfigFolder);
+            assert!(receiver.try_recv().is_err());
+            if let ksni::MenuItem::Standard(item) = &menu[3] {
                 assert_eq!(item.label, "Show logs");
                 (item.activate)(&mut tray);
                 (item.activate)(&mut tray);
@@ -306,7 +430,7 @@ mod platform {
             }
             assert_eq!(receiver.try_recv().unwrap(), OpenRequest::Logs);
             assert!(receiver.try_recv().is_err());
-            if let ksni::MenuItem::Standard(item) = &menu[2] {
+            if let ksni::MenuItem::Standard(item) = &menu[4] {
                 assert_eq!(item.label, "Quit");
                 (item.activate)(&mut tray);
             }
@@ -322,6 +446,7 @@ mod platform {
                     quit: quit.clone(),
                     dashboard: false,
                 },
+                status: Arc::new(|| "vosu — http://127.0.0.1:24050".into()),
                 icon: vec![],
             };
             let menu = tray.menu();
@@ -332,18 +457,56 @@ mod platform {
                     _ => panic!("Expected standard items"),
                 })
                 .collect();
-            assert_eq!(labels, ["Show logs", "Quit"]);
+            assert_eq!(
+                labels,
+                [
+                    "Open overlays folder",
+                    "Open config folder",
+                    "Show logs",
+                    "Quit"
+                ]
+            );
             // Clicking the icon itself opens nothing either.
             tray.activate(0, 0);
             assert!(receiver.try_recv().is_err());
             if let ksni::MenuItem::Standard(item) = &menu[0] {
                 (item.activate)(&mut tray);
             }
-            assert_eq!(receiver.try_recv().unwrap(), OpenRequest::Logs);
+            assert_eq!(receiver.try_recv().unwrap(), OpenRequest::OverlaysFolder);
             if let ksni::MenuItem::Standard(item) = &menu[1] {
                 (item.activate)(&mut tray);
             }
+            assert_eq!(receiver.try_recv().unwrap(), OpenRequest::ConfigFolder);
+            if let ksni::MenuItem::Standard(item) = &menu[2] {
+                (item.activate)(&mut tray);
+            }
+            assert_eq!(receiver.try_recv().unwrap(), OpenRequest::Logs);
+            if let ksni::MenuItem::Standard(item) = &menu[3] {
+                (item.activate)(&mut tray);
+            }
             assert!(quit.is_cancelled());
+        }
+        #[test]
+        fn capability_warning_surfaces_in_tooltip_and_disabled_menu_header() {
+            let (open, _) = mpsc::channel(1);
+            let tray = LinuxTray {
+                actions: Actions {
+                    open,
+                    quit: CancellationToken::new(),
+                    dashboard: true,
+                },
+                status: Arc::new(|| format_status_line(Some("http://127.0.0.1:24051"), true)),
+                icon: vec![],
+            };
+            assert_eq!(tray.tool_tip().title, SETUP_NEEDED_STATUS);
+            let menu = tray.menu();
+            match &menu[0] {
+                ksni::MenuItem::Standard(item) => {
+                    assert_eq!(item.label, SETUP_NEEDED_STATUS);
+                    assert!(!item.enabled);
+                }
+                _ => panic!("Expected disabled status item"),
+            }
         }
     }
 }
@@ -364,10 +527,14 @@ mod platform {
 
     const CALLBACK: u32 = WM_APP + 1;
     const OPEN: usize = 1;
-    const LOGS: usize = 3;
     const QUIT: usize = 2;
-    const MENU: [(usize, &str); 3] = [
+    const LOGS: usize = 3;
+    const OVERLAYS: usize = 4;
+    const CONFIG: usize = 5;
+    const MENU: [(usize, &str); 5] = [
         (OPEN, "Open dashboard"),
+        (OVERLAYS, "Open overlays folder"),
+        (CONFIG, "Open config folder"),
         (LOGS, "Show logs"),
         (QUIT, "Quit"),
     ];
@@ -376,14 +543,36 @@ mod platform {
         MENU.into_iter()
             .filter(move |(id, _)| dashboard || *id != OPEN)
     }
+
+    fn write_tip(dst: &mut [u16; 128], text: &str) {
+        dst.fill(0);
+        let limit = dst.len() - 1;
+        let mut len = 0;
+        for ch in text.chars() {
+            let mut buf = [0_u16; 2];
+            let encoded = ch.encode_utf16(&mut buf);
+            if len + encoded.len() > limit {
+                break;
+            }
+            dst[len..len + encoded.len()].copy_from_slice(encoded);
+            len += encoded.len();
+        }
+    }
+
     struct State {
         actions: Actions,
+        status: StatusLine,
+        last_tip: String,
         stop: CancellationToken,
         taskbar_created: u32,
         icon: NOTIFYICONDATAW,
     }
 
-    pub(super) fn start(actions: Actions, stop: CancellationToken) -> JoinHandle<()> {
+    pub(super) fn start(
+        actions: Actions,
+        status: StatusLine,
+        stop: CancellationToken,
+    ) -> JoinHandle<()> {
         let (done, finished) = tokio::sync::oneshot::channel();
         let result = std::thread::Builder::new()
             .name("vosu-tray".into())
@@ -393,7 +582,7 @@ mod platform {
                 // this dedicated thread, and window state outlives the
                 // window and is reclaimed after `DestroyWindow` returns.
                 unsafe {
-                    run(actions, stop);
+                    run(actions, status, stop);
                 }
                 let _ = done.send(());
             });
@@ -409,7 +598,7 @@ mod platform {
         text.encode_utf16().chain(Some(0)).collect()
     }
 
-    unsafe fn run(actions: Actions, stop: CancellationToken) {
+    unsafe fn run(actions: Actions, status: StatusLine, stop: CancellationToken) {
         // SAFETY: Win32 handles are used only on their owning thread; window state
         // outlives the window and is reclaimed after DestroyWindow returns.
         unsafe {
@@ -424,8 +613,11 @@ mod platform {
             if RegisterClassW(&class) == 0 {
                 return;
             }
+            let initial_tip = (status)();
             let mut state = Box::new(State {
                 actions,
+                status,
+                last_tip: initial_tip.clone(),
                 stop,
                 taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
                 icon: NOTIFYICONDATAW::default(),
@@ -470,7 +662,7 @@ mod platform {
             state.icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
             state.icon.uCallbackMessage = CALLBACK;
             state.icon.hIcon = icon;
-            state.icon.szTip[..5].copy_from_slice(&[118, 111, 115, 117, 0]);
+            write_tip(&mut state.icon.szTip, &initial_tip);
             if Shell_NotifyIconW(NIM_ADD, &state.icon) != 0 && SetTimer(window, 1, 100, None) != 0 {
                 let mut message = MSG::default();
                 while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
@@ -503,11 +695,19 @@ mod platform {
             }
             let pointer = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut State;
             if !pointer.is_null() {
-                let state = &*pointer;
-                if message == WM_TIMER && state.stop.is_cancelled() {
-                    EndMenu();
-                    PostQuitMessage(0);
-                    return 0;
+                let state = &mut *pointer;
+                if message == WM_TIMER {
+                    if state.stop.is_cancelled() {
+                        EndMenu();
+                        PostQuitMessage(0);
+                        return 0;
+                    }
+                    let tip = (state.status)();
+                    if tip != state.last_tip {
+                        write_tip(&mut state.icon.szTip, &tip);
+                        state.last_tip = tip;
+                        Shell_NotifyIconW(NIM_MODIFY, &state.icon);
+                    }
                 }
                 if state.taskbar_created != 0 && message == state.taskbar_created {
                     Shell_NotifyIconW(NIM_ADD, &state.icon);
@@ -538,6 +738,8 @@ mod platform {
                                 PostMessageW(window, WM_NULL, 0, 0);
                                 match command as usize {
                                     OPEN => state.actions.open(),
+                                    OVERLAYS => state.actions.overlays_folder(),
+                                    CONFIG => state.actions.config_folder(),
                                     LOGS => state.actions.logs(),
                                     QUIT => state.actions.quit(),
                                     _ => {}
@@ -562,17 +764,35 @@ mod platform {
         }
 
         #[test]
-        fn menu_includes_log_viewer() {
+        fn write_tip_truncates_and_nul_terminates() {
+            let mut tip = [1_u16; 128];
+            write_tip(&mut tip, "vosu — http://127.0.0.1:24051");
+            let end = tip.iter().position(|&unit| unit == 0).unwrap();
+            assert_eq!(
+                String::from_utf16_lossy(&tip[..end]),
+                "vosu — http://127.0.0.1:24051"
+            );
+            let long = "a".repeat(200);
+            write_tip(&mut tip, &long);
+            assert_eq!(tip[127], 0);
+            assert_eq!(tip.iter().position(|&unit| unit == 0), Some(127));
+        }
+
+        #[test]
+        fn menu_includes_log_viewer_and_folders() {
             assert_eq!(
                 MENU,
                 [
                     (OPEN, "Open dashboard"),
+                    (OVERLAYS, "Open overlays folder"),
+                    (CONFIG, "Open config folder"),
                     (LOGS, "Show logs"),
                     (QUIT, "Quit")
                 ]
             );
             assert_ne!(LOGS, OPEN);
             assert_ne!(LOGS, QUIT);
+            assert_ne!(OVERLAYS, CONFIG);
         }
 
         #[test]
@@ -580,7 +800,12 @@ mod platform {
             assert_eq!(menu_items(true).collect::<Vec<_>>(), MENU);
             assert_eq!(
                 menu_items(false).collect::<Vec<_>>(),
-                [(LOGS, "Show logs"), (QUIT, "Quit")]
+                [
+                    (OVERLAYS, "Open overlays folder"),
+                    (CONFIG, "Open config folder"),
+                    (LOGS, "Show logs"),
+                    (QUIT, "Quit")
+                ]
             );
         }
     }
@@ -589,7 +814,7 @@ mod platform {
 #[cfg(not(any(target_os = "linux", windows)))]
 mod platform {
     use super::*;
-    pub(super) fn start(_: Actions, _: CancellationToken) -> JoinHandle<()> {
+    pub(super) fn start(_: Actions, _: StatusLine, _: CancellationToken) -> JoinHandle<()> {
         tokio::spawn(async {})
     }
 }
@@ -631,6 +856,24 @@ mod tests {
         assert!(requests.try_recv().is_err());
         actions.logs();
         assert_eq!(requests.try_recv().unwrap(), OpenRequest::Logs);
+        actions.overlays_folder();
+        assert_eq!(requests.try_recv().unwrap(), OpenRequest::OverlaysFolder);
+        actions.config_folder();
+        assert_eq!(requests.try_recv().unwrap(), OpenRequest::ConfigFolder);
+    }
+
+    #[test]
+    fn status_line_prioritizes_capability_warning_then_address_then_brand() {
+        assert_eq!(
+            format_status_line(Some("http://127.0.0.1:24051"), true),
+            SETUP_NEEDED_STATUS
+        );
+        assert_eq!(
+            format_status_line(Some("http://127.0.0.1:24051"), false),
+            "vosu — http://127.0.0.1:24051"
+        );
+        assert_eq!(format_status_line(Some(""), false), "vosu");
+        assert_eq!(format_status_line(None, false), "vosu");
     }
 
     #[tokio::test]

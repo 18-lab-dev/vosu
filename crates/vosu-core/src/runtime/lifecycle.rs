@@ -1,62 +1,61 @@
 use super::*;
 
-#[path = "api_v1.rs"]
-pub(super) mod api_v1;
-use super::signals::run_signal_cancellation;
-
 /// Process-wide resource owner. Every long-lived production service is retained
 /// here and joined in reverse dependency order.
 pub struct ProductionRuntime {
     /// The executable's bundled set (`run_cli`'s argument).
-    bundle: &'static Bundle,
-    config: Arc<ConfigStore>,
-    changes: broadcast::Receiver<ConfigChanged>,
-    logger: Logger,
-    paths: Paths,
-    shutdown_token: CancellationToken,
-    signal_task: AsyncMutex<Option<JoinHandle<io::Result<()>>>>,
-    startup_readiness: Option<StartupReadiness>,
-    authorizer: Arc<ReloadableAuthorizer>,
-    update_handed_off: AtomicBool,
-    update_notice: Option<UpdateNotice>,
-    capability_warning: Option<String>,
-    startup_ready: Arc<AtomicBool>,
+    pub(super) bundle: &'static Bundle,
+    pub(super) config: Arc<ConfigStore>,
+    pub(super) changes: broadcast::Receiver<ConfigChanged>,
+    pub(super) logger: Logger,
+    pub(super) paths: Paths,
+    pub(super) shutdown_token: CancellationToken,
+    pub(super) signal_task: AsyncMutex<Option<JoinHandle<io::Result<()>>>>,
+    pub(super) startup_readiness: Option<StartupReadiness>,
+    pub(super) authorizer: Arc<ReloadableAuthorizer>,
+    pub(super) update_handed_off: AtomicBool,
+    pub(super) update_notice: Arc<parking_lot::RwLock<Option<UpdateNotice>>>,
+    pub(super) capability_warning: Option<String>,
+    pub(super) updater_warning: Arc<parking_lot::RwLock<Option<String>>>,
+    pub(super) migration_summary:
+        Arc<parking_lot::RwLock<Option<crate::migration::MigrationSummary>>>,
+    pub(super) startup_ready: Arc<AtomicBool>,
     /// Core's D20 recorder (A7.4/A7.5): one per process, outliving any route composition.
-    removed_routes: Arc<crate::removed_routes::RemovedRoutes>,
+    pub(super) removed_routes: Arc<crate::removed_routes::RemovedRoutes>,
     /// A7.1-OR and the A7 overlay host: the counter service, command
     /// processing and relays, `SETTINGS_CHANGED` delivery and the read-only
     /// lease generations, composed by the bundle.
-    overlay: AsyncMutex<Option<Arc<dyn OverlayComposition>>>,
-    plugin_settings: Arc<PluginSettingsService>,
-    tools: AsyncMutex<Option<Arc<crate::tools::ToolRegistry>>>,
+    pub(super) overlay: AsyncMutex<Option<Arc<dyn OverlayComposition>>>,
+    pub(super) plugin_settings: Arc<PluginSettingsService>,
+    pub(super) tools: AsyncMutex<Option<Arc<crate::tools::ToolRegistry>>>,
     /// The bundled tool host's routes; dropped before the registry stops.
-    tool_host: AsyncMutex<Option<Box<dyn Send + Sync>>>,
+    pub(super) tool_host: AsyncMutex<Option<Box<dyn Send + Sync>>>,
     /// K0 catalog owner: started before tools/discovery/routes, stopped first.
-    catalog: AsyncMutex<Option<super::CatalogComposition>>,
-    dev_tools: Vec<PathBuf>,
-    dev_plugins: dev_plugins::StartupPlugins,
-    plugins: Arc<PluginHost>,
-    api_v1: api_v1::ApiV1Service,
-    state_host: AsyncMutex<Option<vosu_surface::state::StateHostInstalled>>,
-    listener: AsyncMutex<Option<ListenerOwner>>,
-    dashboard_listener: AsyncMutex<Option<ListenerOwner>>,
-    origins: Arc<crate::server::origins::Origins>,
-    hubs: AsyncMutex<Option<WebSocketHubs>>,
-    adapters: AsyncMutex<Option<Arc<adapters::Adapters>>>,
-    ordinary_role: bool,
+    pub(super) catalog: AsyncMutex<Option<super::CatalogComposition>>,
+    pub(super) dev_tools: Vec<PathBuf>,
+    pub(super) dev_plugins: dev_plugins::StartupPlugins,
+    pub(super) plugins: Arc<PluginHost>,
+    pub(super) api_v1: api_v1::ApiV1Service,
+    pub(super) state_host: AsyncMutex<Option<vosu_surface::state::StateHostInstalled>>,
+    pub(super) listener: AsyncMutex<Option<ListenerOwner>>,
+    pub(super) dashboard_listener: AsyncMutex<Option<ListenerOwner>>,
+    pub(super) origins: Arc<crate::server::origins::Origins>,
+    pub(super) hubs: AsyncMutex<Option<WebSocketHubs>>,
+    pub(super) adapters: AsyncMutex<Option<Arc<adapters::Adapters>>>,
+    pub(super) ordinary_role: bool,
     /// The A7.3 dashboard switch, resolved once by `run_cli`; a live edit of
     /// `ENABLE_DASHBOARD` is logged as needing a restart and never applied.
-    dashboard: bool,
-    tray: AsyncMutex<Option<crate::desktop::tray::TrayHandle>>,
-    discovery: AsyncMutex<Option<crate::plugin::DiscoveryService>>,
+    pub(super) dashboard: bool,
+    pub(super) tray: AsyncMutex<Option<crate::desktop::tray::TrayHandle>>,
+    pub(super) discovery: AsyncMutex<Option<crate::plugin::DiscoveryService>>,
     #[cfg(windows)]
-    foreground: AsyncMutex<Option<crate::plugin::ForegroundPoller>>,
-    #[cfg(target_os = "linux")]
-    login_state: Arc<AsyncMutex<bool>>,
+    pub(super) foreground: AsyncMutex<Option<crate::plugin::ForegroundPoller>>,
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) login_state: Arc<AsyncMutex<bool>>,
 }
 
 impl ProductionRuntime {
-    async fn shutdown(&self) -> io::Result<()> {
+    pub(super) async fn shutdown(&self) -> io::Result<()> {
         let plugins = Arc::clone(&self.plugins);
         self.shutdown_with_plugin_destroy(async move {
             tokio::task::spawn_blocking(move || {
@@ -314,26 +313,31 @@ impl ProductionRuntime {
                 config: Arc::clone(&self.config),
                 network: Arc::new(AsyncMutex::new(None)),
                 origins: Some(Arc::clone(&self.origins)),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 login_state: Arc::clone(&self.login_state),
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", windows)))]
                 login_state: Arc::new(AsyncMutex::new(config.start_at_login)),
             }),
             Arc::new(RuntimeReportInput {
                 config: Arc::clone(&self.config),
+                config_root: self.paths.config().to_path_buf(),
                 plugin_settings: Arc::clone(&self.plugin_settings),
                 plugins: Arc::clone(&self.plugins),
                 adapters: Arc::clone(&adapters),
                 overlay: Arc::clone(&overlay),
                 logs: crate::logging::logs_dir(&self.paths),
-                update: self.update_notice.clone(),
+                update: Arc::clone(&self.update_notice),
                 capability_warning: self.capability_warning.clone(),
+                updater_warning: Arc::clone(&self.updater_warning),
+                migration_summary: Arc::clone(&self.migration_summary),
             }),
             Arc::new(RuntimeUpdater::production(
                 program,
                 self.paths.program().to_path_buf(),
                 self.shutdown_token.clone(),
                 bundle.version(),
+                Arc::clone(&self.update_notice),
+                Arc::clone(&self.updater_warning),
             )),
             WebSocketEndpoints {
                 v1: hubs.v1.clone(),
@@ -464,9 +468,26 @@ impl ProductionRuntime {
             let origins = Arc::clone(&self.origins);
             let dashboard_url: crate::desktop::tray::DashboardUrl =
                 Arc::new(move || format!("{}/", origins.dashboard()));
+            let overlays_for_tray = Arc::clone(&overlay);
+            let status_origins = Arc::clone(&self.origins);
+            let dashboard_enabled = self.dashboard;
+            let has_capability_warning = self.capability_warning.is_some();
+            let status_line: crate::desktop::tray::StatusLine = Arc::new(move || {
+                let address = if dashboard_enabled {
+                    status_origins.dashboard()
+                } else {
+                    status_origins.overlay()
+                };
+                crate::desktop::tray::format_status_line(Some(&address), has_capability_warning)
+            });
             *self.tray.get_mut() = Some(crate::desktop::tray::start(
-                self.dashboard.then_some(dashboard_url),
-                crate::logging::logs_dir(&self.paths),
+                crate::desktop::tray::TrayTargets {
+                    dashboard_url: self.dashboard.then_some(dashboard_url),
+                    overlays_dir: Arc::new(move || overlays_for_tray.current_root()),
+                    config_dir: self.paths.config().to_path_buf(),
+                    logs_dir: crate::logging::logs_dir(&self.paths),
+                    status_line,
+                },
                 self.shutdown_token.clone(),
             ));
         }
@@ -526,13 +547,14 @@ impl RuntimeHooks for ProductionRuntime {
             let client = vosu_net::streaming::StreamingClient::production();
             let cancel = self.shutdown_token.child_token();
             let executable = env::current_exe()?;
+            let current_version = self.bundle.version();
             let check = check_startup_and_prepare(
                 enabled,
                 self.paths.program(),
                 &executable,
-                &self.bundle.version(),
+                &current_version,
                 RELEASE_PLATFORM,
-                LATEST_RELEASE_API,
+                default_release_api(&current_version),
                 &NativePlatform,
                 &client,
                 &cancel,
@@ -574,14 +596,14 @@ impl RuntimeHooks for ProductionRuntime {
                         "Update available: v{} => v{version}",
                         self.bundle.version
                     ));
-                    self.update_notice = Some(UpdateNotice::Minor(version.to_string()));
+                    *self.update_notice.write() = Some(UpdateNotice::Minor(version.to_string()));
                 }
                 UpdateCheck::MajorAvailable(release) => {
                     self.logger.warn(format!(
                         "Major update available: v{} => v{} (requires dashboard confirmation): {}",
                         self.bundle.version, release.version, release.release_url
                     ));
-                    self.update_notice = Some(UpdateNotice::Major(release));
+                    *self.update_notice.write() = Some(UpdateNotice::Major(release));
                 }
                 UpdateCheck::Latest(version) => {
                     self.logger
@@ -636,7 +658,7 @@ impl RuntimeHooks for ProductionRuntime {
                             // Static-root cutover already happened synchronously in
                             // ConfigStore's before-publication barrier.
                             let effective = self.config.current();
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(target_os = "linux", windows))]
                             if self.ordinary_role && change.old.start_at_login != change.new.start_at_login {
                                 let mut login_state = self.login_state.lock().await;
                                 let enabled = self.config.current().start_at_login;
@@ -718,270 +740,6 @@ impl RuntimeHooks for ProductionRuntime {
             }
         })
     }
-}
-
-/// Runs the daemon for `bundle` with the real process environment and
-/// command line.
-pub async fn run_cli(bundle: &'static Bundle) -> io::Result<()> {
-    let raw_args: Vec<OsString> = env::args_os().collect();
-    match super::cli::classify_command_invocation(&raw_args) {
-        super::cli::CommandInvocation::RunDaemon => {}
-        super::cli::CommandInvocation::Command(command) => {
-            return super::cli::run_command(command, bundle).await;
-        }
-        super::cli::CommandInvocation::InvalidInput => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid command arguments; see vosu --help",
-            ));
-        }
-    }
-    let detached_gui_console = vosu_sys::platform::detach_private_console();
-    let mut logs_dir = None;
-    let startup_ready = Arc::new(AtomicBool::new(false));
-    let result = run_daemon(bundle, raw_args, &mut logs_dir, Arc::clone(&startup_ready)).await;
-    if detached_gui_console {
-        match &result {
-            Ok(Some(guard)) => vosu_sys::platform::show_startup_error_dialog(
-                "vosu",
-                &startup_guard_dialog_message(*guard, logs_dir.as_deref()),
-            ),
-            Err(error) if !startup_ready.load(Ordering::Acquire) => {
-                vosu_sys::platform::show_startup_error_dialog(
-                    "vosu failed to start",
-                    &startup_error_dialog_message(error, logs_dir.as_deref()),
-                );
-            }
-            _ => {}
-        }
-    }
-    result.map(|_| ())
-}
-
-async fn run_daemon(
-    bundle: &'static Bundle,
-    raw_args: Vec<OsString>,
-    logs_dir_out: &mut Option<PathBuf>,
-    startup_ready: Arc<AtomicBool>,
-) -> io::Result<Option<crate::app::StartupGuard>> {
-    // A7.3: an invalid VOSU_DASHBOARD fails startup before any probe or bind.
-    let dashboard_forced_off =
-        super::dashboard::forced_off(env::var_os(super::dashboard::ENV).as_deref())?;
-    if !cfg!(all(feature = "test-harness", debug_assertions))
-        && env::var_os(super::signals::TEST_STOP_FILE_ENV).is_some()
-    {
-        return Err(io::Error::other(
-            "VOSU_TEST_STOP_FILE requires a debug build with test-harness",
-        ));
-    }
-    let startup_flags = bundle.hosts.startup_flags(&raw_args);
-    // `argv` after the executable: the `--plugin`/`--tool` roots' input.
-    let args = raw_args.get(1..).unwrap_or_default().to_vec();
-    let dev_plugin_dirs = dev_plugins::StartupPlugins::parse(bundle, &args)?;
-    let environment = EnvironmentSnapshot::capture();
-    let resolver = SnapshotPathResolver {
-        executable: env::current_exe()?,
-        launch: env::current_dir()?,
-        environment: &environment,
-    };
-    let channel =
-        vosu_sys::platform::BuildChannel::from_version(bundle.version).map_err(io::Error::other)?;
-    let paths = Paths::resolve(&resolver, channel)?;
-    paths.initialize()?;
-    *logs_dir_out = Some(crate::logging::logs_dir(&paths));
-    let role = dispatch_startup_role(raw_args, &NativePlatform)
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    let ordinary_role = matches!(role, StartupDispatch::Ordinary { .. });
-    let startup_readiness = match role {
-        StartupDispatch::HelperCompleted => return Ok(None),
-        StartupDispatch::Ordinary { .. } => None,
-        StartupDispatch::Candidate(readiness) | StartupDispatch::Rollback(readiness) => {
-            Some(readiness)
-        }
-    };
-    let (config, settings_store) =
-        super::config::initialize_startup_storage(bundle, &paths, channel).await?;
-    let config = Arc::new(config);
-    // Read once: a live edit of ENABLE_DASHBOARD needs a restart.
-    let dashboard = !dashboard_forced_off && config.current().enable_dashboard;
-    if ordinary_role
-        && dashboard
-        && let Ok(target) = dashboard_listen_target(&config.current())
-        && let Some(url) = crate::desktop::existing_dashboard(&target.host, target.port).await
-    {
-        println!("vosu is already running; opening {url}");
-        if let Err(error) = vosu_sys::process_spawn::open_detached(&url) {
-            eprintln!("Could not open dashboard: {error}");
-        }
-        config.shutdown().await?;
-        return Ok(None);
-    }
-    let mut recovery_warning = None;
-    if ordinary_role
-        && crate::desktop::directory_writable(paths.program())
-        && matches!(
-            StartupDecision::evaluate(
-                &startup_flags,
-                &config.current(),
-                &environment,
-                StartupPlatform::CURRENT,
-                paths.program(),
-            ),
-            StartupDecision::Run { .. }
-        )
-    {
-        match recover_startup_update(paths.program(), &NativePlatform) {
-            Ok(Some(RecoveryAction::ResumeCandidate | RecoveryAction::RestoreRollback)) => {
-                config.shutdown().await?;
-                return Ok(None);
-            }
-            Ok(_) => {}
-            Err(
-                crate::updater::UpdateError::AlreadyRunning
-                | crate::updater::UpdateError::LiveOwner,
-            ) => {
-                config.shutdown().await?;
-                return Err(io::Error::new(
-                    io::ErrorKind::ResourceBusy,
-                    StartupOwnerConflict,
-                ));
-            }
-            Err(error) if recovery_error_is_nonfatal(&error) => {
-                recovery_warning = Some(error.to_string());
-            }
-            Err(error) => {
-                config.shutdown().await?;
-                return Err(io::Error::other(error.to_string()));
-            }
-        }
-    }
-    let logger = Logger::new(
-        crate::logging::logs_dir(&paths),
-        daemon_logger_options(bundle, config.current().debug_log),
-        Arc::new(StdoutConsole),
-    )?;
-    super::tracing_log::install(logger.clone());
-    if let Some(warning) = recovery_warning {
-        logger.warn(format!(
-            "Update recovery was quarantined; continuing for diagnostics: {warning}"
-        ));
-    }
-    logger.info("Starting %vosu%");
-    #[cfg(target_os = "linux")]
-    let capability_warning = if ordinary_role {
-        vosu_sys::platform::cap_sys_ptrace_warning(&resolver.executable)
-    } else {
-        None
-    };
-    #[cfg(not(target_os = "linux"))]
-    let capability_warning: Option<String> = None;
-    if let Some(warning) = &capability_warning {
-        logger.warn(warning.clone());
-    }
-    for warning in config.warnings() {
-        logger.warn(warning.clone());
-    }
-
-    #[cfg(target_os = "linux")]
-    if ordinary_role {
-        let enabled = config.current().start_at_login;
-        match tokio::task::spawn_blocking(move || crate::desktop::login::reconcile(enabled)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                logger.warn(format!("Start at login could not be reconciled: {error}"))
-            }
-            Err(error) => logger.warn(format!("Start at login task failed: {error}")),
-        }
-    }
-    let current = config.current();
-    let changes = config.subscribe();
-    let shutdown_token = CancellationToken::new();
-    let signal_task = tokio::spawn(run_signal_cancellation(shutdown_token.clone()));
-    // Resolve development roots before constructing owned runtime resources.
-    let dev_tools = crate::tools::development_roots(&args)?;
-    let origins = crate::server::origins::Origins::new(
-        crate::desktop::dashboard_url(&current.server_ip, listen_target(&current)?.port),
-        crate::desktop::dashboard_url(
-            &current.dashboard_ip,
-            dashboard_listen_target(&current)?.port,
-        ),
-    )?;
-    let origins = Arc::new(if dashboard {
-        origins
-    } else {
-        origins.without_dashboard()
-    });
-    let plugin_settings = Arc::new(PluginSettingsService::with_delivery_transform(
-        settings_store as Arc<dyn SettingsStorage>,
-        overlay_root_delivery_transform(paths.clone(), bundle.overlay_root),
-    ));
-    let plugin_host =
-        api_v1::resource_host(logger.clone(), plugin_settings.clone(), paths.data()).await?;
-    let state_host = vosu_surface::state::install_state_host(plugin_host.surface_host())
-        .map_err(io::Error::other)?;
-    // Discovery/foreground poller start in `compose()`, not here (P3: only after `App::run`'s guards).
-    let hooks = ProductionRuntime {
-        bundle,
-        config,
-        changes,
-        logger,
-        paths: paths.clone(),
-        shutdown_token,
-        signal_task: AsyncMutex::new(Some(signal_task)),
-        startup_readiness,
-        authorizer: Arc::new(ReloadableAuthorizer::new(
-            &current.allowed_ips,
-            &current.server_ip,
-        )),
-        update_handed_off: AtomicBool::new(false),
-        update_notice: None,
-        capability_warning,
-        startup_ready,
-        removed_routes: Arc::default(),
-        overlay: AsyncMutex::new(None),
-        plugin_settings,
-        tools: AsyncMutex::new(None),
-        tool_host: AsyncMutex::new(None),
-        catalog: AsyncMutex::new(None),
-        dev_tools,
-        dev_plugins: dev_plugin_dirs,
-        api_v1: api_v1::ApiV1Service::new(&plugin_host, &current),
-        plugins: plugin_host,
-        state_host: AsyncMutex::new(Some(state_host)),
-        adapters: AsyncMutex::new(None),
-        listener: AsyncMutex::new(None),
-        dashboard_listener: AsyncMutex::new(None),
-        origins,
-        hubs: AsyncMutex::new(None),
-        ordinary_role,
-        dashboard,
-        tray: AsyncMutex::new(None),
-        discovery: AsyncMutex::new(None),
-        #[cfg(windows)]
-        foreground: AsyncMutex::new(None),
-        #[cfg(target_os = "linux")]
-        login_state: Arc::new(AsyncMutex::new(current.start_at_login)),
-    };
-    let mut app = App::new(
-        startup_flags,
-        environment,
-        paths.program().to_path_buf(),
-        StartupPlatform::CURRENT,
-        current,
-        hooks,
-    );
-
-    let run_result = app.run().await;
-    let guarded = match &run_result {
-        Ok(StartupOutcome::Guarded(guard)) => Some(*guard),
-        _ => None,
-    };
-    if matches!(run_result, Ok(StartupOutcome::Started)) {
-        app.hooks().logger.info("Shutting down %vosu%");
-    }
-    finish_runtime_run(run_result, app.hooks().shutdown())
-        .await
-        .map(|()| guarded)
 }
 
 #[cfg(feature = "bench-harness")]

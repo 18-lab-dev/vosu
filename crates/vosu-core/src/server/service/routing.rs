@@ -188,6 +188,26 @@ impl ProductionRouteDelegate {
             Endpoint::SettingsSave => self.settings_save(request.headers(), body).await,
             Endpoint::SettingsView => json_response(StatusCode::OK, self.services.config.view()),
             Endpoint::RunUpdates => self.run_updates(body, response_flush_barrier(&request)).await,
+            Endpoint::UpdaterCheck => {
+                update_check_response(self.services.updater.check_update().await)
+            }
+            Endpoint::UpdaterClearQuarantine => match self.services.updater.clear_quarantine().await
+            {
+                Ok(()) => no_store_json_response(StatusCode::OK, json!({ "ok": true })),
+                Err(error) => no_store_json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": error }),
+                ),
+            },
+            Endpoint::MigrationDismiss => {
+                match self.services.report_input.dismiss_migration().await {
+                    Ok(()) => no_store_json_response(StatusCode::OK, json!({ "ok": true })),
+                    Err(error) => no_store_json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        json!({ "error": error }),
+                    ),
+                }
+            }
             Endpoint::GenerateReport => self.generate_report().await,
             Endpoint::Asset
             | Endpoint::Favicon

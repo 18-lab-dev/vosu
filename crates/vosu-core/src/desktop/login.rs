@@ -1,21 +1,37 @@
-//! Opt-in graphical-session startup through the systemd user manager.
+//! Opt-in graphical-session startup (systemd user service on Linux, HKCU `Run` key on Windows).
 
+#[cfg(windows)]
+pub fn reconcile(enabled: bool) -> std::io::Result<()> {
+    let executable = std::env::current_exe()?;
+    vosu_sys::platform::sync_windows_start_at_login(enabled, &executable)
+}
+
+#[cfg(target_os = "linux")]
 use std::io::{self, Write};
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
+#[cfg(target_os = "linux")]
 use vosu_sys::platform::{PathResolver, SystemPathResolver};
 
+#[cfg(target_os = "linux")]
 const UNIT_NAME: &str = "vosu.service";
+#[cfg(target_os = "linux")]
 const MARKER: &str = "# Written by vosu: Start at login";
 
 /// Runs commands without involving a shell; tests can record argv instead.
+#[cfg(target_os = "linux")]
 pub trait CommandRunner {
     fn run(&self, program: &str, args: &[&str]) -> io::Result<()>;
 }
 
+#[cfg(target_os = "linux")]
 pub struct SystemCommandRunner;
 
+#[cfg(target_os = "linux")]
 impl CommandRunner for SystemCommandRunner {
     fn run(&self, program: &str, args: &[&str]) -> io::Result<()> {
         let mut child = vosu_sys::process_spawn::spawn(
@@ -62,11 +78,13 @@ impl CommandRunner for SystemCommandRunner {
 }
 
 /// Reconciles only vosu's marked user unit. Enabling never starts a second daemon.
+#[cfg(target_os = "linux")]
 pub fn reconcile(enabled: bool) -> io::Result<()> {
     reconcile_with(enabled, &SystemPathResolver, &SystemCommandRunner)
 }
 
 /// Injected path and command boundaries; no process-global environment mutation.
+#[cfg(target_os = "linux")]
 pub fn reconcile_with(
     enabled: bool,
     resolver: &impl PathResolver,
@@ -104,6 +122,7 @@ pub fn reconcile_with(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn unit_path(resolver: &impl PathResolver) -> io::Result<PathBuf> {
     let nonempty = |name| {
         resolver
@@ -122,6 +141,7 @@ fn unit_path(resolver: &impl PathResolver) -> io::Result<PathBuf> {
     Ok(root.join("systemd/user").join(UNIT_NAME))
 }
 
+#[cfg(target_os = "linux")]
 fn owned_unit(path: &Path) -> io::Result<Option<String>> {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -144,6 +164,7 @@ fn owned_unit(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(text))
 }
 
+#[cfg(target_os = "linux")]
 fn unit_text(executable: &Path) -> io::Result<String> {
     use std::os::unix::ffi::OsStrExt;
     if !executable.is_absolute() {
@@ -171,7 +192,7 @@ fn unit_text(executable: &Path) -> io::Result<String> {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::cell::RefCell;

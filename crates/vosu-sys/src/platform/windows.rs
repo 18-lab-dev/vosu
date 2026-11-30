@@ -483,6 +483,138 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+fn wide_str(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE_NAME: &str = "vosu";
+
+struct RegKey(windows_sys::Win32::System::Registry::HKEY);
+
+impl Drop for RegKey {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was opened by `RegCreateKeyExW` or `RegOpenKeyExW`
+            // and is closed exactly once on drop.
+            unsafe {
+                windows_sys::Win32::System::Registry::RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+fn format_windows_run_command(executable: &Path) -> io::Result<Vec<u16>> {
+    if !executable.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "executable path must be absolute",
+        ));
+    }
+    let units: Vec<u16> = executable.as_os_str().encode_wide().collect();
+    if units.is_empty() || units.contains(&0) || units.contains(&(b'"' as u16)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "executable path must not be empty or contain quotes or NUL",
+        ));
+    }
+    let mut quoted = Vec::with_capacity(units.len() + 3);
+    quoted.push(b'"' as u16);
+    quoted.extend_from_slice(&units);
+    quoted.push(b'"' as u16);
+    quoted.push(0);
+    Ok(quoted)
+}
+
+pub(super) fn sync_windows_start_at_login(enabled: bool, executable: &Path) -> io::Result<()> {
+    sync_windows_start_at_login_in_subkey(RUN_SUBKEY, enabled, executable)
+}
+
+fn sync_windows_start_at_login_in_subkey(
+    subkey: &str,
+    enabled: bool,
+    executable: &Path,
+) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCreateKeyExW,
+        RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+    };
+
+    let subkey_wide = wide_str(subkey);
+    let value_wide = wide_str(RUN_VALUE_NAME);
+    if enabled {
+        let command_wide = format_windows_run_command(executable)?;
+        let byte_len = u32::try_from(command_wide.len() * std::mem::size_of::<u16>())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "executable path too long"))?;
+        let mut raw_key: HKEY = std::ptr::null_mut();
+        // SAFETY: `subkey_wide` is NUL-terminated UTF-16; optional class and
+        // security pointers are null; `raw_key` receives the opened handle.
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey_wide.as_ptr(),
+                0,
+                std::ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                std::ptr::null(),
+                &mut raw_key,
+                std::ptr::null_mut(),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let key = RegKey(raw_key);
+        // SAFETY: `key.0` is a live HKCU handle opened with `KEY_SET_VALUE`;
+        // `value_wide` and `command_wide` are NUL-terminated UTF-16 buffers and
+        // `byte_len` is the exact byte length of `command_wide`.
+        let status = unsafe {
+            RegSetValueExW(
+                key.0,
+                value_wide.as_ptr(),
+                0,
+                REG_SZ,
+                command_wide.as_ptr().cast::<u8>(),
+                byte_len,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        Ok(())
+    } else {
+        let mut raw_key: HKEY = std::ptr::null_mut();
+        // SAFETY: `subkey_wide` is NUL-terminated UTF-16 and `raw_key` is a
+        // valid output pointer for `RegOpenKeyExW`.
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey_wide.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut raw_key,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+            return Ok(());
+        }
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let key = RegKey(raw_key);
+        // SAFETY: `key.0` is a live HKCU handle opened with `KEY_SET_VALUE` and
+        // `value_wide` is NUL-terminated UTF-16.
+        let status = unsafe { RegDeleteValueW(key.0, value_wide.as_ptr()) };
+        if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(status as i32))
+        }
+    }
+}
+
 /// Test-only seam letting `windows_tests` prove
 /// [`read_published`]'s retry path actually ran, instead of racing a
 /// fixed wall-clock sleep against a writer thread.

@@ -23,7 +23,19 @@ pub fn detach_private_console() -> bool {
 /// Displays a modal error dialog for graphical launches where the private
 /// console was detached and startup failed before the tray/dashboard started.
 pub fn show_startup_error_dialog(title: &str, message: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK};
+    show_message_box(title, message, MB_OK | MB_ICONERROR);
+}
+
+/// Displays a modal informational dialog for graphical launches (for example,
+/// when a second instance detects an already-running daemon with dashboard off).
+pub fn show_startup_info_dialog(title: &str, message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK};
+    show_message_box(title, message, MB_OK | MB_ICONINFORMATION);
+}
+
+fn show_message_box(title: &str, message: &str, flags: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW;
 
     let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     let message_wide: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
@@ -35,7 +47,7 @@ pub fn show_startup_error_dialog(title: &str, message: &str) {
             std::ptr::null_mut(),
             message_wide.as_ptr(),
             title_wide.as_ptr(),
-            MB_OK | MB_ICONERROR,
+            flags,
         );
     }
 }

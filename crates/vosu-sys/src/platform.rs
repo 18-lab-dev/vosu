@@ -9,7 +9,9 @@ mod linux;
 mod windows;
 pub use channel::BuildChannel;
 #[cfg(windows)]
-pub use console::{detach_private_console, open_log_console, show_startup_error_dialog};
+pub use console::{
+    detach_private_console, open_log_console, show_startup_error_dialog, show_startup_info_dialog,
+};
 
 /// Non-Windows platforms never allocate a Windows private GUI console.
 #[cfg(not(windows))]
@@ -21,10 +23,20 @@ pub fn detach_private_console() -> bool {
 #[cfg(not(windows))]
 pub fn show_startup_error_dialog(_title: &str, _message: &str) {}
 
+/// No-op off Windows; Windows shows a modal informational dialog for detached GUI launches.
+#[cfg(not(windows))]
+pub fn show_startup_info_dialog(_title: &str, _message: &str) {}
+
 /// Stable Windows volume/file identity for an open file, including across renames.
 #[cfg(windows)]
 pub fn file_identity(file: &std::fs::File) -> io::Result<(u64, u64)> {
     windows::file_identity(file)
+}
+
+/// Synchronizes the current user's HKCU `Run` entry for `vosu`.
+#[cfg(windows)]
+pub fn sync_windows_start_at_login(enabled: bool, executable: &Path) -> io::Result<()> {
+    windows::sync_windows_start_at_login(enabled, executable)
 }
 
 use std::ffi::OsString;

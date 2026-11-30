@@ -1,0 +1,303 @@
+//! Process entrypoints (`run_cli` and `run_daemon`) separated from
+//! `ProductionRuntime`'s lifecycle hooks to keep both modules concise.
+
+use super::*;
+
+use super::signals::run_signal_cancellation;
+
+/// Runs the daemon for `bundle` with the real process environment and
+/// command line.
+pub async fn run_cli(bundle: &'static Bundle) -> io::Result<()> {
+    let raw_args: Vec<OsString> = env::args_os().collect();
+    match super::cli::classify_command_invocation(&raw_args) {
+        super::cli::CommandInvocation::RunDaemon => {}
+        super::cli::CommandInvocation::Command(command) => {
+            return super::cli::run_command(command, bundle).await;
+        }
+        super::cli::CommandInvocation::InvalidInput => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid command arguments; see vosu --help",
+            ));
+        }
+    }
+    let detached_gui_console = vosu_sys::platform::detach_private_console();
+    let mut logs_dir = None;
+    let startup_ready = Arc::new(AtomicBool::new(false));
+    let result = run_daemon(bundle, raw_args, &mut logs_dir, Arc::clone(&startup_ready)).await;
+    if detached_gui_console {
+        match &result {
+            Ok(DaemonExit::Guarded(guard)) => vosu_sys::platform::show_startup_error_dialog(
+                "vosu",
+                &startup_guard_dialog_message(*guard, logs_dir.as_deref()),
+            ),
+            Ok(DaemonExit::AlreadyRunningNoDashboard) => {
+                vosu_sys::platform::show_startup_info_dialog(
+                    "vosu",
+                    ALREADY_RUNNING_NO_DASHBOARD_MESSAGE,
+                );
+            }
+            Err(error) if !startup_ready.load(Ordering::Acquire) => {
+                vosu_sys::platform::show_startup_error_dialog(
+                    "vosu failed to start",
+                    &startup_error_dialog_message(error, logs_dir.as_deref()),
+                );
+            }
+            _ => {}
+        }
+    }
+    result.map(|_| ())
+}
+
+async fn run_daemon(
+    bundle: &'static Bundle,
+    raw_args: Vec<OsString>,
+    logs_dir_out: &mut Option<PathBuf>,
+    startup_ready: Arc<AtomicBool>,
+) -> io::Result<DaemonExit> {
+    // A7.3: an invalid VOSU_DASHBOARD fails startup before any probe or bind.
+    let dashboard_forced_off =
+        super::dashboard::forced_off(env::var_os(super::dashboard::ENV).as_deref())?;
+    if !cfg!(all(feature = "test-harness", debug_assertions))
+        && env::var_os(super::signals::TEST_STOP_FILE_ENV).is_some()
+    {
+        return Err(io::Error::other(
+            "VOSU_TEST_STOP_FILE requires a debug build with test-harness",
+        ));
+    }
+    let startup_flags = bundle.hosts.startup_flags(&raw_args);
+    // `argv` after the executable: the `--plugin`/`--tool` roots' input.
+    let args = raw_args.get(1..).unwrap_or_default().to_vec();
+    let dev_plugin_dirs = dev_plugins::StartupPlugins::parse(bundle, &args)?;
+    let environment = EnvironmentSnapshot::capture();
+    let resolver = SnapshotPathResolver {
+        executable: env::current_exe()?,
+        launch: env::current_dir()?,
+        environment: &environment,
+    };
+    let channel =
+        vosu_sys::platform::BuildChannel::from_version(bundle.version).map_err(io::Error::other)?;
+    let paths = Paths::resolve(&resolver, channel)?;
+    paths.initialize()?;
+    *logs_dir_out = Some(crate::logging::logs_dir(&paths));
+    let role = dispatch_startup_role(raw_args, &NativePlatform)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let ordinary_role = matches!(role, StartupDispatch::Ordinary { .. });
+    let startup_readiness = match role {
+        StartupDispatch::HelperCompleted => return Ok(DaemonExit::Normal),
+        StartupDispatch::Ordinary { .. } => None,
+        StartupDispatch::Candidate(readiness) | StartupDispatch::Rollback(readiness) => {
+            Some(readiness)
+        }
+    };
+    let (config, settings_store) =
+        super::config::initialize_startup_storage(bundle, &paths, channel).await?;
+    let config = Arc::new(config);
+    // Read once: a live edit of ENABLE_DASHBOARD needs a restart.
+    let dashboard = !dashboard_forced_off && config.current().enable_dashboard;
+    if ordinary_role && dashboard {
+        if let Ok(target) = dashboard_listen_target(&config.current())
+            && let Some(url) = crate::desktop::existing_dashboard(&target.host, target.port).await
+        {
+            println!("vosu is already running; opening {url}");
+            if let Err(error) = vosu_sys::process_spawn::open_detached(&url) {
+                eprintln!("Could not open dashboard: {error}");
+            }
+            config.shutdown().await?;
+            return Ok(DaemonExit::Normal);
+        }
+    } else if ordinary_role
+        && let Ok(target) = listen_target(&config.current())
+        && crate::desktop::existing_overlay_instance(&target.host, target.port).await
+    {
+        println!("{ALREADY_RUNNING_NO_DASHBOARD_MESSAGE}");
+        config.shutdown().await?;
+        return Ok(DaemonExit::AlreadyRunningNoDashboard);
+    }
+    let mut recovery_warning = None;
+    let mut updater_warning = None;
+    if ordinary_role
+        && crate::desktop::directory_writable(paths.program())
+        && matches!(
+            StartupDecision::evaluate(
+                &startup_flags,
+                &config.current(),
+                &environment,
+                StartupPlatform::CURRENT,
+                paths.program(),
+            ),
+            StartupDecision::Run { .. }
+        )
+    {
+        match recover_startup_update(paths.program(), &NativePlatform) {
+            Ok(Some(RecoveryAction::ResumeCandidate | RecoveryAction::RestoreRollback)) => {
+                config.shutdown().await?;
+                return Ok(DaemonExit::Normal);
+            }
+            Ok(_) => {
+                if crate::updater::has_quarantined_entries(paths.program()) {
+                    updater_warning = Some(
+                        "A previous update was quarantined and automatic updates are paused. Clear the quarantine in Settings to re-enable updates."
+                            .to_owned(),
+                    );
+                }
+            }
+            Err(
+                crate::updater::UpdateError::AlreadyRunning
+                | crate::updater::UpdateError::LiveOwner,
+            ) => {
+                config.shutdown().await?;
+                return Err(io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    StartupOwnerConflict,
+                ));
+            }
+            Err(error) if recovery_error_is_nonfatal(&error) => {
+                let message = error.to_string();
+                updater_warning = Some(format!(
+                    "A previous update was quarantined and automatic updates are paused ({message}). Clear the quarantine in Settings to re-enable updates."
+                ));
+                recovery_warning = Some(message);
+            }
+            Err(error) => {
+                config.shutdown().await?;
+                return Err(io::Error::other(error.to_string()));
+            }
+        }
+    }
+    let logger = Logger::new(
+        crate::logging::logs_dir(&paths),
+        daemon_logger_options(bundle, config.current().debug_log),
+        Arc::new(StdoutConsole),
+    )?;
+    super::tracing_log::install(logger.clone());
+    if let Some(warning) = recovery_warning {
+        logger.warn(format!(
+            "Update recovery was quarantined; continuing for diagnostics: {warning}"
+        ));
+    }
+    logger.info("Starting %vosu%");
+    #[cfg(target_os = "linux")]
+    let capability_warning = if ordinary_role {
+        vosu_sys::platform::cap_sys_ptrace_warning(&resolver.executable)
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let capability_warning: Option<String> = None;
+    if let Some(warning) = &capability_warning {
+        logger.warn(warning.clone());
+    }
+    for warning in config.warnings() {
+        logger.warn(warning.clone());
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    if ordinary_role {
+        let enabled = config.current().start_at_login;
+        match tokio::task::spawn_blocking(move || crate::desktop::login::reconcile(enabled)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                logger.warn(format!("Start at login could not be reconciled: {error}"))
+            }
+            Err(error) => logger.warn(format!("Start at login task failed: {error}")),
+        }
+    }
+    let config_root = paths.config().to_path_buf();
+    let migration_summary =
+        tokio::task::spawn_blocking(move || crate::migration::load_migration_summary(&config_root))
+            .await
+            .ok()
+            .flatten();
+    let current = config.current();
+    let changes = config.subscribe();
+    let shutdown_token = CancellationToken::new();
+    let signal_task = tokio::spawn(run_signal_cancellation(shutdown_token.clone()));
+    // Resolve development roots before constructing owned runtime resources.
+    let dev_tools = crate::tools::development_roots(&args)?;
+    let origins = crate::server::origins::Origins::new(
+        crate::desktop::dashboard_url(&current.server_ip, listen_target(&current)?.port),
+        crate::desktop::dashboard_url(
+            &current.dashboard_ip,
+            dashboard_listen_target(&current)?.port,
+        ),
+    )?;
+    let origins = Arc::new(if dashboard {
+        origins
+    } else {
+        origins.without_dashboard()
+    });
+    let plugin_settings = Arc::new(PluginSettingsService::with_delivery_transform(
+        settings_store as Arc<dyn SettingsStorage>,
+        overlay_root_delivery_transform(paths.clone(), bundle.overlay_root),
+    ));
+    let plugin_host =
+        api_v1::resource_host(logger.clone(), plugin_settings.clone(), paths.data()).await?;
+    let state_host = vosu_surface::state::install_state_host(plugin_host.surface_host())
+        .map_err(io::Error::other)?;
+    // Discovery/foreground poller start in `compose()`, not here (P3: only after `App::run`'s guards).
+    let hooks = ProductionRuntime {
+        bundle,
+        config,
+        changes,
+        logger,
+        paths: paths.clone(),
+        shutdown_token,
+        signal_task: AsyncMutex::new(Some(signal_task)),
+        startup_readiness,
+        authorizer: Arc::new(ReloadableAuthorizer::new(
+            &current.allowed_ips,
+            &current.server_ip,
+        )),
+        update_handed_off: AtomicBool::new(false),
+        update_notice: Arc::new(parking_lot::RwLock::new(None)),
+        capability_warning,
+        updater_warning: Arc::new(parking_lot::RwLock::new(updater_warning)),
+        migration_summary: Arc::new(parking_lot::RwLock::new(migration_summary)),
+        startup_ready,
+        removed_routes: Arc::default(),
+        overlay: AsyncMutex::new(None),
+        plugin_settings,
+        tools: AsyncMutex::new(None),
+        tool_host: AsyncMutex::new(None),
+        catalog: AsyncMutex::new(None),
+        dev_tools,
+        dev_plugins: dev_plugin_dirs,
+        api_v1: api_v1::ApiV1Service::new(&plugin_host, &current),
+        plugins: plugin_host,
+        state_host: AsyncMutex::new(Some(state_host)),
+        adapters: AsyncMutex::new(None),
+        listener: AsyncMutex::new(None),
+        dashboard_listener: AsyncMutex::new(None),
+        origins,
+        hubs: AsyncMutex::new(None),
+        ordinary_role,
+        dashboard,
+        tray: AsyncMutex::new(None),
+        discovery: AsyncMutex::new(None),
+        #[cfg(windows)]
+        foreground: AsyncMutex::new(None),
+        #[cfg(any(target_os = "linux", windows))]
+        login_state: Arc::new(AsyncMutex::new(current.start_at_login)),
+    };
+    let mut app = App::new(
+        startup_flags,
+        environment,
+        paths.program().to_path_buf(),
+        StartupPlatform::CURRENT,
+        current,
+        hooks,
+    );
+
+    let run_result = app.run().await;
+    let exit = match &run_result {
+        Ok(StartupOutcome::Guarded(guard)) => DaemonExit::Guarded(*guard),
+        _ => DaemonExit::Normal,
+    };
+    if matches!(run_result, Ok(StartupOutcome::Started)) {
+        app.hooks().logger.info("Shutting down %vosu%");
+    }
+    finish_runtime_run(run_result, app.hooks().shutdown())
+        .await
+        .map(|()| exit)
+}

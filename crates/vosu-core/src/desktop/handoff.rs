@@ -23,6 +23,18 @@ fn browser_host(host: &str) -> &str {
 /// The total timeout includes name resolution, connection, and a bounded header read.
 pub async fn existing_dashboard(host: &str, port: u16) -> Option<String> {
     let host = browser_host(host);
+    probe_vosu_http(host, port, "/favicon.ico")
+        .await
+        .then(|| dashboard_url(host, port))
+}
+
+/// Probes the overlay listener (`/api/v1/sessions`) for an already-running vosu
+/// daemon when the dashboard listener is disabled.
+pub async fn existing_overlay_instance(host: &str, port: u16) -> bool {
+    probe_vosu_http(browser_host(host), port, "/api/v1/sessions").await
+}
+
+async fn probe_vosu_http(host: &str, port: u16, path: &str) -> bool {
     let probe = async {
         let mut stream = tokio::time::timeout(
             Duration::from_millis(400),
@@ -37,10 +49,8 @@ pub async fn existing_dashboard(host: &str, port: u16) -> Option<String> {
         };
         stream
             .write_all(
-                format!(
-                    "GET /favicon.ico HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
-                )
-                .as_bytes(),
+                format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
             )
             .await?;
         let mut header = [0_u8; 8192];
@@ -62,10 +72,10 @@ pub async fn existing_dashboard(host: &str, port: u16) -> Option<String> {
             }
         }
     };
-    match tokio::time::timeout(Duration::from_millis(1500), probe).await {
-        Ok(Ok(true)) => Some(dashboard_url(host, port)),
-        _ => None,
-    }
+    matches!(
+        tokio::time::timeout(Duration::from_millis(1500), probe).await,
+        Ok(Ok(true))
+    )
 }
 
 fn identifies_vosu(bytes: &[u8]) -> bool {
@@ -132,5 +142,52 @@ mod tests {
             );
             vosu_proptest::bounded!(server).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn overlay_instance_probe_checks_sessions_route_and_identity_header() {
+        for (response, expected) in [
+            (
+                b"HTTP/1.1 200 OK\r\nX-Vosu-Identity: vosu\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"sessions\":[]}" as &[u8],
+                true,
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"sessions\":[]}",
+                false,
+            ),
+            (
+                b"HTTP/1.1 404 Not Found\r\nX-Vosu-Identity: vosu\r\nContent-Length: 0\r\n\r\n",
+                false,
+            ),
+        ] {
+            let listener =
+                vosu_proptest::bounded!(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = vosu_proptest::bounded!(listener.accept()).unwrap();
+                let mut request = [0_u8; 1024];
+                let read = vosu_proptest::bounded!(stream.read(&mut request)).unwrap();
+                assert!(
+                    request[..read].starts_with(b"GET /api/v1/sessions HTTP/1.1\r\n"),
+                    "unexpected probe request: {:?}",
+                    String::from_utf8_lossy(&request[..read])
+                );
+                vosu_proptest::bounded!(stream.write_all(response)).unwrap();
+            });
+            assert_eq!(
+                vosu_proptest::bounded!(existing_overlay_instance("0.0.0.0", port)),
+                expected
+            );
+            vosu_proptest::bounded!(server).unwrap();
+        }
+        // Closed port returns false without erroring.
+        let listener =
+            vosu_proptest::bounded!(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert!(!vosu_proptest::bounded!(existing_overlay_instance(
+            "127.0.0.1",
+            closed_port
+        )));
     }
 }

@@ -476,3 +476,93 @@
 
         server.abort();
     }
+
+    #[test]
+    fn prerelease_builds_discover_newer_prereleases_and_stable_while_stable_rejects_prereleases() {
+        let alpha2 = Version::parse("2.0.0-alpha.2").unwrap();
+        let stable = Version::new(1, 2, 6);
+        assert_eq!(default_release_api(&alpha2), RELEASES_LIST_API);
+        assert_eq!(default_release_api(&stable), LATEST_RELEASE_API);
+        assert_eq!(default_release_api(&Version::new(2, 0, 0)), LATEST_RELEASE_API);
+
+        let a3_asset = asset("vosu-linux-v2.0.0-alpha.3.zip", &format!("sha256:{HASH}"));
+        let stable_asset = asset("vosu-linux-v2.0.0.zip", &format!("sha256:{HASH}"));
+
+        // Prerelease 2.0.0-alpha.2 finds 2.0.0-alpha.3 (ignoring drafts and non-semver tags).
+        let list_with_alpha3 = format!(
+            r#"[
+                {{"tag_name":"v2.0.0-alpha.9","draft":true,"prerelease":true,"assets":[]}},
+                {{"tag_name":"nightly-latest","draft":false,"prerelease":true,"assets":[]}},
+                {{"tag_name":"v2.0.0-alpha.1","draft":false,"prerelease":true,"assets":[]}},
+                {{"tag_name":"v2.0.0-alpha.3","draft":false,"prerelease":true,"assets":[{a3_asset}]}}
+            ]"#
+        );
+        match parse_release_list(list_with_alpha3.as_bytes(), &alpha2, "linux", false).unwrap() {
+            ReleaseDecision::Update(validated) => {
+                assert_eq!(validated.version, Version::parse("2.0.0-alpha.3").unwrap());
+                assert_eq!(validated.asset_name, "vosu-linux-v2.0.0-alpha.3.zip");
+            }
+            other => panic!("expected prerelease Update, got {other:?}"),
+        }
+
+        // Prerelease 2.0.0-alpha.2 also graduates to stable 2.0.0 (higher than 2.0.0-alpha.3).
+        let list_with_stable = format!(
+            r#"[
+                {{"tag_name":"v2.0.0-alpha.3","draft":false,"prerelease":true,"assets":[{a3_asset}]}},
+                {{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{stable_asset}]}}
+            ]"#
+        );
+        match parse_release_list(list_with_stable.as_bytes(), &alpha2, "linux", false).unwrap() {
+            ReleaseDecision::Update(validated) => {
+                assert_eq!(validated.version, Version::new(2, 0, 0));
+            }
+            other => panic!("expected stable graduation Update, got {other:?}"),
+        }
+
+        // Stable 1.2.6 strictly rejects 2.0.0-alpha.3 in both single-release and list parsers.
+        assert_eq!(
+            parse_latest_release(
+                &release("v2.0.0-alpha.3", "\"prerelease\":true,", &a3_asset),
+                &stable,
+                "linux",
+                true
+            )
+            .unwrap(),
+            ReleaseDecision::Latest(stable.clone())
+        );
+        assert_eq!(
+            parse_release_list(list_with_alpha3.as_bytes(), &stable, "linux", true).unwrap(),
+            ReleaseDecision::Latest(stable.clone())
+        );
+
+        // Next major prerelease requires consent just like stable major jumps.
+        let list_major = r#"[
+            {"tag_name":"v3.0.0-alpha.1","draft":false,"prerelease":true,"html_url":"https://example.com/v3","assets":[]}
+        ]"#;
+        assert_eq!(
+            parse_release_list(list_major.as_bytes(), &alpha2, "linux", false).unwrap(),
+            ReleaseDecision::MajorAvailable(MajorRelease {
+                version: Version::parse("3.0.0-alpha.1").unwrap(),
+                release_url: "https://example.com/v3".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn clear_quarantine_removes_only_quarantine_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!has_quarantined_entries(dir.path()));
+        let q1 = dir.path().join(".vosu-update.quarantine-12345");
+        let q2 = dir.path().join(".vosu-update.quarantine");
+        let keep = dir.path().join("vosu.toml");
+        fs::write(&q1, b"quarantined").unwrap();
+        fs::write(&q2, b"quarantined2").unwrap();
+        fs::write(&keep, b"keep").unwrap();
+        assert!(has_quarantined_entries(dir.path()));
+        assert_eq!(clear_quarantine(dir.path()).unwrap(), 2);
+        assert!(!has_quarantined_entries(dir.path()));
+        assert!(!q1.exists());
+        assert!(!q2.exists());
+        assert!(keep.exists());
+        assert_eq!(clear_quarantine(dir.path()).unwrap(), 0);
+    }

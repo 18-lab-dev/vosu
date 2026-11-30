@@ -17,4 +17,4 @@ Exec=vosu
 
 [Desktop Action Logs]
 Name=View Logs
-Exec=vosu logs --follow
+Exec=vosu logs --follow --window

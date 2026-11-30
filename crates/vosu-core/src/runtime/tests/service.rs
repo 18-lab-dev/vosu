@@ -223,6 +223,8 @@ async fn updater_rejects_readonly_package_directory_before_network_access() {
         root.path().to_path_buf(),
         CancellationToken::new(),
         VERSION_FIXTURE.version(),
+        Arc::new(parking_lot::RwLock::new(None)),
+        Arc::new(parking_lot::RwLock::new(None)),
     );
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
     let result = bounded!(updater.run_update(false));

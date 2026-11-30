@@ -637,3 +637,129 @@ fn private_metadata_merge_leaves_original_visible_until_publication() {
     stage.finish(Ok(())).unwrap();
     assert_eq!(fs::read_to_string(&target).unwrap(), "new");
 }
+
+#[test]
+fn windows_start_at_login_registry_roundtrip_and_validation() {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_SZ, RegDeleteKeyW, RegOpenKeyExW,
+        RegQueryValueExW,
+    };
+
+    fn query_run_value(subkey: &str) -> io::Result<Option<String>> {
+        let subkey_wide = wide_str(subkey);
+        let value_wide = wide_str(RUN_VALUE_NAME);
+        let mut raw_key: HKEY = std::ptr::null_mut();
+        // SAFETY: `subkey_wide` is NUL-terminated UTF-16; `raw_key` receives the opened handle.
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey_wide.as_ptr(),
+                0,
+                KEY_QUERY_VALUE,
+                &mut raw_key,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+            return Ok(None);
+        }
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let key = RegKey(raw_key);
+        let mut kind = 0_u32;
+        let mut byte_len = 0_u32;
+        // SAFETY: querying required buffer length with a null data pointer is documented.
+        let status = unsafe {
+            RegQueryValueExW(
+                key.0,
+                value_wide.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                std::ptr::null_mut(),
+                &mut byte_len,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        assert_eq!(kind, REG_SZ);
+        let mut buf = vec![0_u16; (byte_len as usize).div_ceil(2)];
+        let mut read_len = (buf.len() * 2) as u32;
+        // SAFETY: `buf` is writable for `read_len` bytes and `key.0` is live.
+        let status = unsafe {
+            RegQueryValueExW(
+                key.0,
+                value_wide.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                buf.as_mut_ptr().cast::<u8>(),
+                &mut read_len,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let units = (read_len as usize) / 2;
+        let trimmed = buf[..units].strip_suffix(&[0]).unwrap_or(&buf[..units]);
+        Ok(Some(String::from_utf16_lossy(trimmed)))
+    }
+
+    let unique = format!(
+        "Software\\vosu-test-start-at-login-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    struct SubkeyCleanup(String);
+    impl Drop for SubkeyCleanup {
+        fn drop(&mut self) {
+            let subkey_wide = wide_str(&self.0);
+            // SAFETY: `subkey_wide` is NUL-terminated UTF-16 for our disposable test subkey.
+            unsafe {
+                RegDeleteKeyW(HKEY_CURRENT_USER, subkey_wide.as_ptr());
+            }
+        }
+    }
+    let _cleanup = SubkeyCleanup(unique.clone());
+
+    let exe_a = Path::new(r"C:\Program Files\vosu\vosu.exe");
+    let exe_b = Path::new(r"D:\Tools\vosu\vosu.exe");
+
+    // Validation rejects relative paths, quotes, and embedded NULs.
+    assert!(sync_windows_start_at_login_in_subkey(&unique, true, Path::new("vosu.exe")).is_err());
+    assert!(
+        sync_windows_start_at_login_in_subkey(&unique, true, Path::new(r#"C:\bad"path\vosu.exe"#))
+            .is_err()
+    );
+    assert!(
+        sync_windows_start_at_login_in_subkey(&unique, true, Path::new("C:\\bad\0path\\vosu.exe"))
+            .is_err()
+    );
+
+    // Disabling when the subkey does not exist is a clean no-op.
+    sync_windows_start_at_login_in_subkey(&unique, false, exe_a).unwrap();
+    assert_eq!(query_run_value(&unique).unwrap(), None);
+
+    // Enabling writes quoted executable path and updating overwrites it.
+    sync_windows_start_at_login_in_subkey(&unique, true, exe_a).unwrap();
+    assert_eq!(
+        query_run_value(&unique).unwrap().as_deref(),
+        Some(r#""C:\Program Files\vosu\vosu.exe""#)
+    );
+    sync_windows_start_at_login_in_subkey(&unique, true, exe_b).unwrap();
+    assert_eq!(
+        query_run_value(&unique).unwrap().as_deref(),
+        Some(r#""D:\Tools\vosu\vosu.exe""#)
+    );
+
+    // Disabling deletes the value and repeated disable ignores ERROR_FILE_NOT_FOUND.
+    sync_windows_start_at_login_in_subkey(&unique, false, exe_b).unwrap();
+    assert_eq!(query_run_value(&unique).unwrap(), None);
+    sync_windows_start_at_login_in_subkey(&unique, false, exe_b).unwrap();
+}

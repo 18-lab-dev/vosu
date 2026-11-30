@@ -1,4 +1,4 @@
-use super::lifecycle::api_v1;
+use super::api_v1;
 use super::*;
 
 /// Feature-gated constructor inputs for exercising the exact production
@@ -282,13 +282,16 @@ pub async fn start_test_production_composition(
             Arc::new(RuntimeConfig::new(Arc::clone(&options.config))),
             Arc::new(RuntimeReportInput {
                 config: Arc::clone(&options.config),
+                config_root: options.logs_root.clone(),
                 plugin_settings: Arc::clone(&settings),
                 plugins: Arc::clone(plugins),
                 adapters: Arc::clone(&adapters),
                 overlay,
                 logs: options.logs_root,
-                update: None,
+                update: Arc::new(parking_lot::RwLock::new(None)),
                 capability_warning: None,
+                updater_warning: Arc::new(parking_lot::RwLock::new(None)),
+                migration_summary: Arc::new(parking_lot::RwLock::new(None)),
             }),
             options.updater,
             websocket,

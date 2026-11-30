@@ -386,3 +386,95 @@ Connection: close\r\n\r\n",
             assert_eq!(payload["status"], expected_status);
         }
     }
+
+    #[tokio::test]
+    async fn updater_check_clear_quarantine_and_migration_dismiss_return_no_store_json() {
+        struct MockUpdater;
+        impl UpdaterHandoff for MockUpdater {
+            fn run_update(&self, _: bool) -> ProviderFuture<'_, Result<UpdateRouteResult, String>> {
+                Box::pin(async { Ok(UpdateRouteResult::Latest) })
+            }
+            fn check_update(&self) -> ProviderFuture<'_, Result<UpdateCheckRouteResult, String>> {
+                Box::pin(async {
+                    Ok(UpdateCheckRouteResult::Available {
+                        version: "2.0.0-alpha.3".into(),
+                    })
+                })
+            }
+            fn clear_quarantine(&self) -> ProviderFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let (_, events) = tokio::sync::watch::channel(0);
+        let state = Arc::new(NoState { events });
+        let unused = Arc::new(UnusedServices);
+        let delegate = ProductionRouteDelegate::new(ProductionServices::with_native_report_probe(
+            Arc::new(TestOverlay::default()),
+            unused.clone(),
+            unused.clone(),
+            Arc::new(MockUpdater),
+            WebSocketEndpoints {
+                v1: WebSocketHub::new(websocket::Schema::V1, state.clone()),
+                sc: WebSocketHub::new(websocket::Schema::StreamCompanion, state.clone()),
+                v2: WebSocketHub::new(websocket::Schema::V2, state.clone()),
+                precise: WebSocketHub::new(websocket::Schema::V2Precise, state.clone()),
+                commands: WebSocketHub::new(websocket::Schema::V1, state.clone()),
+            },
+        ));
+
+        let check = bounded!(delegate.dispatch(
+            Endpoint::UpdaterCheck,
+            Request::builder().uri("/api/updater/check").body(Body::empty()).unwrap(),
+            Bytes::new(),
+        ));
+        assert_eq!(check.status(), StatusCode::OK);
+        assert_eq!(check.headers()[header::CACHE_CONTROL], "no-store");
+        let check_body: Value = serde_json::from_slice(
+            &bounded!(axum::body::to_bytes(check.into_body(), 16384)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            check_body,
+            json!({
+                "status": "available",
+                "update": {
+                    "version": "2.0.0-alpha.3",
+                    "major": false,
+                    "release_url": null,
+                }
+            })
+        );
+
+        let managed = update_check_response(Ok(UpdateCheckRouteResult::ManagedExternally));
+        assert_eq!(managed.headers()[header::CACHE_CONTROL], "no-store");
+        let managed_body: Value = serde_json::from_slice(
+            &bounded!(axum::body::to_bytes(managed.into_body(), 16384)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            managed_body,
+            json!({
+                "status": "managedExternally",
+                "message": "Updates are managed externally.",
+            })
+        );
+
+        for (endpoint, uri) in [
+            (Endpoint::UpdaterClearQuarantine, "/api/updater/clear-quarantine"),
+            (Endpoint::MigrationDismiss, "/api/migration/dismiss"),
+        ] {
+            let response = bounded!(delegate.dispatch(
+                endpoint,
+                Request::builder().uri(uri).body(Body::empty()).unwrap(),
+                Bytes::new(),
+            ));
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let body: Value = serde_json::from_slice(
+                &bounded!(axum::body::to_bytes(response.into_body(), 16384)).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(body, json!({ "ok": true }));
+        }
+    }

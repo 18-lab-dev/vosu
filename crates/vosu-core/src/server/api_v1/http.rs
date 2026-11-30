@@ -29,7 +29,14 @@ pub(super) fn sessions(source: &ApiStateSource) -> Response {
         value.write_json(&mut body);
     }
     body.extend_from_slice(b"]}");
-    json(StatusCode::OK, body)
+    let mut response = json(StatusCode::OK, body);
+    // Allows second-launch single-instance detection on the overlay listener
+    // when the dashboard listener is disabled.
+    response.headers_mut().insert(
+        "x-vosu-identity",
+        axum::http::HeaderValue::from_static("vosu"),
+    );
+    response
 }
 
 pub(super) fn summary(source: &ApiStateSource, target: &SessionTarget) -> Response {

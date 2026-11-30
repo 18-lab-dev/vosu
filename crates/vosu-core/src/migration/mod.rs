@@ -30,6 +30,7 @@ pub mod installed;
 pub mod intents;
 pub mod journal;
 pub mod sources;
+pub mod summary;
 
 #[cfg(test)]
 mod tests;
@@ -64,6 +65,10 @@ pub use journal::{
     JOURNAL_VERSION, LegacyEnvKind, MAX_JOURNAL_BYTES, MAX_PENDING_INTENTS, MigrationJournal,
     MigrationSnapshot, PendingIntent, PluginSettingsReceipt, SourceFingerprint, StepState,
     UserToolsReceipt, journal_path, load_journal, save_journal,
+};
+pub use summary::{
+    DISMISSED_MARKER_FILENAME, MigrationSummary, dismiss_migration_summary, dismissed_marker_path,
+    load_migration_summary,
 };
 
 /// Real plugin `settings.schema.json` documents required to validate and import

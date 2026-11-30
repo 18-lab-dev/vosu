@@ -6,6 +6,16 @@ use crate::app::{
     ARCHIVE_WARNING, ONEDRIVE_MOVE_WARNING, ONEDRIVE_WARNING, StartupGuard, StartupOutcome,
 };
 
+pub(super) const ALREADY_RUNNING_NO_DASHBOARD_MESSAGE: &str =
+    "vosu is already running (dashboard is disabled; use the tray icon or vosu logs)";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DaemonExit {
+    Normal,
+    Guarded(StartupGuard),
+    AlreadyRunningNoDashboard,
+}
+
 #[derive(Debug)]
 pub(super) struct StartupOwnerConflict;
 

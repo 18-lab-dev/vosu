@@ -65,6 +65,107 @@ pub fn parse_latest_release(
         }));
     }
 
+    validate_release_asset(&release, version, platform)
+}
+
+/// Validate a GitHub releases list (`GET /releases?per_page=10`).
+///
+/// Prerelease builds (`!current.pre.is_empty()`) pick the highest valid SemVer
+/// non-draft release — including both newer prereleases and stable releases
+/// (e.g. `2.0.0-alpha.2` -> `2.0.0-alpha.3` or `2.0.0`). Stable builds strictly
+/// ignore prerelease entries even if passed a releases list.
+pub fn parse_release_list(
+    json: &[u8],
+    current: &Version,
+    platform: &str,
+    major_consent: bool,
+) -> Result<ReleaseDecision, UpdateError> {
+    let releases: Vec<GithubRelease> = serde_json::from_slice(json)?;
+    if is_forced_version(current) {
+        return Ok(ReleaseDecision::SuppressedForced);
+    }
+    select_highest_release(releases, current, platform, major_consent)
+}
+
+fn parse_release_response(
+    json: &[u8],
+    current: &Version,
+    platform: &str,
+    major_consent: bool,
+) -> Result<ReleaseDecision, UpdateError> {
+    if current.pre.is_empty() {
+        return parse_latest_release(json, current, platform, major_consent);
+    }
+    if is_forced_version(current) {
+        return Ok(ReleaseDecision::SuppressedForced);
+    }
+    let trimmed = json
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .map_or(&[][..], |index| &json[index..]);
+    if trimmed.starts_with(b"[") {
+        parse_release_list(json, current, platform, major_consent)
+    } else {
+        let release: GithubRelease = serde_json::from_slice(json)?;
+        select_highest_release(vec![release], current, platform, major_consent)
+    }
+}
+
+fn select_highest_release(
+    releases: Vec<GithubRelease>,
+    current: &Version,
+    platform: &str,
+    major_consent: bool,
+) -> Result<ReleaseDecision, UpdateError> {
+    let allow_prerelease = !current.pre.is_empty();
+    let mut best: Option<(Version, GithubRelease)> = None;
+    for release in releases {
+        if release.draft {
+            continue;
+        }
+        if !allow_prerelease && release.prerelease {
+            continue;
+        }
+        let tag = release
+            .tag_name
+            .strip_prefix('v')
+            .unwrap_or(&release.tag_name);
+        if tag.starts_with('v') {
+            continue;
+        }
+        let Ok(version) = Version::parse(tag) else {
+            continue;
+        };
+        if !allow_prerelease && !version.pre.is_empty() {
+            continue;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|(best_version, _)| version > *best_version)
+        {
+            best = Some((version, release));
+        }
+    }
+    let Some((version, release)) = best else {
+        return Ok(ReleaseDecision::Latest(current.clone()));
+    };
+    if version <= *current {
+        return Ok(ReleaseDecision::Latest(current.clone()));
+    }
+    if version.major > current.major && !major_consent {
+        return Ok(ReleaseDecision::MajorAvailable(MajorRelease {
+            version,
+            release_url: release.html_url,
+        }));
+    }
+    validate_release_asset(&release, version, platform)
+}
+
+fn validate_release_asset(
+    release: &GithubRelease,
+    version: Version,
+    platform: &str,
+) -> Result<ReleaseDecision, UpdateError> {
     let expected = format!("vosu-{platform}-v{version}.zip");
     let mut matches = release.assets.iter().filter(|asset| asset.name == expected);
     let Some(asset) = matches.next() else {
@@ -193,24 +294,19 @@ pub(super) struct ReleaseCheckRequest<'a, 'b, P: UpdatePlatform> {
     pub(super) cancel: &'b CancellationToken,
 }
 
-pub(super) async fn check_release_and_prepare<'a, 'b, P: UpdatePlatform>(
-    request: ReleaseCheckRequest<'a, 'b, P>,
-) -> Result<UpdateCheck<'a, P>, UpdateError> {
-    let ReleaseCheckRequest {
-        prepare_available,
-        major_consent,
-        program_dir,
-        target,
-        current,
-        platform_name,
-        release_api,
-        platform,
-        client,
-        cancel,
-    } = request;
+/// Non-mutating release check against GitHub (or a test endpoint). Never opens
+/// an update transaction or writes to disk.
+pub async fn check_available_release(
+    current: &Version,
+    platform_name: &str,
+    release_api: &str,
+    client: &StreamingClient,
+    cancel: &CancellationToken,
+    major_consent: bool,
+) -> Result<ReleaseDecision, UpdateError> {
     const MAX_RELEASE_METADATA_BYTES: u64 = 1024 * 1024;
     if is_forced_version(current) {
-        return Ok(UpdateCheck::SuppressedForced);
+        return Ok(ReleaseDecision::SuppressedForced);
     }
     let user_agent = user_agent(current);
     let metadata_client = client.clone().with_deadlines_and_limits(
@@ -240,7 +336,35 @@ pub(super) async fn check_release_and_prepare<'a, 'b, P: UpdatePlatform>(
             "release metadata exceeds 1 MiB".into(),
         ));
     }
-    match parse_latest_release(&response.body, current, platform_name, major_consent)? {
+    parse_release_response(&response.body, current, platform_name, major_consent)
+}
+
+pub(super) async fn check_release_and_prepare<'a, 'b, P: UpdatePlatform>(
+    request: ReleaseCheckRequest<'a, 'b, P>,
+) -> Result<UpdateCheck<'a, P>, UpdateError> {
+    let ReleaseCheckRequest {
+        prepare_available,
+        major_consent,
+        program_dir,
+        target,
+        current,
+        platform_name,
+        release_api,
+        platform,
+        client,
+        cancel,
+    } = request;
+    let user_agent = user_agent(current);
+    match check_available_release(
+        current,
+        platform_name,
+        release_api,
+        client,
+        cancel,
+        major_consent,
+    )
+    .await?
+    {
         ReleaseDecision::Latest(version) => Ok(UpdateCheck::Latest(version)),
         ReleaseDecision::NoFiles => Ok(UpdateCheck::NoFiles),
         ReleaseDecision::SuppressedForced => Ok(UpdateCheck::SuppressedForced),

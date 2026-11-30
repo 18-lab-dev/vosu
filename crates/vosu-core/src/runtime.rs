@@ -72,8 +72,8 @@ use crate::{
     },
     report::{ReportInput, ReportInstance},
     updater::{
-        LATEST_RELEASE_API, NativePlatform, RELEASE_PLATFORM, RecoveryAction, StartupDispatch,
-        StartupReadiness, UpdateCheck, check_latest_and_prepare, check_startup_and_prepare,
+        NativePlatform, RELEASE_PLATFORM, RecoveryAction, StartupDispatch, StartupReadiness,
+        UpdateCheck, check_latest_and_prepare, check_startup_and_prepare, default_release_api,
         dispatch_startup_role, recover_startup_update,
     },
 };
@@ -89,6 +89,7 @@ pub fn daemon_logger_options(bundle: &Bundle, debug_log: bool) -> LoggerOptions 
 }
 
 mod adapters;
+mod api_v1;
 mod bundle;
 mod catalog;
 mod cli;
@@ -96,12 +97,14 @@ mod config;
 mod dashboard;
 mod dev_plugins;
 mod discovery;
+mod entry;
 mod lifecycle;
 mod plugin_management;
 mod projection;
 mod service;
 mod signals;
 mod startup;
+mod status;
 #[cfg(any(test, feature = "bench-harness"))]
 mod test_paths;
 #[cfg(feature = "test-harness")]
@@ -114,13 +117,14 @@ pub use bundle::{
     OverlayInputs, OverlayRootSetting, Projections,
 };
 pub use catalog::{CatalogComposition, CatalogRoots, catalog_target};
-#[cfg(feature = "test-harness")]
-pub use config::test_updater_handoff;
-pub use lifecycle::{ProductionRuntime, run_cli};
+pub use entry::run_cli;
+pub use lifecycle::ProductionRuntime;
 #[cfg(feature = "bench-harness")]
 pub use lifecycle::{TestAdapters, TestDaemon};
 pub use projection::ReloadableAuthorizer;
 pub use startup::is_startup_owner_conflict;
+#[cfg(feature = "test-harness")]
+pub use status::test_updater_handoff;
 #[cfg(feature = "test-harness")]
 pub use test_support::{
     TestGame, TestProductionComposition, TestProductionCompositionOptions,
@@ -134,6 +138,7 @@ use service::*;
 #[cfg(test)]
 use signals::cancel_on_signal;
 use startup::*;
+use status::*;
 
 #[cfg(test)]
 mod tests {

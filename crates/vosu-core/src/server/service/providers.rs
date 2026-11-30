@@ -13,6 +13,10 @@ pub trait ReportInputProvider: Send + Sync {
     fn dashboard_status(&self) -> Value {
         json!({ "instances": [], "available": false })
     }
+    /// Dismisses the 1.x -> 2.0 migration summary banner durably.
+    fn dismiss_migration(&self) -> ProviderFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 pub struct DeferredUpdateTrigger(Option<Box<dyn FnOnce() + Send + 'static>>);
@@ -39,6 +43,15 @@ pub enum UpdateRouteResult {
     MajorAvailable { version: String, release_url: String },
 }
 
+/// Non-mutating on-demand check outcome for `POST /api/updater/check`.
+pub enum UpdateCheckRouteResult {
+    ManagedExternally,
+    Latest,
+    NoFiles,
+    Available { version: String },
+    MajorAvailable { version: String, release_url: String },
+}
+
 /// Single-flight update operation. Implementations prepare and spawn the helper
 /// but defer daemon shutdown through `DeferredUpdateTrigger` until the terminal
 /// response body has been consumed (or dropped on disconnect).
@@ -51,5 +64,16 @@ pub trait UpdaterHandoff: Send + Sync {
         &self,
         major_consent: bool,
     ) -> ProviderFuture<'_, Result<UpdateRouteResult, String>>;
+
+    /// Non-mutating on-demand check against GitHub (or the test endpoint).
+    fn check_update(&self) -> ProviderFuture<'_, Result<UpdateCheckRouteResult, String>> {
+        Box::pin(async { Ok(UpdateCheckRouteResult::Latest) })
+    }
+
+    /// Removes quarantined update records in the program directory and clears
+    /// the startup quarantine warning.
+    fn clear_quarantine(&self) -> ProviderFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 

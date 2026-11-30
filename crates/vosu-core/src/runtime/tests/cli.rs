@@ -270,3 +270,12 @@ fn logs_arguments_are_strict_and_do_not_start_the_daemon() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_logs_window_spawns_terminal_only_when_stdout_is_not_a_terminal() {
+    assert!(super::cli::should_open_linux_log_window(true, false));
+    assert!(!super::cli::should_open_linux_log_window(true, true));
+    assert!(!super::cli::should_open_linux_log_window(false, false));
+    assert!(!super::cli::should_open_linux_log_window(false, true));
+}

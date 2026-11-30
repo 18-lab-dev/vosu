@@ -846,3 +846,68 @@ async fn broker_http_revalidates_after_body_read_and_restart_rotates_token() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+async fn updater_and_migration_endpoints_are_dashboard_only_post_csrf_protected() {
+    for (path, expected) in [
+        ("/api/updater/check", Endpoint::UpdaterCheck),
+        (
+            "/api/updater/clear-quarantine",
+            Endpoint::UpdaterClearQuarantine,
+        ),
+        ("/api/migration/dismiss", Endpoint::MigrationDismiss),
+    ] {
+        assert_eq!(classify(&Method::POST, path), Some(expected), "{path}");
+        for method in [Method::GET, Method::HEAD, Method::OPTIONS, Method::DELETE] {
+            assert_eq!(classify(&method, path), None, "{method} {path}");
+        }
+        assert_eq!(classify(&Method::POST, &format!("{path}/")), None);
+
+        // Overlay listener never exposes these dashboard-only routes even when
+        // the request passes the overlay Origin check.
+        let (overlay_providers, origins) = split_providers(false);
+        let mut overlay_request = make_request(Method::POST, path, Body::empty());
+        overlay_request
+            .headers_mut()
+            .insert(header::HOST, HeaderValue::from_static("localhost:24860"));
+        overlay_request.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://localhost:24860"),
+        );
+        overlay_request
+            .headers_mut()
+            .insert("x-vosu-csrf", HeaderValue::from_str(&origins.csrf).unwrap());
+        assert_eq!(
+            bounded!(dispatch(State(overlay_providers), overlay_request)).status(),
+            StatusCode::NOT_FOUND,
+            "overlay must return 404 for {path}"
+        );
+
+        // Dashboard listener rejects missing CSRF and accepts exact origin + CSRF.
+        for with_csrf in [false, true] {
+            let (dash_providers, origins) = split_providers(true);
+            let mut dash_request = make_request(Method::POST, path, Body::empty());
+            dash_request
+                .headers_mut()
+                .insert(header::HOST, HeaderValue::from_static("127.0.0.1:24861"));
+            dash_request.headers_mut().insert(
+                header::ORIGIN,
+                HeaderValue::from_static("http://127.0.0.1:24861"),
+            );
+            if with_csrf {
+                dash_request
+                    .headers_mut()
+                    .insert("x-vosu-csrf", HeaderValue::from_str(&origins.csrf).unwrap());
+            }
+            assert_eq!(
+                bounded!(dispatch(State(dash_providers), dash_request)).status(),
+                if with_csrf {
+                    StatusCode::OK
+                } else {
+                    StatusCode::FORBIDDEN
+                },
+                "{path} csrf={with_csrf}"
+            );
+        }
+    }
+}

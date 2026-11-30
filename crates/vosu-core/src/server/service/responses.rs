@@ -7,6 +7,61 @@ fn embedded_response(page: EmbeddedResponse) -> Response {
     )
 }
 
+fn update_check_response(result: Result<UpdateCheckRouteResult, String>) -> Response {
+    match result {
+        Ok(UpdateCheckRouteResult::ManagedExternally) => no_store_json_response(
+            StatusCode::OK,
+            json!({
+                "status": "managedExternally",
+                "message": "Updates are managed externally.",
+            }),
+        ),
+        Ok(UpdateCheckRouteResult::Latest) => {
+            no_store_json_response(StatusCode::OK, json!({ "status": "latest" }))
+        }
+        Ok(UpdateCheckRouteResult::NoFiles) => {
+            no_store_json_response(StatusCode::OK, json!({ "status": "noFiles" }))
+        }
+        Ok(UpdateCheckRouteResult::Available { version }) => no_store_json_response(
+            StatusCode::OK,
+            json!({
+                "status": "available",
+                "update": {
+                    "version": version,
+                    "major": false,
+                    "release_url": null,
+                },
+            }),
+        ),
+        Ok(UpdateCheckRouteResult::MajorAvailable {
+            version,
+            release_url,
+        }) => no_store_json_response(
+            StatusCode::OK,
+            json!({
+                "status": "majorAvailable",
+                "update": {
+                    "version": version,
+                    "major": true,
+                    "release_url": release_url,
+                },
+            }),
+        ),
+        Err(error) => {
+            no_store_json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": error }))
+        }
+    }
+}
+
+fn no_store_json_response(status: StatusCode, value: Value) -> Response {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, JSON)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(json_bytes(value)))
+        .expect("valid no-store JSON response")
+}
+
 fn update_response(
     result: Result<UpdateRouteResult, String>,
     barrier: Option<Arc<ResponseFlushBarrier>>,

@@ -10,18 +10,59 @@ pub struct TransactionGuard<'a, P: UpdatePlatform> {
     pub(super) disarmed: bool,
 }
 
+/// Returns `true` if `program_dir` contains any quarantined update record.
+pub fn has_quarantined_entries(program_dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(program_dir) else {
+        return false;
+    };
+    entries
+        .filter_map(Result::ok)
+        .any(|entry| is_quarantine_entry_name(&entry.file_name()))
+}
+
+/// Removes `.vosu-update.quarantine*` entries directly inside `program_dir`.
+/// Never traverses subdirectories or follows symlinks outside `program_dir`.
+pub fn clear_quarantine(program_dir: &Path) -> io::Result<usize> {
+    let entries = match fs::read_dir(program_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !is_quarantine_entry_name(&name) {
+            continue;
+        }
+        let path = program_dir.join(&name);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if metadata.file_type().is_dir() {
+            fs::remove_dir_all(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+        removed += 1;
+    }
+    if removed > 0 {
+        sync_parent(&program_dir.join(INSTALL_RECORD_NAME))?;
+    }
+    Ok(removed)
+}
+
+fn is_quarantine_entry_name(name: &OsStr) -> bool {
+    let lossy = name.to_string_lossy();
+    lossy.starts_with(QUARANTINE_PREFIX) && !lossy.contains('/') && !lossy.contains('\\')
+}
+
 impl<'a, P: UpdatePlatform> TransactionGuard<'a, P> {
     pub fn begin(program_dir: &Path, target: &Path, platform: &'a P) -> Result<Self, UpdateError> {
         fs::create_dir_all(program_dir)?;
-        let quarantined = fs::read_dir(program_dir)?
-            .filter_map(Result::ok)
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".vosu-update.quarantine-")
-            });
-        if quarantined {
+        if has_quarantined_entries(program_dir) {
             return Err(UpdateError::Quarantined(
                 "a prior update transaction requires diagnostics".into(),
             ));

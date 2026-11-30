@@ -1,11 +1,12 @@
 //! Optional desktop integration; headless telemetry does not depend on a desktop session.
 
 mod handoff;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod login;
 pub mod tray;
+pub mod tray_logs;
 
-pub use handoff::{dashboard_url, existing_dashboard};
+pub use handoff::{dashboard_url, existing_dashboard, existing_overlay_instance};
 
 pub const MANAGED_UPDATE_ERROR: &str = "vosu is managed by your package manager; update it there";
 

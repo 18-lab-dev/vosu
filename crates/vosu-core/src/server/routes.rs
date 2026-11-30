@@ -74,6 +74,9 @@ pub enum Endpoint {
     /// Dashboard-only `GET /api/settings` (`SettingsView`, A7.1).
     SettingsView,
     RunUpdates,
+    UpdaterCheck,
+    UpdaterClearQuarantine,
+    MigrationDismiss,
     GenerateReport,
     BackgroundImage,
     BeatmapBackground,
@@ -536,6 +539,9 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
                     | Endpoint::ToolManagement
                     | Endpoint::PluginManagement
                     | Endpoint::Catalog
+                    | Endpoint::UpdaterCheck
+                    | Endpoint::UpdaterClearQuarantine
+                    | Endpoint::MigrationDismiss
             )
         {
             return not_found_for(&request);
@@ -856,6 +862,9 @@ pub fn classify(method: &Method, path: &str) -> Option<Endpoint> {
         "/api/settingsSave" if post => Some(SettingsSave),
         "/api/settings" if get => Some(SettingsView),
         "/api/runUpdates" if post => Some(RunUpdates),
+        "/api/updater/check" if post => Some(UpdaterCheck),
+        "/api/updater/clear-quarantine" if post => Some(UpdaterClearQuarantine),
+        "/api/migration/dismiss" if post => Some(MigrationDismiss),
         "/api/generateReport" if post => Some(GenerateReport),
         "/backgroundImage" if get => Some(BackgroundImage),
         "/files/beatmap/background" if file_read => Some(BeatmapBackground),

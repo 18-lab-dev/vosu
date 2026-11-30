@@ -56,8 +56,10 @@ async fn owner(root: &Path, bundle: &'static Bundle) -> (ProductionRuntime, Arc<
                 &current.server_ip,
             )),
             update_handed_off: AtomicBool::new(false),
-            update_notice: None,
+            update_notice: Arc::new(parking_lot::RwLock::new(None)),
             capability_warning: None,
+            updater_warning: Arc::new(parking_lot::RwLock::new(None)),
+            migration_summary: Arc::new(parking_lot::RwLock::new(None)),
             startup_ready: Arc::new(AtomicBool::new(false)),
             removed_routes: Arc::default(),
             overlay: AsyncMutex::new(None),
@@ -87,7 +89,7 @@ async fn owner(root: &Path, bundle: &'static Bundle) -> (ProductionRuntime, Arc<
             discovery: AsyncMutex::new(None),
             #[cfg(windows)]
             foreground: AsyncMutex::new(None),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             login_state: Arc::new(AsyncMutex::new(false)),
         },
         console,

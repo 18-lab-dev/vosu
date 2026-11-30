@@ -213,11 +213,23 @@ pub(super) async fn run_command(command: CliCommand, bundle: &Bundle) -> io::Res
             follow,
             window,
         } => {
+            #[cfg(target_os = "linux")]
+            if should_open_linux_log_window(window, std::io::IsTerminal::is_terminal(&io::stdout()))
+            {
+                let channel = vosu_sys::platform::BuildChannel::from_version(bundle.version)
+                    .map_err(io::Error::other)?;
+                let logs_dir = crate::logging::system_logs_dir(channel)?;
+                return tokio::task::spawn_blocking(move || {
+                    crate::desktop::tray_logs::show_logs(&logs_dir)
+                })
+                .await
+                .map_err(io::Error::other)?;
+            }
             #[cfg(windows)]
             if window {
                 vosu_sys::platform::open_log_console()?;
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             let _ = window;
             let result = async {
                 let channel = vosu_sys::platform::BuildChannel::from_version(bundle.version)
@@ -251,6 +263,11 @@ pub(super) async fn run_command(command: CliCommand, bundle: &Bundle) -> io::Res
         #[cfg(target_os = "linux")]
         CliCommand::ProbeBackend(backend) => run_backend_probe(backend, bundle),
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn should_open_linux_log_window(window: bool, stdout_is_terminal: bool) -> bool {
+    window && !stdout_is_terminal
 }
 
 #[cfg(target_os = "linux")]
