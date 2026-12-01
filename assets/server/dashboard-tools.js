@@ -530,6 +530,34 @@ export function mountTools({
     return target.href;
   }
 
+  async function launchTarget(view) {
+    const { url } = await requestJson(api(view.id, '/launch'), {
+      method: 'POST',
+      body: JSON.stringify({ theme: currentTheme() }),
+    });
+    const absolute = absoluteHttpUrl(url);
+    if (!absolute) throw new Error('vosu returned an invalid tool address');
+    return withTheme(absolute);
+  }
+
+  async function launchFromLink() {
+    const page = new URL(window.location.href);
+    const id = page.searchParams.get('launch');
+    if (id === null) return;
+    page.searchParams.delete('launch');
+    window.history.replaceState(null, '', page);
+    const view = state.tools.find((tool) => tool.id === id);
+    if (!view || statusOf(view) !== 'running' || !view.ui_url) {
+      notify('This tool is not ready to open. Check its installation and status below.', 'error', 5000);
+      return;
+    }
+    try {
+      window.location.assign(await launchTarget(view));
+    } catch (error) {
+      notify(`Could not open ${view.name || view.id}: ${errorText(error)}`, 'error', 5000);
+    }
+  }
+
   async function launch(button, view) {
     // The tab opens inside the click so popup blockers allow it; dropping its
     // opener before it navigates keeps the tool from scripting this dashboard.
@@ -537,13 +565,7 @@ export function mountTools({
     if (tab) tab.opener = null;
     setBusy(button, true, 'Opening…');
     try {
-      const { url } = await requestJson(api(view.id, '/launch'), {
-        method: 'POST',
-        body: JSON.stringify({ theme: currentTheme() }),
-      });
-      const absolute = absoluteHttpUrl(url);
-      if (!absolute) throw new Error('vosu returned an invalid tool address');
-      const target = withTheme(absolute);
+      const target = await launchTarget(view);
       if (tab) {
         tab.location.replace(target);
       } else if (!window.open(target, '_blank', 'noopener,noreferrer')) {
@@ -625,7 +647,7 @@ export function mountTools({
   }
   root.addEventListener('click', handleAction);
 
-  refresh();
+  refresh().then(launchFromLink);
 
   return (query) => {
     state.query = query;

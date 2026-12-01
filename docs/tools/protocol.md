@@ -154,6 +154,13 @@ Every `POST` requires dashboard provenance and `X-Vosu-CSRF`.
 | `POST /api/tools/<id>/launch` `{"theme":"dark"\|"light"}` | `{"url"}`: see [launch](#launch-and-session-exchange) |
 | `GET`, `POST /api/tools/<id>/settings` | GET `{"settings","values","secrets"}` with every `password` value `""` and `secrets: {"<id>": true\|false}`; POST `[{"uniqueID","value"}]` keeps a stored secret for `""` or an omitted field and clears it for `null` |
 
+The dashboard URL `/tools?launch=<percent-encoded id>` opens one eligible
+tool in the same tab, using the same POST and single-use code as **Open**.
+It works for direct browser navigations (including native tray links) and
+same-origin links. Cross-origin navigations go to plain `/tools` without
+launching. An unavailable tool leaves the Tools page open with an explanation.
+This does not grant authority to a bookmarked or directly opened tool page.
+
 `ToolView`:
 
 ```json

@@ -190,6 +190,11 @@ lands requires an amendment here.
 | `vosu.tools.skin-studio` | `library.query`, `skin.query`, `skin.save`, `folders.add`, `folders.forget`, `build.start`/`status`/`cancel`, `export.start`/`status`/`cancel`, `export.open`, `upload.begin`/`append`/`finish`/`abort`, `uploads.remove`, `plays.last`, `rows.query`, `derive`, `review`, `apply`, `restore` (each with `.start`/`.status`/`.cancel` forms where the work is long), `applied.query`, `applied.unfinished` |
 | `vosu.vosulay` | `start`, `stop`, `restart`, `status` (all `session = "none"`), plus one concrete action per editor operation routed to the existing `ManageEditor` authority; never a `message`/passthrough action |
 
+The four vosulay lifecycle actions also follow the
+[Plugins dashboard convention](catalog-v2.md#process-plugin-approval-and-management-a55-approved-2026-11-24).
+`status` distinguishes a scheduled backoff from a final failure and reports
+the last failure without exposing child logs.
+
 Session and CLI rules:
 
 - Every feature that works today without a running game stays available
@@ -260,6 +265,9 @@ between the two columns only by amending this table.
 In vosulay 1.x, `config.json` has a standalone `settings.vosu_url` key, but
 tool mode overrides it with the host's `VOSU_URL`. The AF.2 data copy can
 preserve that JSON field without promoting it to the supervisor's `backend`.
+An empty supervisor `backend` follows the 2.0 overlay listener. A saved
+nonempty override still takes precedence and is passed to the next child
+generation as configured.
 
 Rules:
 

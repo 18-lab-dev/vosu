@@ -442,6 +442,9 @@ impl ProductionRuntime {
                 |dashboard| dashboard.state.clone(),
             ),
         );
+        if effective_listener.target.port == 0 {
+            self.refresh_vosulay_backend().await;
+        }
         tools.activate(Some(self.origins.clone()));
         if let Some(dashboard) = &dashboard_listener {
             let effective = dashboard
@@ -680,6 +683,7 @@ impl RuntimeHooks for ProductionRuntime {
                             self.logger.update_debug(effective.debug_log);
                             self.api_v1.reload(&effective);
                             self.authorizer.reload(&effective.allowed_ips, &effective.server_ip);
+                            let previous_overlay = self.origins.overlay();
                             match listen_target(&effective) {
                                 Ok(target) => {
                                     let mut listener = self.listener.lock().await;
@@ -711,6 +715,9 @@ impl RuntimeHooks for ProductionRuntime {
                                 Err(error) => self.logger.warn(format!(
                                     "Invalid requested listener; retaining previous listener: {error}"
                                 )),
+                            }
+                            if self.origins.overlay() != previous_overlay {
+                                self.refresh_vosulay_backend().await;
                             }
                             match dashboard_listen_target(&effective) {
                                 Ok(target) => {

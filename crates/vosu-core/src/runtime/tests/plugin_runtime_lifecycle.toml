@@ -1,0 +1,50 @@
+kind = "plugin"
+manifest_version = 1
+id = "test.runtime"
+name = "Fixture Runtime"
+version = "1.0.0"
+host = ">=2.0.0-alpha.2, <3.0.0"
+abi_version = 1
+runtime = "in-process"
+provides = [
+  { id = "action:test.runtime.status", version = "1.0.0" },
+  { id = "action:test.runtime.start", version = "1.0.0" },
+  { id = "action:test.runtime.stop", version = "1.0.0" },
+  { id = "action:test.runtime.restart", version = "1.0.0" },
+]
+
+[[actions]]
+name = "status"
+version = "1.0.0"
+title = "Status"
+args_schema = "args.json"
+result_schema = "status.json"
+session = "none"
+cli = true
+
+[[actions]]
+name = "start"
+version = "1.0.0"
+title = "Start"
+args_schema = "args.json"
+result_schema = "status.json"
+session = "none"
+cli = true
+
+[[actions]]
+name = "stop"
+version = "1.0.0"
+title = "Stop"
+args_schema = "args.json"
+result_schema = "status.json"
+session = "none"
+cli = true
+
+[[actions]]
+name = "restart"
+version = "1.0.0"
+title = "Restart"
+args_schema = "args.json"
+result_schema = "status.json"
+session = "none"
+cli = true

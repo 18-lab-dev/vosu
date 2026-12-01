@@ -1702,6 +1702,7 @@ that manifest.
 | `DELETE /api/plugins/<id>/approval` | Removes the record and runs the controlled teardown (plugin-abi.md §7.6). The plugin becomes `approval_required`. |
 | `POST /api/plugins/<id>/restart` `{"generation"}` | Manual restart (A5.3) of exactly that generation's plugin. It resets the crash window and the `failed` latch and starts a new generation. |
 | `POST /api/plugins/<id>/stop` `{"generation"}` | Controlled teardown of exactly that generation. The plugin becomes `stopped` and is not restarted until a manual restart. |
+| `POST /api/plugins/<id>/runtime/{start,stop,restart}` | Invokes the exact eligible in-process plugin's lifecycle action with `{}` and no session. Returns `runtime_state` and `runtime_failure`; it never stops or restarts the vosu plugin instance. |
 
 A `generation` that is not the plugin's current generation is 409
 `generation_changed`. A stale button therefore never acts on a different
@@ -1716,6 +1717,24 @@ refuses the request instead of letting it act.
 Restart and stop apply to `process` instances. For an in-process plugin they
 are 409 `requires_daemon_restart`, consistent with A6b.7's "revocation pending
 restart".
+
+**Supervised child runtimes.** A loaded in-process plugin can opt in by
+declaring all four `<id>.{status,start,stop,restart}` actions on its own
+instance, with `cli = true`, `session = "none"` and schemas accepting `{}`.
+The dashboard sends only these exact broker actions. They return an object
+with `state` (`stopped`, `starting`, `running`, `stopping`, `backoff`, or
+`failed`) and an optional `lastFailure` object with `code` and `message`
+strings, or `null`. `status` must be read-only and return promptly.
+
+`GET /api/plugins` probes eligible `status` actions in parallel with a
+750 ms action deadline. It leaves `state` and `generation` describing the
+host plugin instance and adds `runtime_state` and `runtime_failure` for the
+child. A failed, timed-out or unrecognized report yields `unavailable`,
+not `running`. The failure is `null` unless reported by the runtime; no
+other result fields are forwarded. The Plugins page shows that child state
+and invokes the runtime controls above. Those commands target the
+supervisor and its current child, not a generation from the listing.
+Unmanaged plugins have neither new field, and their old controls are unchanged.
 
 **States.** `state` is one of `approval_required`, `starting`, `running`,
 `backoff`, `failed` or `stopped`. `reason` names a startup stage or a loss

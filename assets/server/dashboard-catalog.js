@@ -152,8 +152,9 @@ export function mountPluginAttention({ requestJson }) {
     }
     const items = [];
     for (const [key, plugin] of live) {
-      if (ATTENTION_STATES.has(plugin.state)) {
-        items.push({ id: key, name: plugin.name || plugin.id || key, state: plugin.state });
+      const state = plugin.runtime_state ?? plugin.state;
+      if (ATTENTION_STATES.has(state)) {
+        items.push({ id: key, name: plugin.name || plugin.id || key, state });
       }
     }
     if (statusResult.status === 'fulfilled' && Array.isArray(statusResult.value?.load_reports)) {

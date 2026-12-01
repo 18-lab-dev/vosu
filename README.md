@@ -314,10 +314,13 @@ it after a failure. Repeated losses latch it as failed until a manual
 restart, which does not waive approval. Updating or uninstalling a process
 plugin stops the old host first. See [native plugin execution](docs/security.md#native-plugin-execution).
 
-For in-game overlays, install the [native vosulay runtime](https://github.com/18-lab-dev/vosulay)
-separately. When its 2.0 catalog is published, install `vosulay-editor` from
-that official source; the plan adds `vosu.vosulay` to supervise the runtime.
-Neither ZIP installs the native runtime. Standalone vosulay remains supported.
+For in-game overlays, install `vosulay-editor` from the official
+[vosulay catalog](https://github.com/18-lab-dev/vosulay) once it is published.
+Its plan adds `vosu.vosulay` with the native runtime. **Plugins** shows the
+runtime state and last failure, and offers **Start**, **Stop** and **Restart**.
+Leave its **vosu overlay origin** setting blank to follow `SERVER_IP` and
+`SERVER_PORT`. Open the editor from **Tools** or **Open in vosu dashboard**
+in the vosulay tray. Standalone vosulay remains supported.
 
 A tool is a static web application on the overlay origin. It reads API v1 like
 an overlay and runs no service. Only a dashboard-launched tab can invoke the

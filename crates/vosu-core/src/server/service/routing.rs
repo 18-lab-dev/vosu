@@ -333,6 +333,23 @@ impl ProductionRouteDelegate {
     /// and assets on the dashboard role only (A7). Core embeds and serves none
     /// of them; an unregistered path is a 404.
     async fn page(&self, endpoint: Endpoint, request: Request<Body>) -> Response {
+        // A tray link is a top-level browser navigation, not a way for another
+        // origin (including an overlay) to get the dashboard to mint a tool session.
+        if endpoint == Endpoint::Tools
+            && request.uri().query().is_some_and(|query| {
+                url::form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "launch")
+            })
+            && !request.headers().get("sec-fetch-site").is_some_and(|site| {
+                site == "none" || site == "same-origin"
+            })
+        {
+            return Response::builder()
+                .status(StatusCode::SEE_OTHER)
+                .header("location", "/tools")
+                .header("cache-control", "no-store")
+                .body(Body::empty())
+                .expect("constant redirect");
+        }
         let listener = request
             .extensions()
             .get::<crate::server::routes::SurfaceAdmission>()

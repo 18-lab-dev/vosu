@@ -27,6 +27,8 @@ const STATES = {
   backoff: { label: 'Restarting', dot: 'warn' },
   failed: { label: 'Failed', dot: 'error' },
   stopped: { label: 'Stopped', dot: 'idle' },
+  stopping: { label: 'Stopping', dot: 'busy' },
+  unavailable: { label: 'Runtime status unavailable', dot: 'warn' },
   inactive: { label: 'Inactive', dot: 'idle' },
 };
 
@@ -88,7 +90,17 @@ function nameOf(plugin) {
   return plugin.name || plugin.id || plugin.provenance?.path || 'Unnamed plugin';
 }
 
+function shownState(plugin) {
+  return plugin.runtime_state ?? plugin.state;
+}
+
+function failureDetail(plugin) {
+  return plugin.runtime_failure?.message ?? (plugin.state !== 'running' ? plugin.detail : null);
+}
+
 function stateLine(plugin) {
+  if (plugin.runtime_state === 'backoff') return 'An automatic runtime restart is scheduled.';
+  if (plugin.runtime_state) return '';
   const reason = plugin.reason ? (REASONS[plugin.reason] ?? plugin.reason) : '';
   switch (plugin.state) {
     case 'approval_required':
@@ -243,11 +255,12 @@ export function mountPlugins({
   async function act(control, plugin, verb, request) {
     if (state.pending.has(plugin.id)) return;
     state.pending.add(plugin.id);
-    setBusy(control, true, { approve: 'Starting…', revoke: 'Revoking…', restart: 'Restarting…', stop: 'Stopping…' }[verb]);
+    setBusy(control, true, { approve: 'Starting…', revoke: 'Revoking…', start: 'Starting…', restart: 'Restarting…', stop: 'Stopping…' }[verb]);
     try {
       const view = await requestJson(request.url, { method: request.method, ...(request.body ? { body: JSON.stringify(request.body) } : {}) });
-      const outcome = STATES[view.state]?.label ?? view.state;
-      notify(`${nameOf(plugin)}: ${outcome}.`, view.state === 'failed' ? 'error' : 'success');
+      const state = shownState(view);
+      const outcome = STATES[state]?.label ?? state;
+      notify(`${nameOf(plugin)}: ${outcome}.`, ['failed', 'unavailable'].includes(state) ? 'error' : 'success');
     } catch (error) {
       notify(`Could not ${verb} ${nameOf(plugin)}: ${errorText(error)}`, 'error', 5000);
     } finally {
@@ -359,6 +372,14 @@ export function mountPlugins({
       : plugin.state !== 'inactive';
     const settings = hasSettings && loaded ? settingsButton(plugin.id, name) : null;
     if (plugin.runtime !== 'process') {
+      if (plugin.runtime_state) {
+        for (const [verb, label] of [['start', 'Start'], ['stop', 'Stop'], ['restart', 'Restart']]) {
+          const control = button(label, `${label} ${name}`, { primary: verb === 'start' && plugin.runtime_state !== 'running' });
+          control.dataset.pluginAction = `runtime-${verb}`;
+          control.addEventListener('click', () => act(control, plugin, verb, { url: api(plugin.id, `runtime/${verb}`), method: 'POST' }));
+          wrap.append(control);
+        }
+      }
       if (settings) wrap.append(settings);
       return wrap;
     }
@@ -404,22 +425,24 @@ export function mountPlugins({
   }
 
   function row(plugin) {
-    const shown = STATES[plugin.state] ?? { label: plugin.state, dot: 'idle' };
+    const key = shownState(plugin);
+    const shown = STATES[key] ?? { label: key, dot: 'idle' };
     const meta = [plugin.id, RUNTIME[plugin.runtime], TRUST[plugin.trust]].filter(Boolean).join(' · ');
     const line = stateLine(plugin);
+    const detail = failureDetail(plugin);
     const searchText = [
       nameOf(plugin), plugin.id, plugin.runtime, RUNTIME[plugin.runtime],
-      plugin.trust, TRUST[plugin.trust], plugin.state, shown.label, plugin.reason, plugin.detail,
+      plugin.trust, TRUST[plugin.trust], key, shown.label, plugin.reason, detail,
     ].filter(Boolean).join(' ').toLocaleLowerCase();
-    return el('li', { className: 'plugin-row', attrs: { 'data-plugin-id': plugin.id ?? '', 'data-state': plugin.state, 'data-search-text': searchText } },
+    return el('li', { className: 'plugin-row', attrs: { 'data-plugin-id': plugin.id ?? '', 'data-state': key, 'data-search-text': searchText } },
       el('div', { className: 'plugin-row__main' },
         el('p', { className: 'plugin-row__title' },
           el('span', { className: 'plugin-row__name', text: nameOf(plugin) }),
           plugin.version ? el('span', { className: 'tool-card__version', text: `v${plugin.version}` }) : null,
-          stateBadge(plugin.state, shown)),
+          stateBadge(key, shown)),
         meta ? el('p', { className: 'plugin-row__meta', text: meta }) : null,
         line ? el('p', { className: 'plugin-row__line', text: line }) : null,
-        plugin.detail && plugin.state !== 'running' ? el('p', { className: 'tool-detail', text: plugin.detail }) : null),
+        detail ? el('p', { className: 'tool-detail', text: detail }) : null),
       actions(plugin));
   }
 
@@ -431,10 +454,11 @@ export function mountPlugins({
     const showRawId = displayName !== record.id;
     const runtime = process?.runtime ?? record.runtime;
     const version = process?.version || record.version;
-    const key = pending ? 'pending_restart' : (process?.state ?? load?.status ?? 'installed');
+    const state = process && shownState(process);
+    const key = pending ? 'pending_restart' : (state ?? load?.status ?? 'installed');
     const shown = pending
       ? { label: 'Revocation pending restart', dot: 'warn' }
-      : (STATES[process?.state] ?? LOADS[load?.status] ?? { label: 'Installed', dot: 'idle' });
+      : (STATES[state] ?? LOADS[load?.status] ?? { label: 'Installed', dot: 'idle' });
     const trust = record.fixture ? 'Official fixture' : record.official ? 'Official source'
       : !source ? 'Source removed'
         : source.trusted ? 'Trusted source' : 'Untrusted source';
@@ -461,9 +485,10 @@ export function mountPlugins({
     const remove = button('Uninstall…', `Uninstall ${displayName}`, { danger: true });
     remove.addEventListener('click', () => uninstallFlow({ target: record, name: displayName, ...context }));
     wrap.append(remove);
+    const detail = (process && failureDetail(process)) ?? (process?.state !== 'running' ? load?.detail : null);
     const searchText = [
       displayName, record.id, record.source, runtime, RUNTIME[runtime], trust, approval,
-      key, shown.label, process?.name, process?.detail, load?.detail,
+      key, shown.label, process?.name, detail,
     ].filter(Boolean).join(' ').toLocaleLowerCase();
     return el('li', { className: 'plugin-row', attrs: { 'data-plugin-id': record.id, 'data-catalog-plugin': record.id, 'data-state': key, 'data-search-text': searchText } },
       el('div', { className: 'plugin-row__main' },
@@ -476,8 +501,7 @@ export function mountPlugins({
         from,
         pending ? el('p', { className: 'plugin-row__line plugin-row__pending', text: PENDING_RESTART_TEXT }) : null,
         process && stateLine(process) ? el('p', { className: 'plugin-row__line', text: stateLine(process) }) : null,
-        !pending && process?.state !== 'running' && (process?.detail ?? load?.detail)
-          ? el('p', { className: 'tool-detail', text: process?.detail ?? load.detail }) : null),
+        !pending && detail ? el('p', { className: 'tool-detail', text: detail }) : null),
       wrap);
   }
 
@@ -530,7 +554,7 @@ export function mountPlugins({
     status.textContent = external.length || state.catalog.length
       ? ''
       : `${builtIn.length ? 'No additional plugins installed.' : 'No plugins installed.'} Install one from Available below, or start vosu with --plugin <folder>.`;
-    const failing = builtIn.filter((plugin) => plugin.state !== 'running');
+    const failing = builtIn.filter((plugin) => shownState(plugin) !== 'running');
     bundled.replaceChildren(
       el('summary', { text: `${builtIn.length} bundled plugin${builtIn.length === 1 ? '' : 's'} · ${failing.length ? `${failing.length} not running` : 'all running'}` }),
       el('ul', { className: 'plugin-list' }, ...builtIn.map(row)));

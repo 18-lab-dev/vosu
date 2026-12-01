@@ -221,7 +221,11 @@ async fn run_daemon(
     });
     let plugin_settings = Arc::new(PluginSettingsService::with_delivery_transform(
         settings_store as Arc<dyn SettingsStorage>,
-        overlay_root_delivery_transform(paths.clone(), bundle.overlay_root),
+        plugin_settings_delivery_transform(
+            paths.clone(),
+            bundle.overlay_root,
+            Arc::clone(&origins),
+        ),
     ));
     let plugin_host =
         api_v1::resource_host(logger.clone(), plugin_settings.clone(), paths.data()).await?;

@@ -282,14 +282,28 @@ pub(super) fn effective_osu_poll_rates(settings: &PluginSettingsService) -> (f64
     )
 }
 
-/// Resolves `vosu.overlayhost`'s stored `static_folder_path` override through
-/// `Paths::static_path` before delivering `init.settings` or
-/// `SETTINGS_CHANGED` to the overlay host plugin.
-pub(super) fn overlay_root_delivery_transform(
+const VOSULAY_PLUGIN_ID: &str = "vosu.vosulay";
+
+/// Resolve the host-owned defaults at delivery time, without writing them to
+/// the dashboard's editable values or persisting them as user overrides.
+pub(super) fn plugin_settings_delivery_transform(
     paths: Paths,
     setting: OverlayRootSetting,
+    origins: Arc<crate::server::origins::Origins>,
 ) -> SettingsDeliveryTransform {
     Arc::new(move |plugin_id, mut effective| {
+        if plugin_id == VOSULAY_PLUGIN_ID
+            && effective
+                .get("backend")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|value| value.trim().is_empty())
+        {
+            effective.insert(
+                "backend".into(),
+                serde_json::Value::String(origins.overlay()),
+            );
+            return effective;
+        }
         if plugin_id != setting.plugin {
             return effective;
         }
@@ -309,6 +323,101 @@ pub(super) fn overlay_root_delivery_transform(
         effective.insert(setting.key.to_owned(), serde_json::Value::String(resolved));
         effective
     })
+}
+
+impl ProductionRuntime {
+    pub(super) async fn refresh_vosulay_backend(&self) {
+        use crate::plugin::settings::{SettingsChangeDelivery, SettingsSchemaSource};
+        use vosu_plugin_api::{Message, SettingsChanged};
+
+        let Some(schema) = self.plugins.schema_for(VOSULAY_PLUGIN_ID) else {
+            return;
+        };
+        let settings = Arc::clone(&self.plugin_settings);
+        let host = Arc::clone(&self.plugins);
+        let refreshed = tokio::task::spawn_blocking(move || {
+            let values = settings.effective_settings(VOSULAY_PLUGIN_ID, Some(&schema))?;
+            host.settings_changed(
+                VOSULAY_PLUGIN_ID,
+                Message::SettingsChanged(SettingsChanged { values }),
+            );
+            Ok::<(), crate::plugin::settings::SettingsError>(())
+        })
+        .await;
+        match refreshed {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "could not refresh vosulay's backend setting"),
+            Err(error) => tracing::warn!(%error, "could not run the vosulay backend refresh"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Map, Value, json};
+    use vosu_plugin_api::manifest::settings::SettingsSchema;
+
+    #[test]
+    fn empty_vosulay_backend_follows_overlay_origin_without_persisting_it() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = super::super::test_paths::runtime_test_paths(root.path());
+        let origins = Arc::new(
+            crate::server::origins::Origins::new(
+                "http://[::1]:25250".into(),
+                "http://127.0.0.1:25251".into(),
+            )
+            .unwrap(),
+        );
+        let schema = SettingsSchema::parse(
+            r#"[{"type":"text","uniqueID":"backend","title":"Backend","value":""}]"#,
+        )
+        .unwrap();
+        let settings = PluginSettingsService::with_delivery_transform(
+            Arc::new(PluginSettingsStore::open(root.path())),
+            plugin_settings_delivery_transform(
+                paths,
+                OverlayRootSetting {
+                    plugin: "vosu.overlayhost",
+                    key: "static_folder_path",
+                },
+                origins,
+            ),
+        );
+        let effective = |id| {
+            settings
+                .effective_settings(id, Some(&schema))
+                .unwrap()
+                .deserialized::<Value>()
+                .unwrap()
+        };
+        assert_eq!(
+            effective(VOSULAY_PLUGIN_ID)["backend"],
+            "http://[::1]:25250"
+        );
+        assert_eq!(effective("test.other")["backend"], "");
+        assert_eq!(
+            settings
+                .dashboard_view(VOSULAY_PLUGIN_ID, Some(&schema))
+                .unwrap()["values"]["backend"],
+            ""
+        );
+        assert_eq!(
+            settings.stored_overrides(VOSULAY_PLUGIN_ID).unwrap(),
+            Map::new()
+        );
+        settings
+            .submit(
+                VOSULAY_PLUGIN_ID,
+                &schema,
+                vec![("backend".into(), json!("http://override.test:25000/"))],
+            )
+            .unwrap();
+        assert_eq!(
+            effective(VOSULAY_PLUGIN_ID)["backend"],
+            "http://override.test:25000/"
+        );
+    }
 }
 
 /// Validates and resolves `vosu.overlayhost`'s `static_folder_path` setting

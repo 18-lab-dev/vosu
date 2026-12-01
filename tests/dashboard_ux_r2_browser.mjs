@@ -842,4 +842,43 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     report.uxR2.unnamedPluginAttention = attention;
     await context.close();
   }
+
+  // Child runtime controls use the dashboard POSTs, not process-host controls.
+  {
+    const id = 'test.dashboard.runtime';
+    const message = '<img src=x onerror=alert(1)> runtime failed';
+    let runtimeState = 'backoff';
+    const calls = [];
+    const failure = () => ['backoff', 'failed'].includes(runtimeState) ? { code: 'exited', message } : null;
+    const { context, page } = await openSpyRouted('/plugins', [
+      [`${DASHBOARD}/api/plugins`, (route) => route.fulfill({
+        json: { plugins: [{
+          id, name: 'Runtime fixture', runtime: 'in-process', trust: 'development',
+          state: 'running', runtime_state: runtimeState, runtime_failure: failure(),
+        }] },
+      })],
+      [`${DASHBOARD}/api/plugins/${id}/runtime/*`, (route) => {
+        const request = route.request();
+        const verb = new URL(request.url()).pathname.split('/').at(-1);
+        calls.push([verb, request.method(), Boolean(request.headers()['x-vosu-csrf'])]);
+        runtimeState = { stop: 'stopped', start: 'running', restart: 'failed' }[verb];
+        return route.fulfill({ json: { runtime_state: runtimeState, runtime_failure: failure() } });
+      }],
+      [`${DASHBOARD}/api/catalog/status`, (route) => route.fulfill({
+        json: { load_reports: [], pending_restart: [], restart_required: [], disabled: [] },
+      })],
+    ]);
+    const row = page.locator(`[data-plugin-id="${id}"]`);
+    await row.and(page.locator('[data-state="backoff"]')).waitFor();
+    await page.locator('#plugin-attention').waitFor();
+    check(await row.locator('.tool-detail').textContent() === message && await row.locator('img').count() === 0,
+      'runtime failure must appear as text, not HTML');
+    for (const [verb, state] of [['stop', 'stopped'], ['start', 'running'], ['restart', 'failed']]) {
+      await row.locator(`[data-plugin-action="runtime-${verb}"]`).click();
+      await row.and(page.locator(`[data-state="${state}"]`)).waitFor();
+    }
+    check(JSON.stringify(calls) === JSON.stringify(['stop', 'start', 'restart'].map((verb) => [verb, 'POST', true])),
+      `runtime controls must use the CSRF-protected lifecycle POSTs: ${JSON.stringify(calls)}`);
+    await context.close();
+  }
 }

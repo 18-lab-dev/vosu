@@ -36,9 +36,20 @@ async fn owner(root: &Path, bundle: &'static Bundle) -> (ProductionRuntime, Arc<
     let logger = Logger::new(root, LoggerOptions::default(), console.clone()).unwrap();
     let paths = crate::runtime::test_paths::runtime_test_paths(root);
     let settings_store = Arc::new(PluginSettingsStore::open(paths.config()));
+    let origins = Arc::new(
+        crate::server::origins::Origins::new(
+            "http://127.0.0.1:24050".into(),
+            "http://127.0.0.1:24051".into(),
+        )
+        .unwrap(),
+    );
     let plugin_settings = Arc::new(PluginSettingsService::with_delivery_transform(
         settings_store as Arc<dyn SettingsStorage>,
-        overlay_root_delivery_transform(paths.clone(), bundle.overlay_root),
+        plugin_settings_delivery_transform(
+            paths.clone(),
+            bundle.overlay_root,
+            Arc::clone(&origins),
+        ),
     ));
     let plugins = PluginHost::new(logger.clone(), plugin_settings.clone(), Handle::current());
     (
@@ -74,13 +85,7 @@ async fn owner(root: &Path, bundle: &'static Bundle) -> (ProductionRuntime, Arc<
             state_host: AsyncMutex::new(None),
             listener: AsyncMutex::new(None),
             dashboard_listener: AsyncMutex::new(None),
-            origins: Arc::new(
-                crate::server::origins::Origins::new(
-                    "http://127.0.0.1:24050".into(),
-                    "http://127.0.0.1:24051".into(),
-                )
-                .unwrap(),
-            ),
+            origins,
             hubs: AsyncMutex::new(None),
             adapters: AsyncMutex::new(None),
             ordinary_role: false,

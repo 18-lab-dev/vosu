@@ -227,6 +227,27 @@ for (const theme of ['dark', 'light']) {
   await context.close();
 }
 
+// A native tray deep link opens a real dashboard launch in its original tab.
+{
+  const { context, page } = await open('/tools?launch=fixture-v2');
+  await page.waitForFunction(() => document.documentElement.dataset.ready === 'true');
+  check(new URL(page.url()).pathname === '/tools/fixture-v2/', 'tray link must launch the requested tool');
+  check(new URL(page.url()).hash === '', 'tray link launch must consume the bridge fragment');
+  check(context.pages().length === 1, 'tray link must not require a popup');
+  await context.close();
+
+  const crossOrigin = await browser.newContext();
+  const overlayPage = await crossOrigin.newPage();
+  await overlayPage.goto(`${OVERLAY}/api/v1/sessions`);
+  await Promise.all([
+    overlayPage.waitForURL(`${DASHBOARD}/tools`),
+    overlayPage.evaluate((target) => { location.href = target; }, `${DASHBOARD}/tools?launch=fixture-v2`),
+  ]);
+  await overlayPage.waitForSelector('#tools-root > .tool-card');
+  check(new URL(overlayPage.url()).pathname === '/tools', 'overlay navigation must not automatically launch a tool');
+  await crossOrigin.close();
+}
+
 // Separate Plugins tab (/plugins): renders installed/bundled plugins, updates
 // the Plugins tab badge and filters rows without mixing in web tools.
 for (const theme of ['dark', 'light']) {

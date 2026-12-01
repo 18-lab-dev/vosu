@@ -82,6 +82,13 @@ fn plugin_routes_have_exact_methods_and_shapes() {
         (Method::DELETE, "/api/plugins/test.u0/approval", pm),
         (Method::POST, "/api/plugins/test%2Eu0/restart", pm),
         (Method::POST, "/api/plugins/test.u0/stop", pm),
+        (Method::POST, "/api/plugins/test.u0/runtime/start", pm),
+        (Method::POST, "/api/plugins/test.u0/runtime/stop", pm),
+        (Method::POST, "/api/plugins/test.u0/runtime/restart", pm),
+        (Method::GET, "/api/plugins/test.u0/runtime/start", None),
+        (Method::POST, "/api/plugins/test.u0/runtime/status", None),
+        (Method::POST, "/api/plugins/test.u0/runtime/start/", None),
+        (Method::POST, "/api/plugins//runtime/start", None),
         (Method::GET, "/api/plugins/test.u0/settings", pm),
         (Method::POST, "/api/plugins/test.u0/settings", pm),
         (Method::GET, "/api/plugins/test.u0/logs", pm),
@@ -117,6 +124,7 @@ async fn plugin_mutations_need_the_dashboard_origin_and_csrf_token() {
         (Method::POST, "/api/plugins/test.u0/restart"),
         (Method::POST, "/api/plugins/test.u0/stop"),
         (Method::POST, "/api/plugins/test.u0/settings"),
+        (Method::POST, "/api/plugins/test.u0/runtime/start"),
     ] {
         // (Origin, whether the launch's token is sent, else a wrong one).
         for (origin, valid_token, expected) in [
@@ -168,6 +176,7 @@ async fn plugin_routes_exist_only_on_the_dashboard_listener() {
         (Method::POST, "/api/plugins/test.u0/restart"),
         (Method::GET, "/api/plugins/test.u0/settings"),
         (Method::POST, "/api/plugins/test.u0/settings"),
+        (Method::POST, "/api/plugins/test.u0/runtime/start"),
     ] {
         let (overlay, origins) = providers(Some(false));
         let csrf = origins.unwrap().csrf.clone();

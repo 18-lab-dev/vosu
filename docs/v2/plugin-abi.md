@@ -430,6 +430,11 @@ operation id is not the core invocation id ([API v1](api-v1.md#plugin-owned-oper
 Callbacks only enqueue bounded owned work; no plugin blocks `dispatch` or
 holds a host or operation lock across `send`.
 
+An in-process plugin that supervises its own child can expose the
+[dashboard lifecycle action convention](catalog-v2.md#process-plugin-approval-and-management-a55-approved-2026-11-24)
+without a new SDK opcode. `status` is a read-only snapshot and the dashboard
+may call it while another action is in flight.
+
 **Oversize core-authored action frames (G5/H4).** `ACTION_INVOKE`'s `args` and a relayed `ACTION_RESULT`'s or `ACTION_PROGRESS`'s remapped `invocation` id can each grow the encoded message past `VOSU_FRAME_MAX_BYTES` without any single CBOR value being at fault — a POST body up to API v1's own 1 MiB limit re-encodes larger as CBOR (a JSON `0.1` is 4 bytes, a CBOR `f64` is 9), and remapping a callee's own `invocation` id onto the caller's can widen a CBOR integer by up to 8 bytes. Core never sends such an oversize frame, in either of its two ways of producing an `ACTION_INVOKE`:
 
 - **From an HTTP request** (a tool, CLI, or broker invocation): an `ACTION_INVOKE` core itself would build over the cap answers the originating request with `413 payload_too_large` instead of ever constructing the ABI message ([`docs/v2/api-v1.md`](api-v1.md) "Status codes and error bodies", extended for this case).
@@ -453,6 +458,12 @@ nothing and publishes nothing. During M7, Bridge B2 kept serving `vosu.osu`'s
 five keys and core seeded `vosu.overlayhost`'s `static_folder_path` (A7.1-OR)
 from `STATIC_FOLDER_PATH` outside B2; both interim paths were deleted in M8-L2
 as specified below.
+
+For `vosu.vosulay`, an empty `backend` setting follows the overlay listener.
+vosu resolves it for plugin delivery through `init.settings` and
+`SETTINGS_CHANGED`, without changing the stored or displayed value. An
+explicit URL wins. The supervised child receives the resolved origin when
+it starts; changing the setting does not restart an already running child.
 
 **M8 permanent settings persistence and D19 migration precedence (A8.1, A8.3,
 adopted 2026-11-24).** In M8, every settings-bearing plugin — including

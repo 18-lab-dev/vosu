@@ -595,23 +595,19 @@ impl PluginManagement {
         view
     }
 
-    fn list(&self) -> Value {
-        let mut plugins: Vec<_> = self
-            .roster
-            .0
-            .iter()
-            .map(|plugin| self.view(plugin, None))
-            .collect();
+    fn listed(&self) -> Vec<(PluginInstanceId, Value)> {
+        let view = |plugin: &ManagedPlugin| (plugin.instance, self.view(plugin, None));
+        let mut plugins: Vec<_> = self.roster.0.iter().map(view).collect();
         if let Some((_, handoff)) = &self.catalog {
             plugins.extend(
                 handoff
                     .processes()
                     .iter()
                     .chain(handoff.in_process_plugins().iter())
-                    .map(|plugin| self.view(plugin, None)),
+                    .map(|plugin| view(plugin)),
             );
         }
-        json!({"plugins": plugins})
+        plugins
     }
 
     fn find(&self, id: &str) -> Option<usize> {
@@ -815,9 +811,6 @@ impl PluginManagement {
     }
 
     fn route(&self, method: &Method, path: &str, body: &[u8]) -> Response {
-        if method == Method::GET && path == "/api/plugins" {
-            return respond(StatusCode::OK, self.list());
-        }
         if method == Method::POST && path == "/api/plugins/open-root" {
             return self.open_plugins_root();
         }
@@ -891,6 +884,14 @@ impl PluginManagementRoutes for PluginManagement {
         Box::pin(async move {
             let method = request.method().clone();
             let path = request.uri().path().to_owned();
+            if method == Method::GET && path == "/api/plugins" {
+                return self.list_response().await;
+            }
+            if method == Method::POST
+                && let Some((id, verb)) = lifecycle_actions::runtime_path(&path)
+            {
+                return self.runtime_action(&id, verb).await;
+            }
             // Listing hashes libraries and actions wait for starts and
             // teardowns: never on a runtime worker, one action at a time.
             let _serialized = if method == Method::GET {
@@ -915,6 +916,8 @@ impl PluginManagementRoutes for PluginManagement {
 mod catalog;
 #[path = "plugin_management_dev.rs"]
 mod dev;
+#[path = "plugin_management_lifecycle.rs"]
+mod lifecycle_actions;
 
 #[cfg(all(test, feature = "test-harness"))]
 #[path = "tests/plugin_management.rs"]

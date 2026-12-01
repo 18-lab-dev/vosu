@@ -954,7 +954,9 @@ fn plugin_management_action(method: &Method, path: &str) -> bool {
     !id.is_empty()
         && match action {
             "approval" => method == Method::POST || method == Method::DELETE,
-            "restart" | "stop" => method == Method::POST,
+            "restart" | "stop" | "runtime/start" | "runtime/stop" | "runtime/restart" => {
+                method == Method::POST
+            }
             "settings" => method == Method::GET || method == Method::POST,
             "logs" => method == Method::GET,
             _ => false,
