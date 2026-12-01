@@ -70,7 +70,7 @@ export async function runImportChecks({ browser, watchBrowser, diagnostics, fail
     const review = page.getByRole('dialog', { name: 'Approve Imported browser plugin?' });
     await review.waitFor({ timeout: 8000 });
     check((await review.textContent()).includes('Approve only code you trust.'), 'import: native plugin requires explicit approval and shows the usual warning');
-    await review.getByRole('button', { name: /^Cancel;/ }).click();
+    await review.getByRole('button', { name: 'Cancel approval for Imported browser plugin', exact: true }).click();
     report.packageImport = { fileChooser: true, drop: ['overlay', 'tool', 'plugin'], replace: true, requiresApproval: true };
   } finally {
     await context.close();
