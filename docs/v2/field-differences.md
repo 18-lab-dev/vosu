@@ -31,7 +31,7 @@ wire difference. **Absent** means the key is not sent, even if you request it
 in a filter.
 
 | Field or behavior | Route(s) | Modes/clients | What you get | Why | Where to get the value |
-| --- | --- | --- | --- | --- | --- | --- |
+| --- | --- | --- | --- | --- | --- |
 | `settings.sort`, `settings.group` | v2 | lazer | The actual song-select selections as `{number,name}`; upstream can report a wrong number or an empty label. | vosu reads the song-select bindings rather than the mismatched upstream bindings. | The same values in `vosu.osu.settings.sort` and `.group`. |
 | `beatmap.time.rate`, `beatmap.time.running`, `play.source` | v2 | stable, lazer | Absent. The `play.source` removal also applies to `tourney.clients[].play.source`. | Former 1.x extensions. | `vosu.osu.beatmap.time.{rate,running}`, `vosu.osu.play.source`, and `vosu.play.rate` for effective play rate. |
 | `keys`; `play.{pressHitErrors,releaseHitErrors,keyHitErrors,hitOffsets,catcher}` | v2 | stable, lazer | Absent, including those `play` members under `tourney.clients[]`. `play.hitErrorArray` remains. | Former 1.x extensions. | `vosu.osu.keys` and `vosu.osu.play.{hitErrors,keyHitErrors,hitOffsets,catcher}`; use `vosu.osu.tourney.clients[]` for available spectator data. |
