@@ -218,6 +218,7 @@ fn registrations_are_exact_dashboard_gets_for_pages_and_the_dashboard_set() {
         "/assets/homepage.js",
         "/assets/homepage-settings.js",
         "/assets/dashboard-status.js",
+        "/assets/dashboard-migration.js",
         "/assets/dashboard-pages.js",
         "/assets/update-notice.css",
         "/assets/dashboard-notices.js",

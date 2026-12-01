@@ -71,6 +71,25 @@
   align-items: center;
 }
 
+.migration-summary__intents {
+  display: grid;
+  flex: 1 0 100%;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.migration-summary__intent {
+  overflow-wrap: anywhere;
+}
+
+.migration-summary__intent[data-state="conflict"] strong,
+.migration-summary__intent[data-state="collision"] strong,
+.migration-summary__intent[data-state="retryable_error"] strong {
+  color: var(--caution);
+}
+
 .plugin-attention[hidden],
 .capability-warning[hidden],
 .updater-warning[hidden],

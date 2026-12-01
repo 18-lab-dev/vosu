@@ -5,6 +5,7 @@
 // while the page is hidden or closed. The summaries are an ordinary public
 // cross-origin read without credentials, cookies or the CSRF header.
 import { copyText, flashCopied } from './dashboard-pages.js';
+import { mountMigrationBanner } from './dashboard-migration.js';
 
 const POLL_MS = 2000;
 
@@ -14,40 +15,6 @@ function text(value) {
 
 function interval(value) {
   return Number.isFinite(value) && value > 0 ? value : null;
-}
-
-function stringList(value) {
-  if (!Array.isArray(value)) return [];
-  return value.map((item) => text(item)).filter(Boolean);
-}
-
-function normalizeMigrationSummary(summary) {
-  if (!summary || typeof summary !== 'object') return null;
-  const disabledLegacyTools = stringList(summary.disabled_legacy_tools);
-  const pendingReplacements = stringList(summary.pending_replacements);
-  const migratedSources = Number.isInteger(summary.migrated_sources) && summary.migrated_sources > 0
-    ? summary.migrated_sources
-    : 0;
-  if (disabledLegacyTools.length === 0 && pendingReplacements.length === 0 && migratedSources === 0) {
-    return null;
-  }
-  return { disabledLegacyTools, pendingReplacements, migratedSources };
-}
-
-function migrationSummaryText(summary) {
-  const parts = [];
-  if (summary.migratedSources > 0) {
-    parts.push(`${summary.migratedSources} catalog ${summary.migratedSources === 1 ? 'source' : 'sources'} migrated`);
-  }
-  if (summary.disabledLegacyTools.length > 0) {
-    const label = summary.disabledLegacyTools.length === 1 ? 'disabled 1.x tool' : 'disabled 1.x tools';
-    parts.push(`${label}: ${summary.disabledLegacyTools.join(', ')}`);
-  }
-  if (summary.pendingReplacements.length > 0) {
-    const label = summary.pendingReplacements.length === 1 ? 'pending 2.0 replacement' : 'pending 2.0 replacements';
-    parts.push(`${label}: ${summary.pendingReplacements.join(', ')}`);
-  }
-  return `${parts.join(' · ')}.`;
 }
 
 // A summary is used only when every field the strip shows has its declared
@@ -121,8 +88,7 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
   let lastWarning = '';
   let lastUpdaterWarning = '';
   let dismissedUpdaterWarning = '';
-  let lastMigrationKey = '';
-  let dismissedMigrationKey = '';
+  const renderMigrationSummary = mountMigrationBanner({ element: migrationBanner, requestJson, notify, setBusy, formatError });
   let timer = 0;
   let inFlight = false;
   function renderCapabilityWarning(warning) {
@@ -204,62 +170,6 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
     });
     updaterBanner.replaceChildren(line, clear);
     updaterBanner.hidden = false;
-  }
-  function renderMigrationSummary(rawSummary) {
-    const summary = normalizeMigrationSummary(rawSummary);
-    if (!summary) {
-      dismissedMigrationKey = '';
-      if (lastMigrationKey) {
-        lastMigrationKey = '';
-        migrationBanner.replaceChildren();
-        migrationBanner.hidden = true;
-      }
-      return;
-    }
-    const key = JSON.stringify(summary);
-    if (key === dismissedMigrationKey || key === lastMigrationKey) return;
-    lastMigrationKey = key;
-    const line = document.createElement('p');
-    const title = document.createElement('strong');
-    title.textContent = 'Imported from vosu 1.x: ';
-    line.append(title, document.createTextNode(migrationSummaryText(summary)));
-    const actions = document.createElement('div');
-    actions.className = 'migration-summary__actions';
-    const toolsLink = document.createElement('a');
-    toolsLink.className = 'button button--sm';
-    toolsLink.href = '/tools';
-    toolsLink.textContent = 'Open Tools';
-    const pluginsLink = document.createElement('a');
-    pluginsLink.className = 'button button--sm';
-    pluginsLink.href = '/plugins';
-    pluginsLink.textContent = 'Open Plugins';
-    const dismiss = document.createElement('button');
-    dismiss.type = 'button';
-    dismiss.className = 'button button--sm';
-    dismiss.dataset.action = 'dismiss-migration-summary';
-    dismiss.textContent = 'Dismiss';
-    let dismissing = false;
-    dismiss.addEventListener('click', async () => {
-      if (dismissing) return;
-      dismissing = true;
-      setBusy?.(dismiss, true, 'Dismissing…');
-      try {
-        await requestJson('/api/migration/dismiss', { method: 'POST' });
-        dismissedMigrationKey = key;
-        lastMigrationKey = '';
-        migrationBanner.replaceChildren();
-        migrationBanner.hidden = true;
-        notify?.('Migration summary dismissed.', 'info');
-      } catch (error) {
-        notify?.(`Could not dismiss migration summary: ${formatError(error)}`, 'error', 5000);
-        setBusy?.(dismiss, false);
-      } finally {
-        dismissing = false;
-      }
-    });
-    actions.append(toolsLink, pluginsLink, dismiss);
-    migrationBanner.replaceChildren(line, actions);
-    migrationBanner.hidden = false;
   }
   // Rewriting identical text would make some screen readers re-announce the
   // live region every two seconds.

@@ -586,6 +586,78 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     await context.close();
   }
 
+  // 7b. Migration intents: a resolved replacement installs only through the ordinary
+  //     plan review; conflict/collision/retryable rows explain themselves and offer no
+  //     install; "Check catalogs" refreshes; intent text never injects HTML.
+  {
+    const installBodies = [];
+    const refreshRequests = [];
+    const intent = (intent_id, legacy_id, kind, status, target_id) => ({
+      intent_id, legacy_id, official_source: '18-lab-dev/vosu-tools', kind, status, ...(target_id ? { target_id } : {}),
+    });
+    const migrationSummary = {
+      disabled_legacy_tools: [],
+      pending_replacements: ['map-analysis', 'practice', 'downloader', 'skin-studio', '<img src=x onerror="window.__intentXss=1">'],
+      migrated_sources: 0,
+      intents: [
+        intent('i-ready', 'map-analysis', 'official_tool_replacement', { state: 'resolved' }, 'map-analysis-v2'),
+        intent('i-conflict', 'practice', 'official_tool_replacement', { state: 'conflict', candidates: [], message: 'duplicate replaces claim' }),
+        intent('i-collision', 'downloader', 'af2_cross_kind_transfer', { state: 'collision', path_hint: 'plugins/vosu.tools.downloader' }),
+        intent('i-retry', 'skin-studio', 'official_tool_replacement', { state: 'retryable_error', message: 'catalog fetch timed out' }),
+        intent('i-xss', '<img src=x onerror="window.__intentXss=1">', 'official_tool_replacement', { state: 'pending' }),
+        intent('i-done', 'lazer-library', 'af2_cross_kind_transfer', { state: 'completed' }),
+      ],
+    };
+    const { context, page } = await openSpyRouted('/', [
+      [`${DASHBOARD}/api/dashboard/status`, (route) => route.fulfill({
+        json: { available: true, connections: {}, instances: [], migration_summary: migrationSummary },
+      })],
+      [`${DASHBOARD}/api/catalog/install`, (route) => {
+        installBodies.push({ body: route.request().postDataJSON(), csrf: route.request().headers()['x-vosu-csrf'] ?? '' });
+        return route.fulfill({ json: { plan_id: 'plan-mig', adds: [], errors: ['test plan only'] } });
+      }],
+      [`${DASHBOARD}/api/catalog/refresh`, (route) => {
+        refreshRequests.push(route.request().method());
+        return route.fulfill({ json: { ok: true } });
+      }],
+    ]);
+    const banner = page.locator('#migration-summary');
+    await banner.waitFor({ state: 'visible', timeout: 8000 });
+    const rows = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#migration-summary [data-intent]')]
+      .map((row) => [row.dataset.intent, { state: row.dataset.state, text: row.textContent, install: Boolean(row.querySelector('[data-action="install-migration-intent"]')) }])));
+    const injected = await page.evaluate(() => ({
+      flag: window.__intentXss ?? null,
+      nodes: document.querySelectorAll('#migration-summary img, #migration-summary script').length,
+      summary: document.querySelector('#migration-summary p')?.textContent ?? '',
+    }));
+    check(Object.keys(rows).sort().join(',') === 'i-collision,i-conflict,i-ready,i-retry,i-xss',
+      `ux-r2 migration-intents: every non-completed intent is listed once ${JSON.stringify(rows)}`);
+    check(rows['i-ready']?.install && rows['i-ready'].text.includes('map-analysis-v2')
+      && !rows['i-conflict']?.install && !rows['i-collision']?.install && !rows['i-retry']?.install && !rows['i-xss']?.install,
+      `ux-r2 migration-intents: only the resolved intent offers install ${JSON.stringify(rows)}`);
+    check(rows['i-conflict']?.text.includes('nothing was picked') && rows['i-collision']?.text.includes('plugins/vosu.tools.downloader')
+      && rows['i-retry']?.text.includes('catalog fetch timed out'),
+      `ux-r2 migration-intents: conflict, collision and retryable rows explain themselves ${JSON.stringify(rows)}`);
+    check(injected.flag === null && injected.nodes === 0 && !injected.summary.includes('pending 2.0 replacement'),
+      `ux-r2 migration-intents: text-only rendering and no duplicate legacy pending list ${JSON.stringify(injected)}`);
+
+    await banner.locator('[data-action="refresh-migration-catalogs"]').click();
+    await page.waitForFunction(() => document.querySelector('#toast')?.textContent?.includes('Catalogs checked'), null, { timeout: 4000 });
+    check(refreshRequests.length === 1 && refreshRequests[0] === 'POST',
+      `ux-r2 migration-intents: Check catalogs must POST /api/catalog/refresh ${JSON.stringify(refreshRequests)}`);
+
+    await banner.locator('[data-intent="i-ready"] [data-action="install-migration-intent"]').click();
+    const review = page.locator('dialog.catalog-plan[data-plan-id="plan-mig"]');
+    await review.waitFor({ state: 'visible', timeout: 4000 });
+    check(installBodies.length === 1 && JSON.stringify(installBodies[0].body) === JSON.stringify({ migration_intent: 'i-ready' })
+      && installBodies[0].csrf.length > 0,
+      `ux-r2 migration-intents: install must POST only the intent id with X-Vosu-CSRF ${JSON.stringify(installBodies)}`);
+    check(await review.locator('.catalog-plan__errors').isVisible(),
+      'ux-r2 migration-intents: the plan opens in the ordinary review dialog');
+    report.uxR2.migrationIntents = { rows: Object.keys(rows).length, installCalls: installBodies.length };
+    await context.close();
+  }
+
   // 8. Duplicate tool IDs (/tools): valid tool, invalid duplicate with same id, and an unparsed
   //    folder literally named "<id>#1" stay rendered side-by-side without key collisions, DOM
   //    replacement on poll, or exposing canonical Settings/Uninstall on the duplicate card.

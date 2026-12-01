@@ -2469,7 +2469,7 @@ owner's existing contract says so, otherwise 404. Every route not listed is
 | --- | --- | --- | --- |
 | `GET /`, `/settings`, `/available`, `/tools`, `/plugins` | D page; O 302 to D (path and query kept) | `RuntimePages` (`PageDataProvider::render`) | Dashboard host page shells on D; core keeps the O→D 302 for exactly these five paths. Both are absent when the dashboard is off (O 404). |
 | `GET /favicon.ico` | O, D | embedded `ServerAssets` | Tool host, both roles (design-system set). |
-| `GET /assets/<name>` | O, D, every file in `assets/server/` | embedded `ServerAssets` | Exact per-name registrations. Tool host, both roles: `tokens.css`, `system.css`, `theme-init.js`, eight `.woff2` fonts, `fonts-OFL.txt`. Dashboard host, D only: `homepage.css`, `homepage-controls.css`, `homepage.js`, `homepage-settings.js`, `dashboard-catalog.css`, `dashboard-catalog.js`, `dashboard-catalog-browse.js`, `dashboard-catalog-flow.js`, `dashboard-catalog-sources.js`, `dashboard-notices.css`, `dashboard-notices.js`, `dashboard-pages.js`, `dashboard-plugins.css`, `dashboard-plugins.js`, `dashboard-status.js`, `dashboard-tools.js`, `dashboard-update.js`, `update-notice.css`. Not served here: `homepage.html`, `report.html`, `design.html`, either tool bridge, or any dashboard-set name on O. |
+| `GET /assets/<name>` | O, D, every file in `assets/server/` | embedded `ServerAssets` | Exact per-name registrations. Tool host, both roles: `tokens.css`, `system.css`, `theme-init.js`, eight `.woff2` fonts, `fonts-OFL.txt`. Dashboard host, D only: `homepage.css`, `homepage-controls.css`, `homepage.js`, `homepage-settings.js`, `dashboard-catalog.css`, `dashboard-catalog.js`, `dashboard-catalog-browse.js`, `dashboard-catalog-flow.js`, `dashboard-catalog-sources.js`, `dashboard-migration.js`, `dashboard-notices.css`, `dashboard-notices.js`, `dashboard-pages.js`, `dashboard-plugins.css`, `dashboard-plugins.js`, `dashboard-status.js`, `dashboard-tools.js`, `dashboard-update.js`, `update-notice.css`. Not served here: `homepage.html`, `report.html`, `design.html`, either tool bridge, or any dashboard-set name on O. |
 | `GET /api/dashboard` | O, D | core transport | Core, unchanged `{"origin"}`. 404 when the dashboard is off. |
 | `GET /api/dashboard/status` | D | `ReportInputProvider::dashboard_status` + connections | Core, `DashboardStatus`. |
 | `GET /api/settings` | — | — | New core D route, `SettingsView`. |
@@ -2559,7 +2559,7 @@ or design payload is needed.
 | Owner | Files |
 | --- | --- |
 | Tool host (design-system set and bridge) | `tokens.css`, `system.css`, `design.html`, `theme-init.js`, `favicon.ico`, eight `.woff2` fonts, `fonts-OFL.txt`, `tool-bridge.js` |
-| Dashboard host | `homepage.html`, `homepage.css`, `homepage-controls.css`, `homepage.js`, `homepage-settings.js`, `dashboard-catalog*.{js,css}` (five files), `dashboard-notices.{js,css}`, `dashboard-pages.js`, `dashboard-plugins.{js,css}`, `dashboard-status.js`, `dashboard-tools.js`, `dashboard-update.js`, `update-notice.css` |
+| Dashboard host | `homepage.html`, `homepage.css`, `homepage-controls.css`, `homepage.js`, `homepage-settings.js`, `dashboard-catalog*.{js,css}` (five files), `dashboard-migration.js`, `dashboard-notices.{js,css}`, `dashboard-pages.js`, `dashboard-plugins.{js,css}`, `dashboard-status.js`, `dashboard-tools.js`, `dashboard-update.js`, `update-notice.css` |
 | Core | `report.html` (report generation) |
 | Deleted | `tool-bridge-v1.js` |
 

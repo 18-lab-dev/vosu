@@ -38,6 +38,7 @@ pub(crate) static ASSETS: &[Asset] = &[
     asset!("dashboard-notices.js", JS),
     asset!("dashboard-plugins.css", CSS),
     asset!("dashboard-plugins.js", JS),
+    asset!("dashboard-migration.js", JS),
     asset!("dashboard-status.js", JS),
     asset!("dashboard-tools.js", JS),
     asset!("dashboard-update.js", JS),
