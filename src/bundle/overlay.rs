@@ -153,6 +153,24 @@ impl OverlayComposition for Overlay {
             .collect()
     }
 
+    fn discover_import(&self, id: &str) -> Result<(), String> {
+        let (installed, broken) = self
+            .root
+            .counters
+            .discover_all()
+            .map_err(|error| error.to_string())?;
+        if let Some(overlay) = broken.into_iter().find(|overlay| overlay.folder_name == id) {
+            return Err(overlay.error);
+        }
+        installed
+            .iter()
+            .any(|overlay| overlay.folder_name == id)
+            .then_some(())
+            .ok_or_else(|| {
+                "The uploaded folder was not recognized as an overlay; check its metadata".into()
+            })
+    }
+
     fn report_counters(&self) -> Result<Vec<ReportCounter>, String> {
         Ok(self
             .root

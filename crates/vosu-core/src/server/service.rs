@@ -88,6 +88,9 @@ mod tests {
                 HashMap::new()
             }
         }
+        fn discover_import(&self, _: &str) -> Result<(), String> {
+            unreachable!("fixture has no package imports")
+        }
         fn report_counters(&self) -> Result<Vec<crate::report::ReportCounter>, String> {
             Ok(vec![])
         }

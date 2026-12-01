@@ -3,7 +3,7 @@
 // docs/tools/protocol.md. Tools are web-only: there is nothing to start, stop
 // or read logs from.
 
-import { cardBanner, cardIcon } from './dashboard-catalog.js';
+import { cardBanner, cardIcon, mountPackageImport } from './dashboard-catalog.js';
 import { mountCatalogBrowser } from './dashboard-catalog-browse.js';
 
 // `running` means servable: valid, enabled, trusted and every `requires`
@@ -148,10 +148,17 @@ export function mountTools({
     attrs: { type: 'button', 'data-tools-action': 'rescan' },
   });
   rescanButton.addEventListener('click', () => rescanTools(rescanButton));
+  const actions = el('div', {
+    className: 'section-header__actions', attrs: { role: 'group', 'aria-label': 'Tools folder actions' },
+  }, openFolderButton, rescanButton);
+  mountPackageImport({
+    actions, endpoint: '/api/tools/import', requestJson, notify, errorText, setBusy, confirmAction,
+    onImported: refresh,
+  });
   // Web tools are pages vosu serves to the browser, never native code.
   const installedHeader = el('header', { className: 'tools-catalog__header tools-installed__header' },
     el('h2', { text: 'Web tools', attrs: { id: 'tools-installed-title' } }),
-    el('div', { className: 'section-header__actions', attrs: { role: 'group', 'aria-label': 'Tools folder actions' } }, openFolderButton, rescanButton),
+    actions,
     el('p', { className: 'plugins__intro', text: 'Pages vosu serves to your browser. They run in the browser tab you open, not inside vosu.' }));
   root.before(installedHeader);
   root.setAttribute('aria-labelledby', 'tools-installed-title');

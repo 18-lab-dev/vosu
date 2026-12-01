@@ -23,6 +23,8 @@ pub trait OverlayComposition: Send + Sync {
     /// Folder → display name of every overlay installed now; a failed scan
     /// identifies nothing.
     fn installed_names(&self) -> HashMap<String, String>;
+    /// Runs current-root discovery and returns the imported folder's scan result.
+    fn discover_import(&self, id: &str) -> Result<(), String>;
     /// The installed overlays the diagnostics report lists.
     fn report_counters(&self) -> Result<Vec<crate::report::ReportCounter>, String>;
     /// Where the host keeps `id`'s user values (catalog removal).

@@ -469,6 +469,7 @@ pub(super) fn load_all(
     );
     Ok(PluginManagement::new(Arc::clone(host), store, roster)
         .with_version(bundle.version())
+        .with_local_pool(pool)
         .with_local_plugins_dir(local_root))
 }
 

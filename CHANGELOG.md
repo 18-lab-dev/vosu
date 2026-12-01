@@ -15,6 +15,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
   Start at login. A fresh copy in OneDrive or in a read-only folder uses Windows
   profile storage; existing portable data stays in place. Installed copies
   still update automatically from the portable ZIP.
+- Import or drop a local ZIP on **Overlays**, **Tools**, or **Plugins**.
+  GitHub-style enclosing folders are accepted; local conflicts offer replacement.
+  Catalog-managed packages are protected, and native plugins still require approval.
 - Stable upgrades can review official 1.x replacements from the migration
   banner. Check the catalogs, then review and confirm the usual install plan.
   Supported legacy data and settings transfer before the new plugin starts;

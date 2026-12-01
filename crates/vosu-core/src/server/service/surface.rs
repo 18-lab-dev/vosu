@@ -79,6 +79,9 @@ pub fn reserve_core_routes(
             "POST",
             RoutePath::Exact("/api/plugins/open-root".into()),
         );
+        for path in ["/api/counters/import", "/api/tools/import", "/api/plugins/import"] {
+            reserve(Dashboard, "POST", RoutePath::Exact(path.into()));
+        }
         for (method, path) in [
             ("GET", "/api/tools/{id}"),
             ("GET", "/api/tools/{id}/settings"),

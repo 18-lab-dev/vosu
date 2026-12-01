@@ -38,6 +38,9 @@ mod broker;
 #[cfg(feature = "test-harness")]
 #[path = "daemon_smoke/dashboard_off.rs"]
 mod dashboard_off;
+#[cfg(feature = "test-harness")]
+#[path = "daemon_smoke/package_import.rs"]
+mod package_import;
 
 #[cfg(any(target_os = "linux", feature = "test-harness"))]
 include!("daemon_smoke/websocket.rs");
@@ -953,24 +956,7 @@ async fn production_binary_smoke_uses_public_only_policy_and_cleans_up() {
         );
     }
 
-    let pid = child.0.as_ref().unwrap().id() as libc::pid_t;
-    // SAFETY: `libc::kill` with a valid pid and signal number has no memory
-    // safety preconditions; `pid` is this test's own just-spawned child.
-    let signal_result = unsafe { libc::kill(pid, libc::SIGTERM) };
-    assert_eq!(signal_result, 0, "send graceful SIGTERM");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Some(status) = child.0.as_mut().unwrap().try_wait().unwrap() {
-            assert!(status.success(), "daemon exited unsuccessfully: {status}");
-            child.0.take();
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "daemon failed to drain after SIGTERM"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    stop_daemon_gracefully(&mut child).await;
 
     let latest_log = fs::read_to_string(selected_data.join("logs").join("latest.log"))
         .expect("read flushed production daemon log");

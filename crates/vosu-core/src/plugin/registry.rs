@@ -93,6 +93,26 @@ impl LoadedPlugin {
         &self.execution
     }
 
+    /// Retargets a process package after its complete staging tree was renamed.
+    /// The installed template must never keep paths into the temporary tree.
+    pub(crate) fn rebase_process(&mut self, root: PathBuf) -> Result<(), HostError> {
+        let Execution::Process(process) = &self.execution else {
+            return Err(HostError::ProcessRuntimeUnavailable);
+        };
+        let relative = process
+            .library()
+            .strip_prefix(process.root())
+            .map_err(|error| HostError::State(error.to_string()))?;
+        let library = root.join(relative);
+        self.execution = Execution::Process(ProcessPackage::new(
+            root,
+            library,
+            *process.manifest_sha256(),
+            None,
+        ));
+        Ok(())
+    }
+
     /// This plugin's own parsed `settings.schema.json`, if it declared
     /// one.
     pub fn settings_schema(&self) -> Option<&SettingsSchema> {

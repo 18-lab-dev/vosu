@@ -8,6 +8,8 @@ Start from the [overlay quickstart template](https://github.com/18-lab-dev/vosu-
 
 Place `manifest.toml` and `index.html` at the root of the ZIP. A `kind = "overlay"` package can declare `resolution = [width, height]` and `[[requires]]`/`[[optional]]` for `field:` and `resource:` capabilities. Put a capability in `optional` if the overlay can render without it. It cannot declare `provides`, `action:` requirements, a native runtime, a service or a `[ui]` section. Port old `metadata.txt` fields into the manifest; if both files exist, the manifest wins. Settings remain in the usual separate file (see [overlay settings](../../README.md#overlay-settings-profiles)). Follow the [overlay manifest and catalog contract](../v2/catalog-v2.md#kind--overlay) when publishing an `any` package in `catalog-v2.json`.
 
+Use **Import .zip** on **Overlays** (or drop the archive on the page) to test a local package without publishing a catalog. A GitHub ZIP with one enclosing directory works, and a legacy package with `index.html` and no manifest uses its ZIP basename as the installed folder.
+
 ## Choose state and handle focus
 
 Read one state document with `GET /api/v1/sessions/{id|active}/state` (or one namespace with `/state/{namespace}`). For live values use `WS /api/v1/sessions/{id|active}/subscribe` and send a JSON array of non-overlapping RFC 6901 JSON Pointers as the first message. Prefer the [common namespaces](../v2/state-schema.md): for a combo and accuracy display, select `/vosu.play/combo`, `/vosu.play/accuracy` and `/vosu.play/accuracyKind`. Accuracy is a fraction (`0`–`1`); multiply by 100 to display a percentage and use `accuracyKind` to identify the formula. Use `/vosu.osu/…` for facts that are specific to osu!, such as pp and catcher state.

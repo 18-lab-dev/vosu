@@ -1,5 +1,5 @@
 // Browser checks for tests/dashboard_smoke.py (isolated daemon on 25150/25151):
-//   node tests/dashboard_browser.mjs <playwright index.mjs> <evidence dir>
+//   node tests/dashboard_browser.mjs <playwright index.mjs> <evidence dir> <ZIP fixture dir>
 // 1. Text baselines in the header and the status strip agree within 0.5 px.
 // 2. Every control of every card on the Overlays, Available and Tools grids
 //    is reachable by keyboard: arrows between cards, Tab into a card.
@@ -20,9 +20,10 @@
 import fs from 'node:fs';
 import {browserReceipt, watchBrowser} from './browser_diagnostics.mjs';
 import {runUxR2Checks} from './dashboard_ux_r2_browser.mjs';
+import {runImportChecks} from './dashboard_import_browser.mjs';
 
-const [modulePath, evidence] = process.argv.slice(2);
-if (!modulePath || !evidence) throw new Error('Usage: node dashboard_browser.mjs <playwright index.mjs> <evidence directory>');
+const [modulePath, evidence, importFixtures] = process.argv.slice(2);
+if (!modulePath || !evidence || !importFixtures) throw new Error('Usage: node dashboard_browser.mjs <playwright index.mjs> <evidence directory> <ZIP fixture directory>');
 const {pathToFileURL} = await import('node:url');
 const { chromium } = await import(pathToFileURL(modulePath).href);
 fs.mkdirSync(evidence, { recursive: true });
@@ -955,6 +956,7 @@ async function openRouted(path, routes) {
 }
 
 await runUxR2Checks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD });
+await runImportChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD, importFixtures });
 
 await browser.close();
 report.failures = failures;

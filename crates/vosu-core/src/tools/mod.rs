@@ -13,6 +13,8 @@ mod catalog;
 mod lease;
 mod manage;
 mod manifest;
+pub(crate) use manifest::format_manifest_error;
+mod imports;
 mod replaces;
 mod settings;
 #[cfg(test)]

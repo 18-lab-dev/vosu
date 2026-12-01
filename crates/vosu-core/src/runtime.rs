@@ -99,6 +99,7 @@ mod dashboard;
 mod dev_plugins;
 mod discovery;
 mod entry;
+mod imports;
 mod lifecycle;
 mod plugin_management;
 mod projection;

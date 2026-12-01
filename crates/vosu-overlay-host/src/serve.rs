@@ -85,6 +85,24 @@ impl OverlayStatic {
         let Some((decoded, child)) = decode_child(&encoded) else {
             return not_found();
         };
+        // A transaction directory is not an installed overlay, even when
+        // the caller knows its temporary name.
+        let top = decoded.split('/').next().unwrap_or_default();
+        let begins = |prefix: &str| {
+            top.get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        };
+        let backup_suffix = ".install-backup";
+        if begins(".stage-")
+            || begins(".extract-")
+            || begins(".vosu-backup-")
+            || (top.starts_with('.')
+                && top
+                    .get(top.len().saturating_sub(backup_suffix.len())..)
+                    .is_some_and(|end| end.eq_ignore_ascii_case(backup_suffix)))
+        {
+            return not_found();
+        }
         let file = match view.root.open(&child).await {
             Ok(file) => file,
             Err(FileError::InvalidPath)

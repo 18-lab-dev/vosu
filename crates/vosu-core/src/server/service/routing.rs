@@ -21,6 +21,14 @@ pub trait PluginManagementRoutes: Send + Sync {
     -> ProviderFuture<'static, Response>;
 }
 
+pub(crate) trait PackageImportRoutes: Send + Sync {
+    fn import(
+        self: Arc<Self>,
+        kind: vosu_plugin_api::manifest::PackageKind,
+        request: Request<Body>,
+    ) -> ProviderFuture<'static, Response>;
+}
+
 #[derive(Clone)]
 pub struct ProductionRouteDelegate {
     services: ProductionServices,
@@ -30,6 +38,7 @@ pub struct ProductionRouteDelegate {
     removed: Arc<crate::removed_routes::RemovedRoutes>,
     tools: Option<Arc<dyn ToolRegistryRoutes>>,
     plugins: Option<Arc<dyn PluginManagementRoutes>>,
+    imports: Option<Arc<dyn PackageImportRoutes>>,
     catalog: Option<crate::server::catalog_api::CatalogApi>,
     api_v1: Option<crate::server::api_v1::router::ApiV1Router>,
     surface: Option<SurfaceRouter>,
@@ -40,7 +49,7 @@ pub struct ProductionRouteDelegate {
 
 impl ProductionRouteDelegate {
     pub fn new(services: ProductionServices) -> Self {
-        Self { services, api_keys: None, connections: OverlayConnections::default(), removed: Arc::default(), tools: None, plugins: None, catalog: None, api_v1: None, surface: None, opener: Arc::new(super::overlay_folders::SystemOpener), #[cfg(feature = "test-harness")] adapter_capture: None }
+        Self { services, api_keys: None, connections: OverlayConnections::default(), removed: Arc::default(), tools: None, plugins: None, imports: None, catalog: None, api_v1: None, surface: None, opener: Arc::new(super::overlay_folders::SystemOpener), #[cfg(feature = "test-harness")] adapter_capture: None }
     }
     /// Core desktop integration for the open-root/open routes.
     pub fn with_opener(mut self, opener: Arc<dyn super::overlay_folders::FolderOpener>) -> Self {
@@ -81,6 +90,10 @@ impl ProductionRouteDelegate {
     }
     pub fn with_plugins(mut self, plugins: Arc<dyn PluginManagementRoutes>) -> Self {
         self.plugins = Some(plugins);
+        self
+    }
+    pub(crate) fn with_imports(mut self, imports: Arc<dyn PackageImportRoutes>) -> Self {
+        self.imports = Some(imports);
         self
     }
     /// M6b H0 dashboard-only catalog management facade.
@@ -145,6 +158,10 @@ impl ProductionRouteDelegate {
             },
             Endpoint::PluginManagement => match &self.plugins {
                 Some(plugins) => Arc::clone(plugins).handle(request, body).await,
+                None => not_found(),
+            },
+            Endpoint::PackageImport(kind) => match &self.imports {
+                Some(imports) => Arc::clone(imports).import(kind, request).await,
                 None => not_found(),
             },
             Endpoint::Catalog => match &self.catalog {

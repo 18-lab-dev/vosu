@@ -5,6 +5,37 @@
 export { mountCatalogSources } from './dashboard-catalog-sources.js';
 export { mountCatalogOverlays } from './dashboard-catalog-browse.js';
 
+export function createDashboardRequest(csrf, errorText) {
+  return async (url, options = {}) => {
+    const response = await fetch(url, {
+      ...options,
+      headers: {
+        Accept: 'application/json',
+        'X-Vosu-CSRF': csrf,
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(options.headers ?? {}),
+      },
+    });
+    const text = await response.text();
+    let payload = {};
+    if (text) {
+      try {
+        payload = JSON.parse(text);
+      } catch (_error) {
+        throw new Error(`Unexpected response from vosu (${response.status})`);
+      }
+    }
+    if (!response.ok || (payload.error !== undefined && payload.error !== null)) {
+      const failure = new Error(errorText(payload.error ?? response.statusText));
+      failure.status = response.status;
+      if (payload.code !== undefined) failure.code = payload.code;
+      if (payload.detail !== undefined) failure.detail = payload.detail;
+      throw failure;
+    }
+    return payload;
+  };
+}
+
 export function node(tag, text, className) {
   const element = document.createElement(tag);
   if (text !== undefined && text !== null) element.textContent = String(text);
@@ -15,6 +46,93 @@ export function button(label, run, { className = 'button', disabled = false, des
   const element = node('button', label, className); element.type = 'button'; element.disabled = disabled;
   if (describe) element.setAttribute('aria-label', describe);
   element.addEventListener('click', run); return element;
+}
+
+export function mountPackageImport({
+  actions, endpoint, requestJson, notify, errorText, setBusy, confirmAction, onImported,
+}) {
+  const input = node('input');
+  input.type = 'file';
+  input.accept = '.zip,application/zip';
+  input.hidden = true;
+  const pick = button('Import .zip', () => input.click(), { describe: 'Import .zip' });
+  const progress = node('progress');
+  progress.hidden = true;
+  progress.setAttribute('aria-label', 'Importing ZIP');
+  const hint = node('span', 'Drop a ZIP to import');
+  hint.hidden = true;
+  actions.append(pick, input, progress, hint);
+  let importing = false;
+
+  async function importFile(file) {
+    if (importing) return;
+    if (!file || !/\.zip$/i.test(file.name)) {
+      notify('Choose one .zip file to import.', 'error', 5000);
+      return;
+    }
+    importing = true;
+    const query = new URLSearchParams({ filename: file.name });
+    const upload = () => requestJson(`${endpoint}?${query}`, {
+      method: 'POST',
+      body: file,
+      headers: { 'Content-Type': 'application/zip' },
+    });
+    const showProgress = (working) => {
+      progress.hidden = !working;
+      setBusy(pick, working, 'Importing…');
+      pick.disabled = importing;
+    };
+    showProgress(true);
+    try {
+      let item;
+      try {
+        item = await upload();
+      } catch (error) {
+        if (error.code !== 'package_exists') throw error;
+        showProgress(false);
+        if (!await confirmAction('Replace local package?', `${errorText(error)}. Replace its files with ${file.name}?`, 'Replace', { danger: true })) return;
+        query.set('replace', 'true');
+        showProgress(true);
+        item = await upload();
+      }
+      await onImported();
+      if (item.errors?.length) {
+        notify(`Imported ${item.id}, but could not activate it: ${item.errors.join('; ')}`, 'error', 0);
+      } else {
+        notify(`Imported ${item.id}.`, 'success');
+      }
+    } catch (error) {
+      notify(`Could not import ${file.name}: ${errorText(error)}`, 'error', 0);
+    } finally {
+      importing = false;
+      showProgress(false);
+    }
+  }
+
+  input.addEventListener('change', () => {
+    const file = input.files[0];
+    input.value = '';
+    if (file) importFile(file);
+  });
+  // Cover the full page, including when an overlay card is being reordered.
+  // Only OS file drops are ours; internal drag interactions stay untouched.
+  const hasFiles = (event) => event.dataTransfer?.types.includes('Files');
+  window.addEventListener('dragover', (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = importing ? 'none' : 'copy';
+    hint.hidden = importing;
+  });
+  window.addEventListener('dragleave', (event) => {
+    if (!event.relatedTarget) hint.hidden = true;
+  });
+  window.addEventListener('drop', (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    hint.hidden = true;
+    const { files } = event.dataTransfer;
+    importFile(files.length === 1 ? files[0] : null);
+  });
 }
 function httpUrl(value) {
   try {

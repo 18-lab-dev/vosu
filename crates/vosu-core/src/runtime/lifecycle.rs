@@ -353,11 +353,28 @@ impl ProductionRuntime {
                 commands: hubs.v1.clone(),
             },
         );
+        let management = Arc::new(management);
+        let imports = super::imports::Imports {
+            overlay: Arc::clone(&overlay),
+            tools: tools.clone(),
+            plugins: Arc::clone(&management),
+            catalog: self
+                .catalog
+                .get_mut()
+                .as_ref()
+                .map(|catalog| Arc::clone(catalog.services())),
+            config: Arc::clone(&self.config),
+            version: bundle.version(),
+            host: Arc::clone(&self.plugins),
+            upload: Arc::default(),
+            shutdown: self.shutdown_token.clone(),
+        };
         let delegate = ProductionRouteDelegate::new(services)
             .with_surface(adapters.router(self.plugins.clone()))
             .with_api_keys(Arc::new(api_keys))
             .with_tools(tools.clone())
-            .with_plugins(Arc::new(management))
+            .with_plugins(management)
+            .with_imports(Arc::new(imports))
             .with_api_v1(self.api_v1.action_router(&self.plugins, tools.clone()))
             .with_removed_routes(Arc::clone(&self.removed_routes));
         let live_config = Arc::clone(&self.config);

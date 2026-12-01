@@ -47,7 +47,7 @@ Every ZIP puts [`manifest.toml`](../v2/catalog-v2.md#package-manifest-v2-manifes
 
 An untrusted-source process plugin needs **explicit approval** before it can run. On Linux this also applies to an official or trusted plugin requesting [user namespaces](../v2/plugin-abi.md#8-manifesttoml-runtime-fields-for-kind--plugin). Inspect the dashboard install plan: it names the native code, requested runtime, source, required approvals, and any declared user-namespace or private osu! path access. By default approval binds the manifest and target library hashes to the exact package and runtime; changed bytes require approval again. Revoking trust blocks new loads; affected process plugins stop and may need fresh approval. In-process code already loaded is reported as **revocation pending restart**: vosu does not unload it or restart on your behalf.
 
-Use `vosu --plugin <directory>` or place the package under `<data>/local-plugins/`. Approve the plugin on **Plugins** (`/plugins`). Only debug builds permit an explicit `--plugin` package to be loaded in-process. See [runtime policy](../v2/plugin-abi.md#71-runtime-request-and-the-hosts-decision) and [approval and management](../v2/catalog-v2.md#process-plugin-approval-and-management-a55-approved-2026-11-24).
+`vosu --plugin <directory>` registers a local development package. vosu also discovers package folders under `<data>/local-plugins/` at startup. Release builds accept only the process runtime for local packages, with approval on **Plugins** (`/plugins`). An explicit debug build can also load local in-process code; debug process plugins still need approval. See the [runtime policy](../v2/plugin-abi.md#71-runtime-request-and-the-hosts-decision) and [approval and management](../v2/catalog-v2.md#process-plugin-approval-and-management-a55-approved-2026-11-24).
 
 To rebuild a process plugin without reviewing every new library, check **Trust
 this local folder across rebuilds** when you approve it. Choose this only for a
@@ -57,6 +57,8 @@ runtime or additional capabilities (including Linux user namespaces) requires
 fresh approval. Rebuild in place, then select **Restart** on the plugin card.
 **Revoke folder trust** stops the plugin and removes that grant. Catalog
 packages never have this option.
+
+For a packaged `runtime = "process"` build, choose **Import .zip** on **Plugins** or drop the archive there. Include `manifest.toml` and the built library for the host target; a source-only GitHub ZIP cannot load a native plugin. The import goes into `<data>/local-plugins/`, appears immediately, and requires the usual native-code approval even if you replace a previously approved local copy.
 
 ## State, resources and precision
 

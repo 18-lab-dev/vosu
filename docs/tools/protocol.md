@@ -154,6 +154,7 @@ Every `POST` requires dashboard provenance and `X-Vosu-CSRF`.
 | `POST /api/tools/<id>/enable`, `…/disable`, `…/trust` | State changes; a legacy package is 400 `needs-2.0-update` |
 | `POST /api/tools/<id>/launch` `{"theme":"dark"\|"light"}` | `{"url"}`: see [launch](#launch-and-session-exchange) |
 | `GET`, `POST /api/tools/<id>/settings` | GET `{"settings","values","secrets"}` with every `password` value `""` and `secrets: {"<id>": true\|false}`; POST `[{"uniqueID","value"}]` keeps a stored secret for `""` or an omitted field and clears it for `null` |
+| `POST /api/tools/import?filename=<name>.zip[&replace=true]` | Raw ZIP body; success `{"id","errors"}` after rescan. `409 package_exists` permits an explicit retry with `replace=true`; `409 catalog_managed` never permits replacement. |
 
 The dashboard URL `/tools?launch=<percent-encoded id>` opens one eligible
 tool in the same tab, using the same POST and single-use code as **Open**.
@@ -542,6 +543,12 @@ art are the dashboard-only `/api/catalog/*` routes in
 **Settings / Catalog sources**, the Tools page and the Available page. Every
 `POST`/`DELETE` there requires dashboard provenance and `X-Vosu-CSRF`; API
 keys, the native broker credential and overlay origins never substitute.
+
+For local testing, drop the ZIP on **Tools** or choose **Import .zip**. The
+upload accepts a single enclosing directory (unlike catalog releases),
+enforces `MAX_PACKAGE_MIB` on compressed and expanded bytes, and checks the
+manifest, UI entry and optional settings before replacing a local package.
+New imports use the normal local tool trust flow.
 
 A publisher lists a tool in a [`catalog-v2.json`](../v2/catalog-v2.md#catalog-v2json)
 `tools` entry that mirrors its manifest (`id`, `name`, `version`,

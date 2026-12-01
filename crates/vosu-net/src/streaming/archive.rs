@@ -710,6 +710,24 @@ pub fn extract_zip_staged(
     Ok(StagedTree { directory })
 }
 
+/// Publishes a validated staging directory over an existing directory on the
+/// same filesystem, using the archive installer's platform rollback rules.
+/// The caller serializes writers and checks whether replacement is allowed.
+pub fn replace_directory(source: &Path, destination: &Path) -> io::Result<()> {
+    let source_parent = source
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "source has no parent"))?;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "destination has no parent"))?;
+    recover_install(destination, parent)?;
+    install_staging(source, destination, parent)?;
+    if source_parent != parent {
+        sync_directory(source_parent)?;
+    }
+    Ok(())
+}
+
 /// Durable no-replace directory rename within one filesystem: fails if
 /// `destination` exists, then flushes both parents' namespace changes.
 pub fn rename_directory_no_replace(source: &Path, destination: &Path) -> io::Result<()> {

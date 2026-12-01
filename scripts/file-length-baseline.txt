@@ -1,6 +1,6 @@
 1465 assets/server/homepage-controls.css
 1559 assets/server/homepage.css
-2146 assets/server/homepage.js
+2131 assets/server/homepage.js
 1114 crates/vosu-core/src/server/websocket/tests.rs
 1018 crates/vosu-osu-reader/src/memory/lazer/reader.rs
 1027 crates/vosu-osu-reader/src/memory/lazer/tests_behavior.rs

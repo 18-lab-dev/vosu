@@ -151,7 +151,7 @@ impl Package {
 
 /// Every plugin composition tried to load, in instance order.
 #[derive(Default)]
-pub(super) struct Roster(Vec<ManagedPlugin>);
+pub(super) struct Roster(Vec<Arc<ManagedPlugin>>);
 
 impl Roster {
     /// A package that was validated. `created` is its initial
@@ -170,7 +170,7 @@ impl Roster {
             (None, Err(error)) => Some(error),
             _ => None,
         };
-        self.0.push(ManagedPlugin {
+        self.0.push(Arc::new(ManagedPlugin {
             instance,
             trust,
             directory,
@@ -178,7 +178,7 @@ impl Roster {
             package: parking_lot::RwLock::new(Some(Arc::new(package))),
             failure,
             inactive: None,
-        });
+        }));
     }
 
     /// A validated package that is deliberately not created this run.
@@ -189,7 +189,7 @@ impl Roster {
         plugin: &LoadedPlugin,
         reason: &'static str,
     ) {
-        self.0.push(ManagedPlugin {
+        self.0.push(Arc::new(ManagedPlugin {
             instance,
             trust,
             directory: None,
@@ -197,7 +197,7 @@ impl Roster {
             package: parking_lot::RwLock::new(Some(Arc::new(Package::of(plugin)))),
             failure: None,
             inactive: Some(reason),
-        });
+        }));
     }
 
     /// A package that was refused before it became an instance.
@@ -208,7 +208,7 @@ impl Roster {
         directory: Option<PathBuf>,
         error: String,
     ) {
-        self.0.push(ManagedPlugin {
+        self.0.push(Arc::new(ManagedPlugin {
             instance,
             trust,
             directory,
@@ -216,7 +216,7 @@ impl Roster {
             package: parking_lot::RwLock::new(None),
             failure: Some(error),
             inactive: None,
-        });
+        }));
     }
 
     /// Whether a loaded plugin already uses `id`.
@@ -233,7 +233,7 @@ impl Roster {
 pub(super) struct PluginManagement {
     host: Arc<PluginHost>,
     store: Arc<ApprovalStore>,
-    roster: Roster,
+    roster: parking_lot::RwLock<Roster>,
     catalog: Option<(Arc<CatalogRuntime>, Arc<RootHandoff>)>,
     overlay_root: Option<super::config::OverlayRootHandler>,
     /// One management action at a time.
@@ -243,6 +243,7 @@ pub(super) struct PluginManagement {
     delivery: Arc<dyn SettingsChangeDelivery>,
     version: semver::Version,
     local_plugins_dir: Option<PathBuf>,
+    local_pool: Option<Arc<crate::plugin::WorkerPool>>,
     opener: Arc<dyn crate::server::overlay_folders::FolderOpener>,
 }
 
@@ -362,12 +363,13 @@ impl PluginManagement {
             delivery: Arc::clone(&host) as Arc<dyn SettingsChangeDelivery>,
             host,
             store,
-            roster,
+            roster: parking_lot::RwLock::new(roster),
             catalog: None,
             overlay_root: None,
             actions: Arc::new(tokio::sync::Mutex::new(())),
             version: semver::Version::new(2, 0, 0),
             local_plugins_dir: None,
+            local_pool: None,
             opener: Arc::new(crate::server::overlay_folders::SystemOpener),
         }
     }
@@ -380,6 +382,19 @@ impl PluginManagement {
     pub(super) fn with_local_plugins_dir(mut self, dir: PathBuf) -> Self {
         self.local_plugins_dir = Some(dir);
         self
+    }
+
+    pub(super) fn with_local_pool(mut self, pool: Arc<crate::plugin::WorkerPool>) -> Self {
+        self.local_pool = Some(pool);
+        self
+    }
+
+    fn managed_plugin(&self, id: &str) -> Option<Arc<ManagedPlugin>> {
+        self.find(id).or_else(|| {
+            self.catalog
+                .as_ref()
+                .and_then(|(_, handoff)| handoff.installed_plugin(id))
+        })
     }
 
     #[cfg(all(test, feature = "test-harness"))]
@@ -614,7 +629,8 @@ impl PluginManagement {
 
     fn listed(&self) -> Vec<(PluginInstanceId, Value)> {
         let view = |plugin: &ManagedPlugin| (plugin.instance, self.view(plugin, None));
-        let mut plugins: Vec<_> = self.roster.0.iter().map(view).collect();
+        let roster = self.roster.read().0.clone();
+        let mut plugins: Vec<_> = roster.iter().map(|plugin| view(plugin)).collect();
         if let Some((_, handoff)) = &self.catalog {
             plugins.extend(
                 handoff
@@ -627,12 +643,17 @@ impl PluginManagement {
         plugins
     }
 
-    fn find(&self, id: &str) -> Option<usize> {
-        self.roster.0.iter().position(|plugin| {
-            plugin
-                .current_package()
-                .is_some_and(|package| package.id == id)
-        })
+    fn find(&self, id: &str) -> Option<Arc<ManagedPlugin>> {
+        self.roster
+            .read()
+            .0
+            .iter()
+            .find(|plugin| {
+                plugin
+                    .current_package()
+                    .is_some_and(|package| package.id == id)
+            })
+            .cloned()
     }
 
     /// A validated development package that can receive explicit approval.
@@ -869,18 +890,8 @@ impl PluginManagement {
                 None => refusal(StatusCode::NOT_FOUND, "unknown_plugin", "no such plugin"),
             };
         }
-        let installed;
-        let plugin = if let Some(index) = self.find(&id) {
-            &self.roster.0[index]
-        } else {
-            installed = self
-                .catalog
-                .as_ref()
-                .and_then(|(_, handoff)| handoff.installed_plugin(&id));
-            let Some(plugin) = installed.as_deref() else {
-                return refusal(StatusCode::NOT_FOUND, "unknown_plugin", "no such plugin");
-            };
-            plugin
+        let Some(plugin) = self.managed_plugin(&id) else {
+            return refusal(StatusCode::NOT_FOUND, "unknown_plugin", "no such plugin");
         };
         match (method, action) {
             (&Method::GET, "logs") => {
@@ -894,10 +905,10 @@ impl PluginManagement {
                 };
                 respond(StatusCode::OK, json!({"id": id, "lines": lines}))
             }
-            (&Method::POST, "approval") => self.approve(plugin, body),
-            (&Method::DELETE, "approval") => self.revoke(plugin),
-            (&Method::POST, "restart") => self.lifecycle(plugin, body, true),
-            (&Method::POST, "stop") => self.lifecycle(plugin, body, false),
+            (&Method::POST, "approval") => self.approve(&plugin, body),
+            (&Method::DELETE, "approval") => self.revoke(&plugin),
+            (&Method::POST, "restart") => self.lifecycle(&plugin, body, true),
+            (&Method::POST, "stop") => self.lifecycle(&plugin, body, false),
             _ => refusal(StatusCode::NOT_FOUND, "unknown_route", "no such route"),
         }
     }
@@ -946,6 +957,8 @@ mod catalog;
 mod dev;
 #[path = "plugin_management_lifecycle.rs"]
 mod lifecycle_actions;
+#[path = "plugin_management_import.rs"]
+mod package_import;
 
 #[cfg(all(test, feature = "test-harness"))]
 #[path = "tests/plugin_management.rs"]

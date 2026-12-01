@@ -23,6 +23,7 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+from zipfile import ZipFile
 from smoke_process import BINARY, ROOT, Daemon, api_plugin, curl, package_server, target, wait_for
 from catalog_v2_fixture import Catalog, api, dashboard_headers, facts, set_sources
 
@@ -123,6 +124,31 @@ def verify_live_daemon(binary, root):
             verify_live_sessions(synthetic[0], osu[0], receipt)
 
 
+def import_fixtures(root, host_range, triple):
+    root.mkdir()
+    common = f"manifest_version = 1\nversion = '1.0.0'\nhost = '{host_range}'\n"
+    extension = 'dll' if 'windows' in triple else 'so'
+    library = f'lib/import-fixture.{extension}'
+    fixtures = {
+        'overlay': {'index.html': '<!doctype html><title>Imported overlay</title>'},
+        'tool': {
+            'manifest.toml': common + "kind = 'tool'\nid = 'import-browser-tool'\nname = 'Imported browser tool'\n[ui]\nroot = 'web'\n",
+            'web/index.html': '<!doctype html><title>Imported tool</title>',
+        },
+        'plugin': {
+            'manifest.toml': common + "kind = 'plugin'\nid = 'test.import.browser'\nname = 'Imported browser plugin'\n"
+            + f"runtime = 'process'\nabi_version = 1\n[targets.{triple}]\nlibrary = '{library}'\n",
+            library: 'The browser test must not approve or load this library.',
+        },
+        'broken': {'manifest.toml': "kind = [unterminated\n", 'index.html': 'not installed'},
+    }
+    for name, files in fixtures.items():
+        with ZipFile(root / f'{name}.zip', 'w') as archive:
+            for path, contents in files.items():
+                archive.writestr(f'github-repo-main/{path}', contents)
+    return root
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, default=BINARY)
@@ -170,6 +196,7 @@ def main():
         port = contexts.enter_context(package_server(SimpleHTTPRequestHandler, packages))
         host_range, triple = facts(binary)
         catalog = Catalog(packages, port, host_range, triple)
+        imports = import_fixtures(root / 'imports', host_range, triple)
         catalog.publish('keyboard',
                         tools=[catalog.tool(f'catalog-tool-{index}', f'Catalog tool {index}',
                                             description='A catalog tool for keyboard checks.') for index in range(2)],
@@ -191,7 +218,7 @@ def main():
             # The full visual corpus includes four real settings fade/expiry
             # cycles and screenshots at several widths. Keep per-operation
             # Playwright bounds; give the aggregate enough time on the VM.
-            daemon.browser('dashboard_browser.mjs', args.playwright_module, args.evidence, timeout=240)
+            daemon.browser('dashboard_browser.mjs', args.playwright_module, args.evidence, imports, timeout=240)
             removed_routes(static, args, daemon)
         # One WARN per daemon process in each sink, never its query.
         logs = [args.evidence / 'daemon.log', *root.rglob('*.log')]

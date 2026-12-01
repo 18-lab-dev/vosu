@@ -187,3 +187,25 @@ fn assert_no_update_artifacts(root: &Path) {
     );
 }
 
+#[cfg(target_os = "linux")]
+async fn stop_daemon_gracefully(child: &mut ChildGuard) {
+    let pid = child.0.as_ref().unwrap().id() as libc::pid_t;
+    // SAFETY: `libc::kill` with a valid pid and signal number has no memory
+    // safety preconditions; `pid` is this test's own just-spawned child.
+    let signal_result = unsafe { libc::kill(pid, libc::SIGTERM) };
+    assert_eq!(signal_result, 0, "send graceful SIGTERM");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(status) = child.0.as_mut().unwrap().try_wait().unwrap() {
+            assert!(status.success(), "daemon exited unsuccessfully: {status}");
+            child.0.take();
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "daemon failed to drain after SIGTERM"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+

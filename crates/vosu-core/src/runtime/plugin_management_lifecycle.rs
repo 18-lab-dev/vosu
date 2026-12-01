@@ -167,15 +167,7 @@ impl PluginManagement {
     }
 
     pub(super) async fn runtime_action(&self, id: &str, verb: Verb) -> Response {
-        let plugin = self.find(id).map(|index| &self.roster.0[index]);
-        let installed = if plugin.is_none() {
-            self.catalog
-                .as_ref()
-                .and_then(|(_, handoff)| handoff.installed_plugin(id))
-        } else {
-            None
-        };
-        let Some(plugin) = plugin.or(installed.as_deref()) else {
+        let Some(plugin) = self.managed_plugin(id) else {
             return refusal(StatusCode::NOT_FOUND, "unknown_plugin", "No such plugin");
         };
         let action = plugin

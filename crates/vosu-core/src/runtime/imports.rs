@@ -1,0 +1,541 @@
+//! Dashboard ZIP uploads are streamed to a private file. Only a validated,
+//! complete package tree ever enters a live drop-in directory.
+use std::{
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use futures_util::StreamExt;
+use serde_json::json;
+use tokio::{io::AsyncWriteExt, sync::Mutex};
+use tokio_util::sync::CancellationToken;
+use vosu_net::{NetworkError, ZipLimits, streaming};
+use vosu_plugin_api::manifest::{HostSupport, PackageKind, PackageManifest, files};
+
+use super::plugin_management::PluginManagement;
+use crate::{
+    catalog::{install::MAX_PACKAGE_ENTRIES, runtime::CatalogRuntime},
+    config::ConfigStore,
+    plugin::{PackageRegistration, PluginHost},
+    server::{
+        routes::ProviderFuture,
+        service::{OverlayComposition, PackageImportRoutes},
+    },
+    tools::{ToolRegistry, format_manifest_error},
+};
+
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub(super) struct Imports {
+    pub overlay: Arc<dyn OverlayComposition>,
+    pub tools: Arc<ToolRegistry>,
+    pub plugins: Arc<PluginManagement>,
+    pub catalog: Option<Arc<CatalogRuntime>>,
+    pub config: Arc<ConfigStore>,
+    pub version: semver::Version,
+    pub host: Arc<PluginHost>,
+    pub upload: Arc<Mutex<()>>,
+    pub shutdown: CancellationToken,
+}
+
+fn options(query: Option<&str>) -> Result<(String, bool), ImportError> {
+    let invalid = || {
+        ImportError::invalid(
+            "invalid_request",
+            "Specify filename and optional replace=true",
+        )
+    };
+    let mut filename = None;
+    let mut replace = None;
+    for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        match key.as_ref() {
+            "filename" if filename.is_none() => filename = Some(value),
+            "replace" if replace.is_none() => {
+                replace = Some(value.parse::<bool>().map_err(|_| invalid())?)
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    let filename = filename.ok_or_else(invalid)?;
+    let stem = filename
+        .rsplit_once('.')
+        .filter(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("zip"))
+        .map(|(stem, _)| stem)
+        .filter(|stem| !stem.contains(['/', '\\', '\0']) && stem.len() <= 255)
+        .ok_or_else(|| {
+            ImportError::invalid("invalid_request", "Specify the name of a .zip file")
+        })?;
+    Ok((stem.to_owned(), replace.unwrap_or(false)))
+}
+
+pub(super) struct ImportError(StatusCode, &'static str, String);
+
+impl ImportError {
+    fn invalid(code: &'static str, detail: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, code, detail.into())
+    }
+
+    pub(super) fn manifest(detail: impl Into<String>) -> Self {
+        Self::invalid("invalid_manifest", detail)
+    }
+
+    pub(super) fn conflict(code: &'static str, detail: impl Into<String>) -> Self {
+        Self(StatusCode::CONFLICT, code, detail.into())
+    }
+
+    pub(super) fn io(error: io::Error) -> Self {
+        tracing::warn!(%error, "could not import local package");
+        Self::unavailable("vosu could not stage or publish the package")
+    }
+
+    pub(super) fn unavailable(detail: impl Into<String>) -> Self {
+        Self(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "import_unavailable",
+            detail.into(),
+        )
+    }
+
+    fn oversize(detail: impl Into<String>) -> Self {
+        Self(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "package_too_large",
+            detail.into(),
+        )
+    }
+}
+
+struct Imported {
+    id: String,
+    replaced: bool,
+    errors: Vec<String>,
+}
+
+impl PackageImportRoutes for Imports {
+    fn import(
+        self: Arc<Self>,
+        kind: PackageKind,
+        request: Request<Body>,
+    ) -> ProviderFuture<'static, Response> {
+        Box::pin(async move {
+            let (status, payload) = match self.run(kind, request).await {
+                Ok(item) => (
+                    StatusCode::OK,
+                    json!({"id": item.id, "errors": item.errors}),
+                ),
+                Err(ImportError(status, code, error)) => {
+                    (status, json!({"code": code, "error": error}))
+                }
+            };
+            let mut response = (
+                status,
+                [(header::CACHE_CONTROL, "no-store")],
+                axum::Json(payload),
+            )
+                .into_response();
+            // The transport must not reuse an HTTP/1 connection with an
+            // unread request tail after an interrupted upload.
+            if matches!(
+                status,
+                StatusCode::PAYLOAD_TOO_LARGE | StatusCode::REQUEST_TIMEOUT
+            ) {
+                response.headers_mut().insert(
+                    header::CONNECTION,
+                    axum::http::HeaderValue::from_static("close"),
+                );
+            }
+            response
+        })
+    }
+}
+
+impl Imports {
+    async fn run(
+        self: Arc<Self>,
+        kind: PackageKind,
+        request: Request<Body>,
+    ) -> Result<Imported, ImportError> {
+        let (legacy_name, replace) = options(request.uri().query())?;
+        let limit =
+            self.config.current().max_package_bytes().ok_or_else(|| {
+                ImportError::unavailable("The package size limit is not configured")
+            })?;
+        if request
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .is_some_and(|size| size > limit)
+        {
+            return Err(ImportError::oversize(
+                "The ZIP exceeds the configured package size limit",
+            ));
+        }
+        // One large upload or extraction at a time, without queuing request bodies.
+        let permit = Arc::clone(&self.upload)
+            .try_lock_owned()
+            .map_err(|_| ImportError::conflict("busy", "Another ZIP import is in progress"))?;
+        let root = match kind {
+            PackageKind::Overlay => self.overlay.current_root(),
+            PackageKind::Tool => self.tools.import_root().to_path_buf(),
+            PackageKind::Plugin => self.plugins.import_root()?.to_path_buf(),
+        };
+        let file = tokio::select! {
+            () = self.shutdown.cancelled() => return Err(ImportError::unavailable("vosu is shutting down")),
+            result = tokio::time::timeout(UPLOAD_TIMEOUT, spool(&root, request.into_body(), limit)) => {
+                result.map_err(|_| ImportError(StatusCode::REQUEST_TIMEOUT, "upload_timeout", "The ZIP upload timed out".into()))??
+            }
+        };
+        // Finish the rescan even if the client disconnects after uploading.
+        tokio::spawn(async move {
+            let _permit = permit;
+            let tools = Arc::clone(&self.tools);
+            let _actions = self.plugins.lock_import().await;
+            let _operation = self
+                .catalog
+                .as_ref()
+                .map(|catalog| catalog.plans().begin_operation())
+                .transpose()
+                .map_err(|error| ImportError::conflict("busy", error.to_string()))?;
+            let mut imported = tokio::task::spawn_blocking(move || {
+                let mut imported = self.install(kind, file, &root, &legacy_name, replace, limit)?;
+                if kind == PackageKind::Overlay
+                    && let Err(error) = self.overlay.discover_import(&imported.id)
+                {
+                    imported.errors.push(error);
+                }
+                Ok::<_, ImportError>(imported)
+            })
+            .await
+            .map_err(|error| ImportError::io(io::Error::other(error)))??;
+            if kind == PackageKind::Tool {
+                if imported.replaced {
+                    tools.revoke_installed(&imported.id).await;
+                }
+                tools.rescan_installed().await;
+                if let Err(error) = tools.discover_import(&imported.id) {
+                    imported.errors.push(error);
+                }
+            }
+            Ok(imported)
+        })
+        .await
+        .map_err(|error| ImportError::io(io::Error::other(error)))?
+    }
+
+    fn install(
+        &self,
+        kind: PackageKind,
+        file: File,
+        root: &Path,
+        legacy_name: &str,
+        replace: bool,
+        limit: u64,
+    ) -> Result<Imported, ImportError> {
+        let staged = streaming::extract_zip_staged(
+            file,
+            root,
+            ZipLimits {
+                max_entries: MAX_PACKAGE_ENTRIES,
+                max_expanded_bytes: limit,
+            },
+            &self.shutdown,
+        )
+        .map_err(archive_error)?;
+        let source = match sole_directory(staged.path()).map_err(ImportError::io)? {
+            Some(inner) => inner,
+            None => staged.path().to_path_buf(),
+        };
+        let manifest = match source.join("manifest.toml").symlink_metadata() {
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound && kind == PackageKind::Overlay =>
+            {
+                None
+            }
+            _ => Some(read_manifest(&source, kind)?),
+        };
+        let id = manifest
+            .as_ref()
+            .map_or(legacy_name, |manifest| manifest.fields().id);
+        // The destination component did not pass through ZIP preflight when it
+        // came from manifest data or the upload name rather than a ZIP entry.
+        if id.starts_with('.')
+            || id.contains('/')
+            || streaming::validate_zip_entry(id, None).is_err()
+            || (kind == PackageKind::Overlay && !self.overlay.valid_folder(id))
+        {
+            return Err(ImportError::manifest(
+                "The package id is not a supported folder name",
+            ));
+        }
+        if let Some(catalog) = &self.catalog {
+            let installed = catalog.installed().ok_or_else(|| {
+                ImportError::unavailable("vosu cannot verify catalog ownership while its installed records are unavailable")
+            })?;
+            if installed
+                .map_record(kind, &id.to_ascii_lowercase(), |_| ())
+                .is_some()
+            {
+                return Err(ImportError::conflict(
+                    "catalog_managed",
+                    format!("{id} is managed by the catalog; manage it there instead"),
+                ));
+            }
+        }
+        let destination = match kind {
+            PackageKind::Overlay => {
+                if self.overlay.current_root() != root {
+                    return Err(ImportError::conflict(
+                        "folder_changed",
+                        "The overlay folder changed during import; try again",
+                    ));
+                }
+                root.join(id)
+            }
+            PackageKind::Tool => self
+                .tools
+                .import_destination(id)
+                .map_err(|detail| ImportError::conflict("id_in_use", detail))?,
+            PackageKind::Plugin => self.plugins.import_destination(id)?,
+        };
+        if let Some(installed) = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.installed())
+        {
+            protect_catalog_path(installed, root, &destination)?;
+        }
+        let exists = match destination.symlink_metadata() {
+            Ok(meta)
+                if meta.is_dir()
+                    && destination
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| files::confined_dir(root, name).is_ok()) =>
+            {
+                true
+            }
+            Ok(_) => {
+                return Err(ImportError::conflict(
+                    "id_in_use",
+                    format!("{id} is not a replaceable local folder"),
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(ImportError::io(error)),
+        };
+        if exists && !replace {
+            return Err(ImportError::conflict(
+                "package_exists",
+                format!("A local folder already uses {id}"),
+            ));
+        }
+        let mut plugin = match manifest.as_ref() {
+            Some(package @ PackageManifest::Tool(tool)) => {
+                if package
+                    .host_support(&self.version)
+                    .map_err(|error| ImportError::manifest(error.to_string()))?
+                    != HostSupport::Supported
+                {
+                    return Err(ImportError::manifest(
+                        "manifest.toml host range does not match this daemon",
+                    ));
+                }
+                ToolRegistry::validate_import(&source, tool).map_err(ImportError::manifest)?;
+                None
+            }
+            Some(PackageManifest::Plugin(manifest)) => {
+                Some(self.plugins.validate_import(&source, manifest)?)
+            }
+            manifest => {
+                files::confined_file(&source, "index.html")
+                    .map_err(|error| ImportError::manifest(error.to_string()))?;
+                if let Some(manifest) = manifest {
+                    let mut snapshot = self.host.validation_snapshot();
+                    snapshot
+                        .packages
+                        .push(PackageRegistration::new(manifest, "overlays"));
+                    if snapshot
+                        .validate(manifest, &self.version, "overlays", false)
+                        .map_err(|error| ImportError::manifest(error.to_string()))?
+                        != HostSupport::Supported
+                    {
+                        return Err(ImportError::manifest(
+                            "manifest.toml host range does not match this daemon",
+                        ));
+                    }
+                }
+                None
+            }
+        };
+        if self.shutdown.is_cancelled() {
+            return Err(ImportError::unavailable("vosu is shutting down"));
+        }
+        if let Some(plugin) = &mut plugin {
+            self.plugins
+                .prepare_import(id, &destination, exists, plugin)?;
+        }
+        if exists {
+            streaming::replace_directory(&source, &destination).map_err(ImportError::io)?;
+        } else {
+            streaming::rename_directory_no_replace(&source, &destination).map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    ImportError::conflict(
+                        "package_exists",
+                        format!("A local folder already uses {id}"),
+                    )
+                } else {
+                    ImportError::io(error)
+                }
+            })?;
+        }
+        let errors = if let Some(plugin) = plugin {
+            self.plugins
+                .register_import(id, destination, plugin)
+                .err()
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(Imported {
+            id: id.to_owned(),
+            replaced: exists,
+            errors,
+        })
+    }
+}
+
+// A configured overlay folder can alias another package root. Check the actual
+// path as well as the declared kind/id so replacement cannot bypass ownership.
+fn protect_catalog_path(
+    installed: &crate::catalog::install::InstalledStore,
+    root: &Path,
+    destination: &Path,
+) -> Result<(), ImportError> {
+    let destination = match destination.canonicalize() {
+        Ok(existing) => existing,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let name = destination
+                .file_name()
+                .expect("package destination has one component");
+            root.canonicalize().map_err(ImportError::io)?.join(name)
+        }
+        Err(error) => return Err(ImportError::io(error)),
+    };
+    let layout = installed.layout();
+    let managed = || {
+        ImportError::conflict(
+            "catalog_managed",
+            "That folder is managed by the catalog; manage it there instead",
+        )
+    };
+    if canonical_if_exists(&layout.state)?
+        .is_some_and(|state| state.starts_with(&destination) || destination.starts_with(state))
+    {
+        return Err(managed());
+    }
+    for (kind, path) in [
+        (PackageKind::Overlay, &layout.overlays),
+        (PackageKind::Tool, &layout.tools),
+        (PackageKind::Plugin, &layout.plugins),
+    ] {
+        let Some(catalog_root) = canonical_if_exists(path)? else {
+            continue;
+        };
+        let owns_path = if let Ok(relative) = destination.strip_prefix(&catalog_root) {
+            relative.components().next().is_some_and(|component| {
+                installed
+                    .map_record(
+                        kind,
+                        &component.as_os_str().to_string_lossy().to_ascii_lowercase(),
+                        |_| (),
+                    )
+                    .is_some()
+            })
+        } else {
+            catalog_root.starts_with(&destination)
+        };
+        if owns_path {
+            return Err(managed());
+        }
+    }
+    Ok(())
+}
+
+fn canonical_if_exists(path: &Path) -> Result<Option<PathBuf>, ImportError> {
+    match path.canonicalize() {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(ImportError::io(error)),
+    }
+}
+
+async fn spool(root: &Path, body: Body, limit: u64) -> Result<File, ImportError> {
+    let root = root.to_path_buf();
+    let file = tokio::task::spawn_blocking(move || {
+        fs::create_dir_all(&root)?;
+        tempfile::tempfile_in(&root)
+    })
+    .await
+    .map_err(|error| ImportError::io(io::Error::other(error)))?
+    .map_err(ImportError::io)?;
+    let mut file = tokio::fs::File::from_std(file);
+    let mut chunks = body.into_data_stream();
+    let mut remaining = limit;
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk
+            .map_err(|_| ImportError::invalid("invalid_upload", "Could not read the ZIP upload"))?;
+        remaining = remaining.checked_sub(chunk.len() as u64).ok_or_else(|| {
+            ImportError::oversize("The ZIP exceeds the configured package size limit")
+        })?;
+        file.write_all(&chunk).await.map_err(ImportError::io)?;
+    }
+    file.flush().await.map_err(ImportError::io)?;
+    Ok(file.into_std().await)
+}
+
+fn archive_error(error: NetworkError) -> ImportError {
+    match error {
+        NetworkError::Cancelled => ImportError::unavailable("vosu is shutting down"),
+        NetworkError::UnsafeZip(message) if message == "expanded size limit exceeded" => {
+            ImportError::oversize(message)
+        }
+        NetworkError::UnsafeZip(message) => ImportError::invalid("invalid_zip", message),
+        NetworkError::Io(error) => ImportError::io(error),
+        _ => ImportError::invalid("invalid_zip", "Malformed or corrupt ZIP archive"),
+    }
+}
+
+fn sole_directory(root: &Path) -> io::Result<Option<PathBuf>> {
+    let mut entries = root.read_dir()?;
+    let first = entries.next().transpose()?;
+    if let Some(first) = first
+        && entries.next().transpose()?.is_none()
+        && first.file_type()?.is_dir()
+    {
+        return Ok(Some(first.path()));
+    }
+    Ok(None)
+}
+
+fn read_manifest(root: &Path, kind: PackageKind) -> Result<PackageManifest, ImportError> {
+    let text = files::read_file(root, "manifest.toml", files::MAX_MANIFEST_BYTES)
+        .map_err(|error| ImportError::manifest(error.to_string()))?;
+    let manifest = PackageManifest::parse(&text)
+        .map_err(|error| ImportError::manifest(format_manifest_error(&text, &error)))?;
+    if manifest.kind() != kind {
+        return Err(ImportError::manifest(format!(
+            "manifest.toml: expected package kind {kind:?}"
+        )));
+    }
+    Ok(manifest)
+}

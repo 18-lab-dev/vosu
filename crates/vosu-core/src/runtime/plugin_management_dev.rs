@@ -40,8 +40,8 @@ impl PluginManagement {
     /// that declares none, `None` for an id no listed or loaded plugin has.
     /// Live catalog in-process plugins have no lifecycle roster entry.
     pub(super) fn settings_schema(&self, id: &str) -> Option<Option<SettingsSchema>> {
-        if let Some(index) = self.find(id) {
-            return self.roster.0[index]
+        if let Some(plugin) = self.find(id) {
+            return plugin
                 .current_package()
                 .map(|package| package.settings_schema.clone());
         }

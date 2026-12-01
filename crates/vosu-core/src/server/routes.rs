@@ -27,6 +27,8 @@ use crate::removed_routes::RemovedFeature;
 mod admission;
 mod tool_cors;
 pub(super) use tool_cors::DevToolOrigin;
+mod management;
+use management::{plugin_management_action, tool_management};
 mod responses;
 use responses::*;
 
@@ -64,6 +66,8 @@ pub enum Endpoint {
     CounterDownload,
     CounterOpen,
     CounterOpenRoot,
+    /// Dashboard-only raw ZIP upload; the provider streams the body to disk.
+    PackageImport(vosu_plugin_api::manifest::PackageKind),
     CounterDelete,
     CounterDetails,
     /// Dashboard-only nickname/alias update for one installed overlay.
@@ -533,6 +537,7 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
                     | Endpoint::CounterUpdates
                     | Endpoint::ToolManagement
                     | Endpoint::PluginManagement
+                    | Endpoint::PackageImport(_)
                     | Endpoint::Catalog
                     | Endpoint::UpdaterCheck
                     | Endpoint::UpdaterClearQuarantine
@@ -583,8 +588,11 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         {
             return not_found_for(&request);
         }
-    } else if endpoint == Endpoint::PluginManagement {
-        // Plugin management exists only on the dashboard listener.
+    } else if matches!(
+        endpoint,
+        Endpoint::PluginManagement | Endpoint::PackageImport(_)
+    ) {
+        // These management routes require a configured dashboard listener.
         return cors(not_found_for(&request));
     }
     let keys = providers.delegate.api_keys();
@@ -741,6 +749,14 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
             None => not_found_for(&request),
         });
     }
+    if matches!(endpoint, Endpoint::PackageImport(_)) {
+        return cors(
+            providers
+                .delegate
+                .handle(endpoint, request, Bytes::new())
+                .await,
+        );
+    }
     let response = {
         let (parts, body) = request.into_parts();
         let body = if method == Method::POST || delete {
@@ -885,6 +901,15 @@ pub fn classify(method: &Method, path: &str) -> Option<Endpoint> {
         tool_cors::SESSION_PATH if post => Some(ToolSession),
         // Every other `/tools/` method, upgrade and path is 404 (A7.2).
         _ if path.starts_with("/tools/") => file_read.then_some(ToolHost),
+        "/api/counters/import" if post => Some(PackageImport(
+            vosu_plugin_api::manifest::PackageKind::Overlay,
+        )),
+        "/api/tools/import" if post => {
+            Some(PackageImport(vosu_plugin_api::manifest::PackageKind::Tool))
+        }
+        "/api/plugins/import" if post => Some(PackageImport(
+            vosu_plugin_api::manifest::PackageKind::Plugin,
+        )),
         _ if tool_management(method, path) => Some(ToolManagement),
         "/api/plugins" if get => Some(PluginManagement),
         "/api/plugins/open-root" if post => Some(PluginManagement),
@@ -943,54 +968,6 @@ pub fn classify(method: &Method, path: &str) -> Option<Endpoint> {
         _ if get => Some(CounterStatic),
         _ => None,
     }
-}
-
-/// `POST /api/plugins/<id>/{approval,restart,stop}`,
-/// `DELETE /api/plugins/<id>/approval` and `GET`/`POST
-/// /api/plugins/<id>/settings` (A7.1), with one non-empty `<id>` segment.
-fn plugin_management_action(method: &Method, path: &str) -> bool {
-    let Some((id, action)) = path
-        .strip_prefix("/api/plugins/")
-        .and_then(|rest| rest.split_once('/'))
-    else {
-        return false;
-    };
-    !id.is_empty()
-        && match action {
-            "approval" => method == Method::POST || method == Method::DELETE,
-            "restart" | "stop" | "runtime/start" | "runtime/stop" | "runtime/restart" => {
-                method == Method::POST
-            }
-            "settings" => method == Method::GET || method == Method::POST,
-            "logs" => method == Method::GET,
-            _ => false,
-        }
-}
-
-/// `GET /api/tools`, `GET /api/tools/<id>[/settings]` and
-/// `POST /api/tools/<id>/{enable,disable,trust,launch,settings}` (A7.2);
-/// the deleted service, log, data and autostart routes are 404.
-fn tool_management(method: &Method, path: &str) -> bool {
-    if path == "/api/tools" {
-        return method == Method::GET;
-    }
-    if matches!(path, "/api/tools/open-root" | "/api/tools/rescan") {
-        return method == Method::POST;
-    }
-    let Some(rest) = path.strip_prefix("/api/tools/") else {
-        return false;
-    };
-    let (id, action) = match rest.split_once('/') {
-        Some((id, action)) => (id, Some(action)),
-        None => (rest, None),
-    };
-    super::ids::valid_id(id)
-        && match action {
-            None => method == Method::GET,
-            Some("settings") => method == Method::GET || method == Method::POST,
-            Some("enable" | "disable" | "trust" | "launch") => method == Method::POST,
-            Some(_) => false,
-        }
 }
 
 #[cfg(test)]

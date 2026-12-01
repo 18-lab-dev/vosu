@@ -1,5 +1,5 @@
 import { createSettingsEditor, createActionDialog, createOverflow, showModal } from './homepage-settings.js';
-import { mountCatalogSources, mountCatalogOverlays, mountCatalogStatus, mountPluginAttention } from './dashboard-catalog.js';
+import { createDashboardRequest, mountCatalogSources, mountCatalogOverlays, mountCatalogStatus, mountPackageImport, mountPluginAttention } from './dashboard-catalog.js';
 import { createAppUpdater, createUpdateChecker } from './dashboard-update.js';
 import { mountDashboardStatus } from './dashboard-status.js';
 import { mountRemovedRouteNotices } from './dashboard-notices.js';
@@ -11,7 +11,7 @@ import {
   'use strict';
   const context = JSON.parse(document.querySelector('#vosu-context')?.textContent ?? '{}');
   const csrf = context.csrf ?? '';
-
+  const requestJson = createDashboardRequest(csrf, errorText);
 
   const results = document.querySelector('#counter-results');
   const searchInput = document.querySelector('.search-bar');
@@ -138,34 +138,6 @@ import {
     } catch (_error) {
       return null;
     }
-  }
-
-  async function requestJson(url, options = {}) {
-    const response = await fetch(url, {
-      ...options,
-      headers: {
-        Accept: 'application/json',
-        'X-Vosu-CSRF': csrf,
-        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(options.headers ?? {}),
-      },
-    });
-    const text = await response.text();
-    let payload = {};
-    if (text) {
-      try {
-        payload = JSON.parse(text);
-      } catch (_error) {
-        throw new Error(`Unexpected response from vosu (${response.status})`);
-      }
-    }
-    if (!response.ok || (payload.error !== undefined && payload.error !== null)) {
-      const failure = new Error(errorText(payload.error ?? response.statusText));
-      failure.status = response.status;
-      if (payload.detail !== undefined) failure.detail = payload.detail;
-      throw failure;
-    }
-    return payload;
   }
 
   // Screen readers hear short summaries here, never whole lists. Clearing
@@ -822,23 +794,28 @@ import {
     }
   }
 
+  async function refreshInstalledOverlays() {
+    const { count, html } = await loadOverlayList({
+      results, source: 'installed', csrf, overlayOrigin: context.overlayOrigin, emptyState: createInstalledEmptyState,
+    });
+    state.originalResults = html;
+    if (count !== null) {
+      setCount('installed', count);
+      initializePins({ sanitize: !window.location.search });
+      if (searchInput?.value) filterInstalled();
+      observePreviews();
+      state.roving?.refresh();
+      refreshCounterUpdates();
+    }
+    return count;
+  }
+
   async function rescanOverlays(button) {
     if (pageKey() !== 'installed') return;
     setBusy(button, true, 'Rescanning…');
     try {
-      const { count, html } = await loadOverlayList({
-        results, source: 'installed', csrf, overlayOrigin: context.overlayOrigin, emptyState: createInstalledEmptyState,
-      });
-      state.originalResults = html;
-      if (count !== null) {
-        setCount('installed', count);
-        initializePins({ sanitize: !window.location.search });
-        if (searchInput?.value) filterInstalled();
-        observePreviews();
-        state.roving?.refresh();
-        refreshCounterUpdates();
-        notify(`Overlays rescanned (${count}).`, 'success');
-      }
+      const count = await refreshInstalledOverlays();
+      if (count !== null) notify(`Overlays rescanned (${count}).`, 'success');
     } finally {
       setBusy(button, false);
     }
@@ -2072,6 +2049,13 @@ import {
         state.originalResults = html;
       })
     : loadRuntimeSettings({ form: pageKey() === 'settings' ? document.querySelector('#runtime-settings') : null, requestJson, errorText });
+  const overlayActions = document.querySelector('.page-head .page-actions [data-action="rescan-overlays"]')?.parentElement;
+  if (overlayActions) {
+    mountPackageImport({
+      actions: overlayActions, endpoint: '/api/counters/import', requestJson, notify, errorText, setBusy, confirmAction: confirmOverlay,
+      onImported: async () => { await content; await refreshInstalledOverlays(); },
+    });
+  }
   content.then(() => {
     initializePins({ sanitize: pageKey() === 'installed' && !window.location.search });
     if (pageKey() === 'installed' && searchInput?.value) filterInstalled();
@@ -2135,6 +2119,11 @@ import {
         rovingGrid,
         setCount: (value) => setCount('plugins', value),
         openPluginSettings: (id, name) => loadPluginSettings(id, { name }),
+      });
+      const actions = document.querySelector('#plugins-title').parentElement.querySelector('.section-header__actions');
+      mountPackageImport({
+        actions, endpoint: '/api/plugins/import', requestJson, notify, errorText, setBusy, confirmAction: confirmOverlay,
+        onImported: () => window.dispatchEvent(new CustomEvent('vosu:catalog-changed')),
       });
       if (searchInput?.value) state.filterPlugins?.(searchInput.value);
     }).catch((error) => notify(`Could not load the Plugins page: ${errorText(error)}`, 'error', 0));
