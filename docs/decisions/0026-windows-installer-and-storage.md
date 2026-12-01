@@ -9,10 +9,12 @@ setting. Uninstall removes installed files and its own login entry, not
 configuration or user data.
 
 Use profile storage for a new installer layout or if the executable is in a
-OneDrive root or cannot write to its directory. Existing portable state takes
-precedence: changing location policy must not move portable files or make an
-existing install look empty. An archive launch still stops before opening
-storage. Channel isolation applies after the root choice.
+OneDrive root or cannot write to its directory. A writable ZIP copy without
+portable state also reuses existing profile state for its release channel.
+Existing portable state takes precedence; in the installer layout, only
+portable configuration files can override profile storage. The updater's
+working directory is not portable state. An archive launch still stops
+before opening storage.
 
 The installer does not own daemon updates. Both layouts use the exact same
 verified portable ZIP and transactional executable replacement in writable,

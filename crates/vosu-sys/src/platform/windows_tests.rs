@@ -769,4 +769,10 @@ fn windows_start_at_login_registry_roundtrip_and_validation() {
     sync_windows_start_at_login_in_subkey(&unique, false, exe_b).unwrap();
     assert_eq!(query_run_value(&unique).unwrap(), None);
     sync_windows_start_at_login_in_subkey(&unique, false, exe_b).unwrap();
+
+    let executable = Path::new(r"C:\Équipe\vosu.exe");
+    let same_executable = Path::new(r"c:\équipe\VOSU.EXE");
+    sync_windows_start_at_login_in_subkey(&unique, true, executable).unwrap();
+    sync_windows_start_at_login_in_subkey(&unique, false, same_executable).unwrap();
+    assert_eq!(query_run_value(&unique).unwrap(), None);
 }

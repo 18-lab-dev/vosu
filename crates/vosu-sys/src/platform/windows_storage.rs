@@ -1,4 +1,4 @@
-use super::PathResolver;
+use super::{BuildChannel, PathResolver};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -11,6 +11,7 @@ pub enum WindowsStorage {
     PortableOneDrive,
     PortableReadOnly,
     Installed,
+    Profile,
     OneDriveFallback,
     ReadOnlyFallback,
 }
@@ -19,35 +20,66 @@ impl WindowsStorage {
     fn uses_user_roots(self) -> bool {
         matches!(
             self,
-            Self::Installed | Self::OneDriveFallback | Self::ReadOnlyFallback
+            Self::Installed | Self::Profile | Self::OneDriveFallback | Self::ReadOnlyFallback
         )
     }
 }
 
-pub(super) fn select(resolver: &impl PathResolver, program: &Path) -> io::Result<WindowsStorage> {
-    select_with(resolver, program, windows_directory_writable)
+pub(super) fn select(
+    resolver: &impl PathResolver,
+    program: &Path,
+    channel: BuildChannel,
+) -> io::Result<WindowsStorage> {
+    select_with(resolver, program, channel, windows_directory_writable)
 }
 
 fn select_with(
     resolver: &impl PathResolver,
     program: &Path,
+    channel: BuildChannel,
     writable: impl FnOnce(&Path) -> bool,
 ) -> io::Result<WindowsStorage> {
+    let installed = present(&program.join("vosu-installed"))?;
+    // An install can accumulate program-side directories without having any
+    // portable configuration. Only actual config evidence overrides setup.
+    let portable = has_state(program, CONFIG_STATE)?
+        || if installed {
+            has_state(&program.join("prerelease"), CONFIG_STATE)?
+        } else {
+            present(&program.join("prerelease"))? || has_state(program, DATA_STATE)?
+        };
+    if installed && !portable {
+        return Ok(WindowsStorage::Installed);
+    }
+
     let onedrive = windows_onedrive_contains(program, |name| resolver.env_var(name));
     let writable = onedrive || !program.try_exists()? || writable(program);
-    let storage = if onedrive || !writable {
-        match (onedrive, has_portable_state(program)?) {
-            (true, true) => WindowsStorage::PortableOneDrive,
-            (true, false) => WindowsStorage::OneDriveFallback,
-            (false, true) => WindowsStorage::PortableReadOnly,
-            (false, false) => WindowsStorage::ReadOnlyFallback,
+    if portable {
+        return Ok(if onedrive {
+            WindowsStorage::PortableOneDrive
+        } else if writable {
+            WindowsStorage::Portable
+        } else {
+            WindowsStorage::PortableReadOnly
+        });
+    }
+    if onedrive {
+        return Ok(WindowsStorage::OneDriveFallback);
+    }
+    if !writable {
+        return Ok(WindowsStorage::ReadOnlyFallback);
+    }
+
+    // Moving the executable or fixing its ACLs must not abandon profile data.
+    for name in ["APPDATA", "LOCALAPPDATA"] {
+        if let Some(root) = profile_root(resolver, name) {
+            let root = channel.root(root);
+            if has_state(&root, CONFIG_STATE)? || has_state(&root, DATA_STATE)? {
+                return Ok(WindowsStorage::Profile);
+            }
         }
-    } else if present(&program.join("vosu-installed"))? && !has_portable_state(program)? {
-        WindowsStorage::Installed
-    } else {
-        WindowsStorage::Portable
-    };
-    Ok(storage)
+    }
+    Ok(WindowsStorage::Portable)
 }
 
 fn present(path: &Path) -> io::Result<bool> {
@@ -58,25 +90,28 @@ fn present(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn has_portable_state(program: &Path) -> io::Result<bool> {
-    // Retain the entire portable layout even if only one channel has state.
-    for name in [
-        "vosu.toml",
-        "vosu.env",
-        "tosu.env",
-        "api-keys.toml",
-        "catalog-source-settings.json",
-        "static",
-        "tools",
-        "plugins",
-        "local-plugins",
-        "settings",
-        "logs",
-        ".cache",
-        "catalog",
-        "prerelease",
-    ] {
-        if present(&program.join(name))? {
+const CONFIG_STATE: &[&str] = &[
+    "vosu.toml",
+    "vosu.env",
+    "tosu.env",
+    "api-keys.toml",
+    "catalog-source-settings.json",
+];
+
+// The updater creates <program>/.cache independently of application storage.
+const DATA_STATE: &[&str] = &[
+    "static",
+    "tools",
+    "plugins",
+    "local-plugins",
+    "settings",
+    "logs",
+    "catalog",
+];
+
+fn has_state(root: &Path, names: &[&str]) -> io::Result<bool> {
+    for name in names {
+        if present(&root.join(name))? {
             return Ok(true);
         }
     }
@@ -89,8 +124,8 @@ pub(super) fn roots(
     storage: WindowsStorage,
 ) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
     if storage.uses_user_roots() {
-        let appdata = user_dir(resolver, "APPDATA")?.join("vosu");
-        let local = user_dir(resolver, "LOCALAPPDATA")?.join("vosu");
+        let appdata = user_root(resolver, "APPDATA")?;
+        let local = user_root(resolver, "LOCALAPPDATA")?;
         let cache = local.join("cache");
         Ok((appdata, local, cache))
     } else {
@@ -102,14 +137,18 @@ pub(super) fn roots(
     }
 }
 
-fn user_dir(resolver: &impl PathResolver, name: &str) -> io::Result<PathBuf> {
+fn profile_root(resolver: &impl PathResolver, name: &str) -> Option<PathBuf> {
     super::nonempty_env(resolver, name)
         .filter(|path| path.is_absolute())
-        .ok_or_else(|| {
-            io::Error::other(format!(
-                "{name} is required as an absolute path for vosu user storage"
-            ))
-        })
+        .map(|path| path.join("vosu"))
+}
+
+fn user_root(resolver: &impl PathResolver, name: &str) -> io::Result<PathBuf> {
+    profile_root(resolver, name).ok_or_else(|| {
+        io::Error::other(format!(
+            "{name} is required as an absolute path for vosu user storage"
+        ))
+    })
 }
 
 /// Unlike the DOS readonly attribute, actual creation checks the directory ACL.
@@ -190,7 +229,8 @@ mod tests {
     fn windows_storage_readonly_falls_back_without_moving_existing_state() {
         let dir = tempfile::tempdir().unwrap();
         let input = Fixture::new(dir.path(), "readonly");
-        let select = || select_with(&input, &input.program, |_| false).unwrap();
+        let select =
+            || select_with(&input, &input.program, BuildChannel::Release, |_| false).unwrap();
         let fallback = select();
         assert_eq!(fallback, WindowsStorage::ReadOnlyFallback);
         assert_eq!(
@@ -244,11 +284,51 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let input = Fixture::new(dir.path(), "Local/Programs/vosu");
         fs::write(input.program.join("vosu-installed"), "").unwrap();
+        fs::create_dir(input.program.join(".cache")).unwrap();
+        fs::create_dir(input.program.join("logs")).unwrap();
+        fs::create_dir(input.program.join("settings")).unwrap();
         let paths = Paths::resolve(&input, BuildChannel::Release).unwrap();
         assert_eq!(paths.windows_storage(), WindowsStorage::Installed);
         assert_eq!(paths.config(), input.appdata.join("vosu"));
         assert_eq!(paths.data(), input.localappdata.join("vosu"));
         assert_eq!(paths.program(), input.program);
         assert!(windows_directory_writable(paths.program()));
+    }
+
+    #[test]
+    fn windows_storage_installer_preserves_real_portable_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = Fixture::new(dir.path(), "Local/Programs/vosu");
+        fs::write(input.program.join("vosu-installed"), "").unwrap();
+        fs::write(input.program.join("vosu.toml"), "# existing").unwrap();
+        let paths = Paths::resolve(&input, BuildChannel::Release).unwrap();
+        assert_eq!(paths.config(), input.program);
+        assert_eq!(paths.data(), input.program);
+    }
+
+    #[test]
+    fn windows_storage_profile_follows_a_moved_executable_in_the_same_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut input = Fixture::new(dir.path(), "OneDrive/vosu");
+        input.onedrive = Some(dir.path().join("OneDrive"));
+        let channel = BuildChannel::Prerelease;
+        let fallback = Paths::resolve(&input, channel).unwrap();
+        fallback.initialize().unwrap();
+        fs::write(fallback.config().join("vosu.toml"), "# profile").unwrap();
+        input.program = dir.path().join("writable");
+        fs::create_dir(&input.program).unwrap();
+        fs::create_dir(input.program.join(".cache")).unwrap();
+
+        let paths = Paths::resolve(&input, channel).unwrap();
+        assert_eq!(paths.windows_storage(), WindowsStorage::Profile);
+        assert_eq!(paths.config(), fallback.config());
+        assert_eq!(paths.data(), fallback.data());
+        assert_eq!(paths.cache(), fallback.cache());
+
+        let stable = Paths::resolve(&input, BuildChannel::Release).unwrap();
+        assert_eq!(stable.config(), input.program);
+        fs::create_dir(input.program.join("static")).unwrap();
+        let portable = Paths::resolve(&input, channel).unwrap();
+        assert_eq!(portable.config(), input.program.join("prerelease"));
     }
 }

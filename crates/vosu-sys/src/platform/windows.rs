@@ -524,6 +524,7 @@ fn sync_windows_start_at_login_in_subkey(
     executable: &Path,
 ) -> io::Result<()> {
     use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+    use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
         RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -615,7 +616,17 @@ fn sync_windows_start_at_login_in_subkey(
         if status != ERROR_SUCCESS {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
-        if kind != REG_SZ || existing_len != byte_len || existing != command_wide {
+        if kind != REG_SZ || existing_len != byte_len {
+            return Ok(());
+        }
+        let chars = i32::try_from(command_wide.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "executable path too long"))?;
+        // SAFETY: both buffers hold exactly `chars` UTF-16 code units; the
+        // explicit lengths include the terminator and exclude trailing data.
+        let comparison = unsafe {
+            CompareStringOrdinal(existing.as_ptr(), chars, command_wide.as_ptr(), chars, 1)
+        };
+        if comparison != CSTR_EQUAL {
             return Ok(());
         }
         // SAFETY: `key.0` is a live HKCU handle opened with `KEY_SET_VALUE` and

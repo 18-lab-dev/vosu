@@ -105,7 +105,7 @@ impl Paths {
         #[cfg(target_os = "linux")]
         let (config, data, cache) = linux::platform_roots(resolver, &program)?;
         #[cfg(windows)]
-        let windows_storage = windows_storage::select(resolver, &program)?;
+        let windows_storage = windows_storage::select(resolver, &program, channel)?;
         #[cfg(windows)]
         let (config, data, cache) = windows_storage::roots(resolver, &program, windows_storage)?;
         Ok(Self {

@@ -69,9 +69,11 @@ without elevation and adds a Start Menu shortcut. **Start vosu when I sign in**
 is optional; you can change it later in **Settings → General → Start at login**.
 The release's `SHA256SUMS` lists the installer and portable ZIP digests.
 
-An ordinary writable ZIP copy stores its data next to `vosu.exe`. The
-installer, or a fresh ZIP copy in a read-only directory or a configured
-personal or work OneDrive folder, uses your [Windows profile roots](#windows).
+A writable ZIP copy normally stores its data next to `vosu.exe`. The
+installer and fresh ZIP copies in read-only or configured OneDrive folders
+use your [Windows profile roots](#windows). If the current release channel
+already has profile data and there is no portable state, vosu keeps using that
+profile data even after you move `vosu.exe` to a writable folder.
 When vosu falls back to the profile, it shows the chosen config and data
 locations once at startup and logs them. If portable state already exists
 beside the executable (including a `prerelease` layout), it wins: nothing
@@ -79,6 +81,8 @@ is moved or deleted. vosu warns if that folder is in OneDrive or is not
 writable; in a read-only folder you may need to move the executable and data
 together to save changes. `--onedrive` hides the portable-data OneDrive notice,
 not the storage or update policy.
+In the installer folder, only existing portable configuration files override
+the profile layout; the updater's `.cache` folder never counts as portable state.
 
 ### Linux packages
 
