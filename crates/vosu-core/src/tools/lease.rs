@@ -103,6 +103,10 @@ impl RootOperations for PackageRoot {
                 let opened = SafeRoot::open(&root.path)
                     .and_then(|directory| directory.open_child(&child))
                     .map_err(native)?;
+                // A revoked snapshot must not serve bytes opened after a ZIP swap.
+                if !root.is_live() {
+                    return Err(FileError::TargetGone);
+                }
                 if !opened.metadata.is_file() {
                     return Err(FileError::InvalidPath);
                 }

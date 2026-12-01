@@ -17,7 +17,8 @@ All notable user-visible changes to vosu are documented here. Older sections are
   still update automatically from the portable ZIP.
 - Import or drop a local ZIP on **Overlays**, **Tools**, or **Plugins**.
   GitHub-style enclosing folders are accepted; local conflicts offer replacement.
-  Catalog-managed packages are protected, and native plugins still require approval.
+  Catalog-managed packages are protected. Imported tools and plugins need
+  fresh trust or approval, even when replacing a trusted local copy.
 - Stable upgrades can review official 1.x replacements from the migration
   banner. Check the catalogs, then review and confirm the usual install plan.
   Supported legacy data and settings transfer before the new plugin starts;

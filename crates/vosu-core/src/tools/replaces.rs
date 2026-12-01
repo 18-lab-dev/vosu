@@ -191,7 +191,7 @@ fn read_saved(path: &Path) -> io::Result<BTreeMap<String, Saved>> {
     }
 }
 
-fn edit_saved(
+pub(super) fn edit_saved(
     config: &Path,
     registry: Option<&ToolRegistry>,
     edit: impl FnOnce(&mut BTreeMap<String, Saved>) -> io::Result<bool>,

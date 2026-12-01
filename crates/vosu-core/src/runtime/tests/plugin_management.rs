@@ -988,3 +988,6 @@ async fn dev_plugin_restart_reloads_manifest_from_disk_and_rejects_invalid_edits
 
 #[path = "plugin_management_reload.rs"]
 mod reload;
+
+#[path = "plugin_management_import.rs"]
+mod imports;

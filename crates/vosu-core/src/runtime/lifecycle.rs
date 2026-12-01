@@ -30,6 +30,7 @@ pub struct ProductionRuntime {
     pub(super) overlay: AsyncMutex<Option<Arc<dyn OverlayComposition>>>,
     pub(super) plugin_settings: Arc<PluginSettingsService>,
     pub(super) tools: AsyncMutex<Option<Arc<crate::tools::ToolRegistry>>>,
+    pub(super) import_tasks: Arc<super::imports::ImportTasks>,
     /// The bundled tool host's routes; dropped before the registry stops.
     pub(super) tool_host: AsyncMutex<Option<Box<dyn Send + Sync>>>,
     /// K0 catalog owner: started before tools/discovery/routes, stopped first.
@@ -75,6 +76,7 @@ impl ProductionRuntime {
     ) -> io::Result<()> {
         let mut result = Ok(());
         self.shutdown_token.cancel();
+        self.import_tasks.close_and_join().await;
         self.api_v1.shutdown();
         if let Some(catalog) = self.catalog.lock().await.take() {
             catalog.shutdown().await;
@@ -367,6 +369,7 @@ impl ProductionRuntime {
             version: bundle.version(),
             host: Arc::clone(&self.plugins),
             upload: Arc::default(),
+            tasks: Arc::clone(&self.import_tasks),
             shutdown: self.shutdown_token.clone(),
         };
         let delegate = ProductionRouteDelegate::new(services)

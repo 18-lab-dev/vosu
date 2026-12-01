@@ -515,7 +515,7 @@ impl ToolRegistry {
     }
     /// Launchable and servable: enabled, trusted, non-legacy, resolvable.
     fn servable(&self, entry: &Entry) -> bool {
-        entry.manifest.is_some() && self.status(entry).0 == "running"
+        entry.package.is_live() && entry.manifest.is_some() && self.status(entry).0 == "running"
     }
 
     /// Ends every launch session and pending code matching `revoked`, and

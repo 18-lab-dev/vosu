@@ -58,6 +58,16 @@ impl ProcessPackage {
         self.folder_capabilities.as_deref()
     }
 
+    pub(crate) fn rebase(&mut self, root: PathBuf) -> Result<(), HostError> {
+        let relative = self
+            .library
+            .strip_prefix(&self.root)
+            .map_err(|error| HostError::State(error.to_string()))?;
+        self.library = root.join(relative);
+        self.root = root;
+        Ok(())
+    }
+
     /// The canonical package directory.
     pub fn root(&self) -> &Path {
         &self.root

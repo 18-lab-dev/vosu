@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -15,8 +15,8 @@ use axum::{
 };
 use futures_util::StreamExt;
 use serde_json::json;
-use tokio::{io::AsyncWriteExt, sync::Mutex};
-use tokio_util::sync::CancellationToken;
+use tokio::{io::AsyncWriteExt, sync::Mutex as AsyncMutex, task::JoinHandle};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use vosu_net::{NetworkError, ZipLimits, streaming};
 use vosu_plugin_api::manifest::{HostSupport, PackageKind, PackageManifest, files};
 
@@ -34,6 +34,37 @@ use crate::{
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
+#[derive(Default)]
+pub(super) struct ImportTasks(Mutex<TaskTracker>);
+
+impl ImportTasks {
+    fn spawn<T: Send + 'static>(
+        &self,
+        task: impl Future<Output = T> + Send + 'static,
+    ) -> Result<JoinHandle<T>, ImportError> {
+        let tasks = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if tasks.is_closed() {
+            return Err(ImportError::shutting_down());
+        }
+        Ok(tasks.spawn(task))
+    }
+
+    pub(super) async fn close_and_join(&self) {
+        let tracker = {
+            let tasks = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            tasks.close();
+            tasks.clone()
+        };
+        tracker.wait().await;
+    }
+}
+
 pub(super) struct Imports {
     pub overlay: Arc<dyn OverlayComposition>,
     pub tools: Arc<ToolRegistry>,
@@ -42,7 +73,8 @@ pub(super) struct Imports {
     pub config: Arc<ConfigStore>,
     pub version: semver::Version,
     pub host: Arc<PluginHost>,
-    pub upload: Arc<Mutex<()>>,
+    pub upload: Arc<AsyncMutex<()>>,
+    pub tasks: Arc<ImportTasks>,
     pub shutdown: CancellationToken,
 }
 
@@ -76,6 +108,7 @@ fn options(query: Option<&str>) -> Result<(String, bool), ImportError> {
     Ok((stem.to_owned(), replace.unwrap_or(false)))
 }
 
+#[derive(Debug)]
 pub(super) struct ImportError(StatusCode, &'static str, String);
 
 impl ImportError {
@@ -104,6 +137,10 @@ impl ImportError {
         )
     }
 
+    fn shutting_down() -> Self {
+        Self::unavailable("vosu is shutting down")
+    }
+
     fn oversize(detail: impl Into<String>) -> Self {
         Self(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -115,7 +152,6 @@ impl ImportError {
 
 struct Imported {
     id: String,
-    replaced: bool,
     errors: Vec<String>,
 }
 
@@ -188,27 +224,44 @@ impl Imports {
             PackageKind::Tool => self.tools.import_root().to_path_buf(),
             PackageKind::Plugin => self.plugins.import_root()?.to_path_buf(),
         };
-        let file = tokio::select! {
-            () = self.shutdown.cancelled() => return Err(ImportError::unavailable("vosu is shutting down")),
-            result = tokio::time::timeout(UPLOAD_TIMEOUT, spool(&root, request.into_body(), limit)) => {
-                result.map_err(|_| ImportError(StatusCode::REQUEST_TIMEOUT, "upload_timeout", "The ZIP upload timed out".into()))??
-            }
-        };
+        let tasks = Arc::clone(&self.tasks);
         // Finish the rescan even if the client disconnects after uploading.
-        tokio::spawn(async move {
+        tasks.spawn(async move {
             let _permit = permit;
-            let tools = Arc::clone(&self.tools);
-            let _actions = self.plugins.lock_import().await;
+            self.ensure_running()?;
+            let file = upload_file(&root).await?;
+            let file = tokio::select! {
+                biased;
+                () = self.shutdown.cancelled() => return Err(ImportError::shutting_down()),
+                result = tokio::time::timeout(UPLOAD_TIMEOUT, spool(file, request.into_body(), limit)) => {
+                    result.map_err(|_| ImportError(StatusCode::REQUEST_TIMEOUT, "upload_timeout", "The ZIP upload timed out".into()))??
+                }
+            };
+            let _actions = tokio::select! {
+                biased;
+                () = self.shutdown.cancelled() => return Err(ImportError::shutting_down()),
+                guard = self.plugins.lock_import() => guard,
+            };
             let _operation = self
                 .catalog
                 .as_ref()
                 .map(|catalog| catalog.plans().begin_operation())
                 .transpose()
                 .map_err(|error| ImportError::conflict("busy", error.to_string()))?;
+            let tool_gate = if kind == PackageKind::Tool {
+                Some(tokio::select! {
+                    biased;
+                    () = self.shutdown.cancelled() => return Err(ImportError::shutting_down()),
+                    guard = self.tools.lock_import() => guard,
+                })
+            } else {
+                None
+            };
+            let installer = Arc::clone(&self);
             let mut imported = tokio::task::spawn_blocking(move || {
-                let mut imported = self.install(kind, file, &root, &legacy_name, replace, limit)?;
-                if kind == PackageKind::Overlay
-                    && let Err(error) = self.overlay.discover_import(&imported.id)
+                let mut imported = installer.install(kind, file, &root, &legacy_name, replace, limit)?;
+                if kind == PackageKind::Overlay && !installer.shutdown.is_cancelled()
+                    && let Err(error) = installer.overlay.discover_import(&imported.id)
                 {
                     imported.errors.push(error);
                 }
@@ -216,19 +269,25 @@ impl Imports {
             })
             .await
             .map_err(|error| ImportError::io(io::Error::other(error)))??;
-            if kind == PackageKind::Tool {
-                if imported.replaced {
-                    tools.revoke_installed(&imported.id).await;
-                }
-                tools.rescan_installed().await;
-                if let Err(error) = tools.discover_import(&imported.id) {
+            drop(tool_gate);
+            if kind == PackageKind::Tool && !self.shutdown.is_cancelled() {
+                self.tools.rescan_installed().await;
+                if let Err(error) = self.tools.discover_import(&imported.id) {
                     imported.errors.push(error);
                 }
             }
             Ok(imported)
-        })
+        })?
         .await
         .map_err(|error| ImportError::io(io::Error::other(error)))?
+    }
+
+    fn ensure_running(&self) -> Result<(), ImportError> {
+        if self.shutdown.is_cancelled() {
+            Err(ImportError::shutting_down())
+        } else {
+            Ok(())
+        }
     }
 
     fn install(
@@ -240,6 +299,7 @@ impl Imports {
         replace: bool,
         limit: u64,
     ) -> Result<Imported, ImportError> {
+        self.ensure_running()?;
         let staged = streaming::extract_zip_staged(
             file,
             root,
@@ -376,13 +436,18 @@ impl Imports {
                 None
             }
         };
-        if self.shutdown.is_cancelled() {
-            return Err(ImportError::unavailable("vosu is shutting down"));
-        }
-        if let Some(plugin) = &mut plugin {
-            self.plugins
-                .prepare_import(id, &destination, exists, plugin)?;
-        }
+        self.ensure_running()?;
+        let replaced_plugins = if let Some(plugin) = &mut plugin {
+            self.plugins.prepare_import(&destination, exists, plugin)?
+        } else {
+            if kind == PackageKind::Tool {
+                self.tools
+                    .prepare_import(id, &destination)
+                    .map_err(ImportError::io)?;
+            }
+            Vec::new()
+        };
+        self.ensure_running()?;
         if exists {
             streaming::replace_directory(&source, &destination).map_err(ImportError::io)?;
         } else {
@@ -397,9 +462,11 @@ impl Imports {
                 }
             })?;
         }
-        let errors = if let Some(plugin) = plugin {
+        let errors = if let Some(plugin) = plugin
+            && !self.shutdown.is_cancelled()
+        {
             self.plugins
-                .register_import(id, destination, plugin)
+                .register_import(id, destination, plugin, &replaced_plugins)
                 .err()
                 .into_iter()
                 .collect()
@@ -408,7 +475,6 @@ impl Imports {
         };
         Ok(Imported {
             id: id.to_owned(),
-            replaced: exists,
             errors,
         })
     }
@@ -479,15 +545,18 @@ fn canonical_if_exists(path: &Path) -> Result<Option<PathBuf>, ImportError> {
     }
 }
 
-async fn spool(root: &Path, body: Body, limit: u64) -> Result<File, ImportError> {
+async fn upload_file(root: &Path) -> Result<File, ImportError> {
     let root = root.to_path_buf();
-    let file = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         fs::create_dir_all(&root)?;
         tempfile::tempfile_in(&root)
     })
     .await
     .map_err(|error| ImportError::io(io::Error::other(error)))?
-    .map_err(ImportError::io)?;
+    .map_err(ImportError::io)
+}
+
+async fn spool(file: File, body: Body, limit: u64) -> Result<File, ImportError> {
     let mut file = tokio::fs::File::from_std(file);
     let mut chunks = body.into_data_stream();
     let mut remaining = limit;
@@ -538,4 +607,34 @@ fn read_manifest(root: &Path, kind: PackageKind) -> Result<PackageManifest, Impo
         )));
     }
     Ok(manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn import_shutdown_waits_for_detached_work_and_refuses_late_imports() {
+        let imports = ImportTasks::default();
+        let (release, pending) = tokio::sync::oneshot::channel();
+        let (finished, mut completed) = tokio::sync::oneshot::channel();
+        let request = imports
+            .spawn(async move {
+                pending.await.unwrap();
+                finished.send(()).unwrap();
+            })
+            .unwrap();
+        drop(request);
+
+        let join = imports.close_and_join();
+        tokio::pin!(join);
+        assert!(futures_util::poll!(&mut join).is_pending());
+        assert!(matches!(
+            imports.spawn(async {}),
+            Err(ImportError(StatusCode::SERVICE_UNAVAILABLE, _, _))
+        ));
+        release.send(()).unwrap();
+        vosu_proptest::bounded!(join);
+        completed.try_recv().unwrap();
+    }
 }

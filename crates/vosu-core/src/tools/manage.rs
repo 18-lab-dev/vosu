@@ -111,6 +111,9 @@ impl ToolRegistry {
                     return Err(FIXTURE_NOT_SELECTED.into());
                 }
                 let _gate = self.gate.lock().await;
+                if action == "trust" && !entry.package.is_live() {
+                    return Err("tool package changed; review it again".into());
+                }
                 {
                     let mut saved = self.saved.lock();
                     let mut next = saved.clone();
@@ -131,7 +134,12 @@ impl ToolRegistry {
                 self.publish();
                 Ok(json!({"result": "success"}))
             }
-            "launch" => self.launch(&entry, &body),
+            "launch" => {
+                // An old request must not mint a code after import has revoked
+                // the package, even if the replacement is later trusted.
+                let _gate = self.gate.lock().await;
+                self.launch(&entry, &body)
+            }
             "settings" => {
                 let schema = entry.settings.as_ref().ok_or("tool has no settings")?;
                 let inputs: Vec<settings::Input> =

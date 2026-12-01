@@ -5,7 +5,7 @@ use std::{
 
 use vosu_plugin_api::manifest::{PluginManifest, files, settings::MAX_SETTINGS_SCHEMA_BYTES};
 
-use super::{LoadedPlugin, PluginInstanceId, PluginManagement, Provenance, Runtime, Trust};
+use super::{LoadedPlugin, PluginInstanceId, PluginManagement, Runtime, Trust};
 use crate::{
     plugin::{HostError, load_development, process::control::StartupStage},
     runtime::{catalog::catalog_target, imports::ImportError},
@@ -70,11 +70,10 @@ impl PluginManagement {
 
     pub(in crate::runtime) fn prepare_import(
         &self,
-        id: &str,
         destination: &Path,
         exists: bool,
         plugin: &mut LoadedPlugin,
-    ) -> Result<(), ImportError> {
+    ) -> Result<Vec<PluginInstanceId>, ImportError> {
         let path = if exists {
             destination.canonicalize().map_err(ImportError::io)?
         } else {
@@ -91,19 +90,44 @@ impl PluginManagement {
         plugin
             .rebase_process(path.clone())
             .map_err(|error| ImportError::io(io::Error::other(error)))?;
-        if let Some(previous) = self.find(id) {
-            // A live native library can hold the package open on Windows.
-            match self.host.teardown_instance(previous.instance) {
-                Ok(()) | Err(HostError::DestroyTimedOut) => {}
-                Err(error) => return Err(ImportError::conflict("busy", error.to_string())),
-            }
+        let previous: Vec<_> = self
+            .roster
+            .read()
+            .0
+            .iter()
+            .filter(|entry| {
+                entry.directory.as_deref().is_some_and(|dir| {
+                    dir == destination || dir.canonicalize().is_ok_and(|dir| dir == path)
+                })
+            })
+            .cloned()
+            .collect();
+        if previous.iter().any(|entry| {
+            entry
+                .current_package()
+                .is_some_and(|package| entry.trust != Trust::User || package.process.is_none())
+        }) {
+            return Err(ImportError::conflict(
+                "id_in_use",
+                "The destination is used by a plugin that cannot be unloaded safely",
+            ));
         }
         // A prior digest or author folder grant must not implicitly approve a
         // newly uploaded archive, even after a crash between publish and load.
         self.store
-            .revoke(id, &Provenance::Development { path })
+            .revoke_package_directory(&path)
             .map_err(ImportError::io)?;
-        Ok(())
+        for entry in &previous {
+            if entry.current_package().is_none() {
+                continue;
+            }
+            // A live native library can hold the package open on Windows.
+            match self.host.teardown_instance(entry.instance) {
+                Ok(()) | Err(HostError::DestroyTimedOut) => {}
+                Err(error) => return Err(ImportError::conflict("busy", error.to_string())),
+            }
+        }
+        Ok(previous.iter().map(|entry| entry.instance).collect())
     }
 
     pub(in crate::runtime) fn register_import(
@@ -111,8 +135,25 @@ impl PluginManagement {
         id: &str,
         directory: PathBuf,
         plugin: LoadedPlugin,
+        replaced: &[PluginInstanceId],
     ) -> Result<(), String> {
-        let started = if let Some(previous) = self.find(id) {
+        let previous = self.find(id);
+        let instance = {
+            let mut roster = self.roster.write();
+            let next = PluginInstanceId::new(roster.0.last().map_or(1, |last| last.instance.0 + 1));
+            let retained = previous.as_ref().map(|entry| entry.instance);
+            roster.0.retain(|entry| {
+                !replaced.contains(&entry.instance) || Some(entry.instance) == retained
+            });
+            next
+        };
+        for retired in replaced
+            .iter()
+            .filter(|id| previous.as_ref().is_none_or(|entry| entry.instance != **id))
+        {
+            self.host.forget_stopped_process(*retired);
+        }
+        let started = if let Some(previous) = previous {
             let generation = Self::generation(self.host.process_status(previous.instance).as_ref());
             let package = super::Package::of(&plugin);
             let (updated, started) = self.host.restart_process_generation_with_plugin(
@@ -125,13 +166,6 @@ impl PluginManagement {
             }
             started
         } else {
-            let instance = PluginInstanceId::new(
-                self.roster
-                    .read()
-                    .0
-                    .last()
-                    .map_or(1, |last| last.instance.0 + 1),
-            );
             let data = directory
                 .parent()
                 .and_then(Path::parent)
@@ -143,9 +177,6 @@ impl PluginManagement {
                 self.local_pool.clone(),
             );
             let mut roster = self.roster.write();
-            roster.0.retain(|item| {
-                item.current_package().is_some() || item.directory.as_ref() != Some(&directory)
-            });
             roster.loaded(
                 instance,
                 Trust::User,

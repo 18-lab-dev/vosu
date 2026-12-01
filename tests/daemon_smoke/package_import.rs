@@ -29,7 +29,7 @@ impl Kind {
         }
     }
 
-    fn archive(self, id: &str, wrap: bool, asset: &[u8]) -> Vec<u8> {
+    fn manifest(self, id: &str) -> String {
         let (_, kind, _, entry) = self.spec();
         let mut manifest = format!(
             "manifest_version=1\nkind='{kind}'\nid='{id}'\nname='Import fixture'\nversion='1.0.0'\nhost='={}'\n",
@@ -43,6 +43,12 @@ impl Kind {
                 catalog_target()
             )),
         }
+        manifest
+    }
+
+    fn archive(self, id: &str, wrap: bool, asset: &[u8]) -> Vec<u8> {
+        let (_, _, _, entry) = self.spec();
+        let manifest = self.manifest(id);
         let prefix = if wrap { "arbitrary-repo-main/" } else { "" };
         zip_files(&[
             (&format!("{prefix}manifest.toml"), manifest.as_bytes()),
@@ -110,6 +116,24 @@ async fn package_import_routes_publish_only_valid_local_packages() {
         .unwrap(),
     )
     .unwrap();
+    let legacy_tool = Kind::Tool.id("local");
+    fs::create_dir_all(config.join("tools")).unwrap();
+    fs::write(
+        config.join("tools/state.json"),
+        json!({legacy_tool: {"trusted": false, "official": true}}).to_string(),
+    )
+    .unwrap();
+
+    let displaced_tool = Kind::Tool.id("displaced");
+    let other_tool = Kind::Tool.id("other");
+    let displaced_folder = data.join("tools").join(&other_tool);
+    fs::create_dir_all(displaced_folder.join("web")).unwrap();
+    fs::write(
+        displaced_folder.join("manifest.toml"),
+        Kind::Tool.manifest(&displaced_tool),
+    )
+    .unwrap();
+    fs::write(displaced_folder.join("web/index.html"), b"displaced").unwrap();
 
     let log = fs::File::create_new(root.path().join("daemon.log")).unwrap();
     command.stdout(log.try_clone().unwrap()).stderr(log);
@@ -128,6 +152,16 @@ async fn package_import_routes_publish_only_valid_local_packages() {
         .split('"')
         .next()
         .unwrap();
+    let post = |path: &str| {
+        client
+            .post(format!("{dashboard}{path}"))
+            .header("Origin", &dashboard)
+            .header("X-Vosu-CSRF", csrf)
+    };
+    let tool = |id: &str| {
+        let request = client.get(format!("{dashboard}/api/tools/{id}"));
+        async move { bounded!(bounded!(request.send()).unwrap().json::<Value>()).unwrap() }
+    };
 
     for kind in [Kind::Overlay, Kind::Tool, Kind::Plugin] {
         let (route, _, folder, entry) = kind.spec();
@@ -215,6 +249,15 @@ async fn package_import_routes_publish_only_valid_local_packages() {
         let response = bounded!(send(&dashboard, false, bytes)).unwrap();
         assert_imported(response, &id).await;
         assert_eq!(fs::read(installed.join(entry)).unwrap(), b"first package");
+        if matches!(kind, Kind::Tool) {
+            let view = tool(&id).await;
+            assert_eq!(view["source"], "user", "{view}");
+            assert_eq!(view["status"], "untrusted", "{view}");
+            let trusted = bounded!(post(&format!("/api/tools/{id}/trust")).send()).unwrap();
+            assert_eq!(trusted.status(), 200);
+            let view = tool(&id).await;
+            assert_eq!(view["status"], "running", "{view}");
+        }
         let replacement = kind.archive(&id, true, b"second package");
         assert_error(
             bounded!(send(&dashboard, false, replacement.clone())).unwrap(),
@@ -245,6 +288,9 @@ async fn package_import_routes_publish_only_valid_local_packages() {
                         .any(|tool| tool["id"] == id),
                     "{payload}"
                 );
+                let view = tool(&id).await;
+                assert_eq!(view["source"], "user", "{view}");
+                assert_eq!(view["status"], "untrusted", "{view}");
             }
             Kind::Plugin => {
                 let plugins =
@@ -261,6 +307,35 @@ async fn package_import_routes_publish_only_valid_local_packages() {
             }
         }
     }
+
+    let trusted = bounded!(post(&format!("/api/tools/{displaced_tool}/trust")).send()).unwrap();
+    assert_eq!(trusted.status(), 200);
+    let result = bounded!(
+        post("/api/tools/import?filename=other.zip&replace=true")
+            .body(Kind::Tool.archive(&other_tool, false, b"different tool"))
+            .send()
+    )
+    .unwrap();
+    assert_imported(result, &other_tool).await;
+    let absent = bounded!(
+        client
+            .get(format!("{dashboard}/api/tools/{displaced_tool}"))
+            .send()
+    )
+    .unwrap();
+    assert_eq!(absent.status(), 400);
+    let saved: Value =
+        serde_json::from_slice(&fs::read(config.join("tools/state.json")).unwrap()).unwrap();
+    assert_eq!(saved[&displaced_tool]["trusted"], false);
+    let result = bounded!(
+        post("/api/tools/import?filename=displaced.zip")
+            .body(Kind::Tool.archive(&displaced_tool, false, b"reimported tool"))
+            .send()
+    )
+    .unwrap();
+    assert_imported(result, &displaced_tool).await;
+    let view = tool(&displaced_tool).await;
+    assert_eq!(view["status"], "untrusted", "{view}");
 
     let legacy_url = format!("{dashboard}/api/counters/import?filename=legacy.zip");
     let legacy = |bytes| {

@@ -58,7 +58,7 @@ fresh approval. Rebuild in place, then select **Restart** on the plugin card.
 **Revoke folder trust** stops the plugin and removes that grant. Catalog
 packages never have this option.
 
-For a packaged `runtime = "process"` build, choose **Import .zip** on **Plugins** or drop the archive there. Include `manifest.toml` and the built library for the host target; a source-only GitHub ZIP cannot load a native plugin. The import goes into `<data>/local-plugins/`, appears immediately, and requires the usual native-code approval even if you replace a previously approved local copy.
+For a packaged `runtime = "process"` build, choose **Import .zip** on **Plugins** or drop the archive there. Include `manifest.toml` and the built library for the host target; a source-only GitHub ZIP cannot load a native plugin. The import goes into `<data>/local-plugins/`, appears immediately, and requires fresh native-code approval even when replacing a copy with **Trust this folder** enabled.
 
 ## State, resources and precision
 

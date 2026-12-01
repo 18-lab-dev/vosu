@@ -78,6 +78,7 @@ async fn owner(root: &Path, bundle: &'static Bundle) -> (ProductionRuntime, Arc<
             overlay: AsyncMutex::new(None),
             plugin_settings,
             tools: AsyncMutex::new(None),
+            import_tasks: Arc::default(),
             tool_host: AsyncMutex::new(None),
             catalog: AsyncMutex::new(None),
             dev_tools: vec![],

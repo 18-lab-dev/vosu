@@ -450,6 +450,20 @@ impl ApprovalStore {
         self.update(|next| next.remove(id, provenance))
     }
 
+    /// A ZIP replaces the bytes at this exact directory, not an author
+    /// rebuild. Remove all local grants for it, even for another or former id.
+    pub(crate) fn revoke_package_directory(&self, path: &Path) -> io::Result<()> {
+        self.update(|next| {
+            let before = next.approvals.len() + next.folders.len();
+            next.approvals.retain(|record| {
+                !matches!(&record.provenance, Provenance::Development { path: stored } if stored == path)
+            });
+            next.folders.retain(|grant| grant.path != path);
+            before != next.approvals.len() + next.folders.len()
+        })
+        .map(|_| ())
+    }
+
     fn update(&self, change: impl FnOnce(&mut Records) -> bool) -> io::Result<bool> {
         let mut records = self.lock();
         let mut next = records

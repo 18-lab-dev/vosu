@@ -281,6 +281,7 @@ async fn run_daemon(
         overlay: AsyncMutex::new(None),
         plugin_settings,
         tools: AsyncMutex::new(None),
+        import_tasks: Arc::default(),
         tool_host: AsyncMutex::new(None),
         catalog: AsyncMutex::new(None),
         dev_tools,
