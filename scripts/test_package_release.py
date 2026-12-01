@@ -1,6 +1,7 @@
 """Exercise release packaging scripts with fixture bytes, not native builds."""
 
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -337,7 +338,7 @@ class DistributionReleaseTests(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "no section"):
                 release.release_notes(tag, changelog, signed=False)
 
-    def test_release_set_requires_distribution_packages_and_plugin_header(self):
+    def test_release_set_requires_all_assets_and_hashes_installer_bytes(self):
         import argparse
         for version in ("1.2.3", "2.0.0-alpha.1"):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
@@ -354,18 +355,22 @@ class DistributionReleaseTests(unittest.TestCase):
                 header_path.write_bytes(header_bytes)
                 args = argparse.Namespace(tag=f"v{version}", manifest=manifest,
                                           directory=dist, license=license_path,
-                                          header=header_path)
+                                          header=header_path, checksums=root / "SHA256SUMS")
                 for platform, executable in release.PLATFORM_EXECUTABLE.items():
                     with zipfile.ZipFile(dist / f"vosu-{platform}-v{version}.zip", "w") as archive:
                         archive.writestr(executable, b"explicit non-daemon fixture")
                         archive.writestr("LICENSE", license_path.read_bytes())
                 names = [package.asset for package in release.distribution_packages(version)]
+                installer = f"vosu-{version}-x86_64-pc-windows-msvc-setup.exe"
+                names.append(installer)
                 # Only the release-set filename consumer is under test here; native
                 # package contents are exercised with real binaries, not fixtures.
                 for name in names:
                     (dist / name).write_bytes(b"explicit asset-name fixture")
                 (dist / release.PLUGIN_HEADER_ASSET).write_bytes(header_bytes)
                 release.verify_release_set(args)
+                digest = hashlib.sha256((dist / installer).read_bytes()).hexdigest()
+                self.assertIn(f"{digest}  {installer}\n", args.checksums.read_text())
                 for name in (*names, release.PLUGIN_HEADER_ASSET):
                     (dist / name).unlink()
                     with self.subTest(missing=name), self.assertRaises(ValueError):

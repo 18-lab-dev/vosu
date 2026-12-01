@@ -16,6 +16,8 @@ pub struct ProductionRuntime {
     pub(super) update_handed_off: AtomicBool,
     pub(super) update_notice: Arc<parking_lot::RwLock<Option<UpdateNotice>>>,
     pub(super) capability_warning: Option<String>,
+    #[cfg(windows)]
+    pub(super) windows_storage_notice: Option<String>,
     pub(super) updater_warning: Arc<parking_lot::RwLock<Option<String>>>,
     pub(super) migration_summary:
         Arc<parking_lot::RwLock<Option<crate::migration::MigrationSummary>>>,
@@ -494,6 +496,8 @@ impl ProductionRuntime {
                     config_dir: self.paths.config().to_path_buf(),
                     logs_dir: crate::logging::logs_dir(&self.paths),
                     status_line,
+                    #[cfg(windows)]
+                    startup_notice: self.windows_storage_notice.take(),
                 },
                 self.shutdown_token.clone(),
             ));
@@ -546,9 +550,9 @@ impl RuntimeHooks for ProductionRuntime {
             if !startup_role_allows_update_check(self.startup_readiness.as_ref()) {
                 return Ok(());
             }
-            if !crate::desktop::directory_writable(self.paths.program()) {
-                self.logger
-                    .info("Updates are managed externally; update vosu with your package manager");
+            if let Some(reason) = crate::desktop::update_directory_restriction(self.paths.program())
+            {
+                self.logger.info(reason);
                 return Ok(());
             }
             let client = vosu_net::streaming::StreamingClient::production();

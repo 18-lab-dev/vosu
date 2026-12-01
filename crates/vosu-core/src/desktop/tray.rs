@@ -29,6 +29,8 @@ pub struct TrayTargets {
     pub config_dir: PathBuf,
     pub logs_dir: PathBuf,
     pub status_line: StatusLine,
+    #[cfg(windows)]
+    pub startup_notice: Option<String>,
 }
 
 pub const SETUP_NEEDED_STATUS: &str = "vosu — setup needed (run vosu --setup)";
@@ -115,12 +117,15 @@ impl Drop for TrayHandle {
 /// omits **Open dashboard** and keeps folder shortcuts, **Show logs**, and
 /// **Quit**.
 pub fn start(targets: TrayTargets, shutdown: CancellationToken) -> TrayHandle {
+    #[cfg(windows)]
+    let startup_notice = targets.startup_notice;
     let TrayTargets {
         dashboard_url,
         overlays_dir,
         config_dir,
         logs_dir,
         status_line,
+        ..
     } = targets;
     let dashboard = dashboard_url.is_some();
     let config_dir: Arc<std::path::Path> = config_dir.into();
@@ -186,6 +191,9 @@ pub fn start(targets: TrayTargets, shutdown: CancellationToken) -> TrayHandle {
         quit: shutdown,
         dashboard,
     };
+    #[cfg(windows)]
+    let service = platform::start(actions, status_line, stop.clone(), startup_notice);
+    #[cfg(not(windows))]
     let service = platform::start(actions, status_line, stop.clone());
     TrayHandle {
         stop,
@@ -544,7 +552,7 @@ mod platform {
             .filter(move |(id, _)| dashboard || *id != OPEN)
     }
 
-    fn write_tip(dst: &mut [u16; 128], text: &str) {
+    fn write_tip(dst: &mut [u16], text: &str) {
         dst.fill(0);
         let limit = dst.len() - 1;
         let mut len = 0;
@@ -572,6 +580,7 @@ mod platform {
         actions: Actions,
         status: StatusLine,
         stop: CancellationToken,
+        startup_notice: Option<String>,
     ) -> JoinHandle<()> {
         let (done, finished) = tokio::sync::oneshot::channel();
         let result = std::thread::Builder::new()
@@ -582,7 +591,7 @@ mod platform {
                 // this dedicated thread, and window state outlives the
                 // window and is reclaimed after `DestroyWindow` returns.
                 unsafe {
-                    run(actions, status, stop);
+                    run(actions, status, stop, startup_notice);
                 }
                 let _ = done.send(());
             });
@@ -598,7 +607,12 @@ mod platform {
         text.encode_utf16().chain(Some(0)).collect()
     }
 
-    unsafe fn run(actions: Actions, status: StatusLine, stop: CancellationToken) {
+    unsafe fn run(
+        actions: Actions,
+        status: StatusLine,
+        stop: CancellationToken,
+        startup_notice: Option<String>,
+    ) {
         // SAFETY: Win32 handles are used only on their owning thread; window state
         // outlives the window and is reclaimed after DestroyWindow returns.
         unsafe {
@@ -663,7 +677,16 @@ mod platform {
             state.icon.uCallbackMessage = CALLBACK;
             state.icon.hIcon = icon;
             write_tip(&mut state.icon.szTip, &initial_tip);
-            if Shell_NotifyIconW(NIM_ADD, &state.icon) != 0 && SetTimer(window, 1, 100, None) != 0 {
+            if let Some(notice) = startup_notice {
+                state.icon.uFlags |= NIF_INFO;
+                state.icon.dwInfoFlags = NIIF_INFO;
+                write_tip(&mut state.icon.szInfoTitle, "vosu storage location");
+                write_tip(&mut state.icon.szInfo, &notice);
+            }
+            let registered = Shell_NotifyIconW(NIM_ADD, &state.icon) != 0;
+            // Explorer restarts and status updates must not repeat the notice.
+            state.icon.uFlags &= !NIF_INFO;
+            if registered && SetTimer(window, 1, 100, None) != 0 {
                 let mut message = MSG::default();
                 while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
                     TranslateMessage(&message);

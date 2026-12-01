@@ -758,6 +758,13 @@ fn windows_start_at_login_registry_roundtrip_and_validation() {
         Some(r#""D:\Tools\vosu\vosu.exe""#)
     );
 
+    // Removing a different copy must not take over that copy's logon entry.
+    sync_windows_start_at_login_in_subkey(&unique, false, exe_a).unwrap();
+    assert_eq!(
+        query_run_value(&unique).unwrap().as_deref(),
+        Some(r#""D:\Tools\vosu\vosu.exe""#)
+    );
+
     // Disabling deletes the value and repeated disable ignores ERROR_FILE_NOT_FOUND.
     sync_windows_start_at_login_in_subkey(&unique, false, exe_b).unwrap();
     assert_eq!(query_run_value(&unique).unwrap(), None);

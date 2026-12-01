@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Create or verify the two-entry vosu daemon release archives."""
+"""Build and verify the daemon release assets."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import re
+import subprocess
 import sys
 import tomllib
 import zipfile
@@ -219,6 +220,33 @@ def package_header(args: argparse.Namespace) -> Path:
     return destination
 
 
+def windows_installer_asset(version: str) -> str:
+    return f"vosu-{version}-x86_64-pc-windows-msvc-setup.exe"
+
+
+def package_installer(args: argparse.Namespace) -> Path:
+    version = version_from_tag(args.tag, args.manifest)
+    core, _ = parse_version(version)
+    destination = args.output.resolve() / windows_installer_asset(version)
+    args.output.mkdir(parents=True, exist_ok=True)
+    script = Path(__file__).resolve().parents[1] / "packaging/windows/vosu.iss"
+    subprocess.run(
+        [
+            str(args.iscc.resolve()),
+            f"/DVersion={version}",
+            f"/DVersionCore={core}",
+            f"/DBinaryPath={args.binary.resolve(strict=True)}",
+            f"/DLicensePath={args.license.resolve(strict=True)}",
+            f"/O{destination.parent}",
+            f"/F{destination.stem}",
+            str(script),
+        ],
+        check=True,
+    )
+    print(destination)
+    return destination
+
+
 def verify_release_set(args: argparse.Namespace) -> None:
     version = version_from_tag(args.tag, args.manifest)
     archives = {
@@ -228,7 +256,7 @@ def verify_release_set(args: argparse.Namespace) -> None:
     expected = (
         set(archives)
         | {package.asset for package in distribution_packages(version)}
-        | {PLUGIN_HEADER_ASSET}
+        | {PLUGIN_HEADER_ASSET, windows_installer_asset(version)}
     )
     actual = {path.name for path in args.directory.iterdir() if path.is_file()}
     if actual != expected:
@@ -238,6 +266,12 @@ def verify_release_set(args: argparse.Namespace) -> None:
     for name, platform in archives.items():
         verify_archive(args.directory / name, platform, args.license)
     verify_plugin_header(args.directory / PLUGIN_HEADER_ASSET, args.header)
+    if args.checksums is not None:
+        with args.checksums.open("w", encoding="ascii", newline="\n") as checksums:
+            for name in sorted(expected):
+                with (args.directory / name).open("rb") as asset:
+                    digest = hashlib.file_digest(asset, "sha256").hexdigest()
+                checksums.write(f"{digest}  {name}\n")
     print("\n".join(sorted(expected)))
 
 
@@ -273,13 +307,13 @@ def release_notes(tag: str, changelog: str, signed: bool) -> str:
     base = f"{REPOSITORY_URL}/blob/{tag}"
     if signed:
         signing = (
-            f"The Windows executable is signed under the [code signing policy]({base}/CODE_SIGNING_POLICY.md)."
+            f"The Windows executable and installer are signed under the [code signing policy]({base}/CODE_SIGNING_POLICY.md)."
             " Free code signing provided by [SignPath.io](https://about.signpath.io),"
             " certificate by [SignPath Foundation](https://signpath.org)."
         )
     else:
         signing = (
-            "SignPath signing is not active yet, so this release's Windows executable is unsigned."
+            "SignPath signing is not active yet, so this release's Windows executable and installer are unsigned."
             f" See the [code signing policy]({base}/CODE_SIGNING_POLICY.md)."
         )
     return (
@@ -335,11 +369,20 @@ def parser() -> argparse.ArgumentParser:
     header.add_argument("--output", type=Path, required=True)
     header.set_defaults(run=package_header)
 
+    installer = subparsers.add_parser("package-installer", help="build the per-user Windows installer")
+    installer.add_argument("--tag", required=True)
+    installer.add_argument("--binary", type=Path, required=True)
+    installer.add_argument("--iscc", type=Path, required=True)
+    installer.add_argument("--license", type=Path, default=Path("LICENSE"))
+    installer.add_argument("--output", type=Path, required=True)
+    installer.set_defaults(run=package_installer)
+
     verify = subparsers.add_parser("verify-set", help="inspect the complete release asset set")
     verify.add_argument("--tag", required=True)
     verify.add_argument("--directory", type=Path, required=True)
     verify.add_argument("--license", type=Path, default=Path("LICENSE"))
     verify.add_argument("--header", type=Path, default=DEFAULT_PLUGIN_HEADER)
+    verify.add_argument("--checksums", type=Path, help="write SHA-256 sums for all verified assets")
     verify.set_defaults(run=verify_release_set)
 
     flags = subparsers.add_parser(

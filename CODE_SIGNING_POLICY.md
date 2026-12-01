@@ -2,7 +2,7 @@
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
-**Status:** signing is not active yet. Until SignPath Foundation approves the project and the repository's SignPath settings exist, releases ship the same Windows executable unsigned; each release's notes say whether it is signed.
+**Status:** signing is not active yet. Until SignPath Foundation approves the project and the repository's SignPath settings exist, releases ship the executable and installer unsigned; each release's notes say whether they are signed.
 
 ## Team roles
 
@@ -17,7 +17,7 @@ Every team member must use multi-factor authentication for GitHub and SignPath.
 
 ## What is signed
 
-Only `vosu.exe`, the Windows executable inside `vosu-windows-<tag>.zip` on the [GitHub releases](https://github.com/18-lab-dev/vosu/releases) page, is signed with the SignPath Foundation certificate. It is built from this repository's own source.
+The SignPath Foundation certificate signs `vosu.exe` and the per-user `vosu-<version>-x86_64-pc-windows-msvc-setup.exe` on the [GitHub releases](https://github.com/18-lab-dev/vosu/releases) page. The portable ZIP and installer contain the same signed executable, built from this repository's own source; the installer verification is separate from the executable's signature.
 
 `vosu.exe` embeds the lazer offset-generator payload. The release workflow builds that payload from `tools/lazer-offset-generator` and `tools/lazer-offset-target` together with the self-contained Microsoft .NET runtime and ClrMD packages listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Those upstream files are packaged inside the executable and are not signed separately.
 
@@ -29,7 +29,7 @@ The following are not signed with this certificate: Linux archives and packages,
 2. The workflow checks the release `LICENSE` and embedded-asset digests, builds the offset-generator payload with locked NuGet restore, and builds `vosu.exe` with the pinned Rust toolchain and `--locked` dependencies. Release jobs restore no build caches, so every release binary is compiled from scratch from the tagged source. Third-party actions are pinned to commit SHAs.
 3. The unsigned `vosu.exe` is uploaded as a workflow artifact and submitted to the SignPath project `vosu` under the `release-signing` signing policy. The workflow submits signing requests only for `v*` tags.
 4. An approver must review and manually approve the request in SignPath before anything is signed. Before approving, they confirm that it comes from the expected tag, commit, and workflow run. The `release-signing` policy in SignPath must require that approval; the workflow only names the policy and cannot enforce it.
-5. The workflow packages the signed executable, smoke-tests the extracted archive, and verifies with `scripts/verify-windows-release.ps1` that the Authenticode signature is valid, issued to SignPath Foundation, and timestamped, and that the version resources name `vosu` and the tagged version.
+5. The workflow packages the signed executable in the portable ZIP and installer, then submits the outer installer under the same `release-signing` policy with the separate `windows-installer` artifact configuration. It smoke-tests the extracted daemon and verifies the expected resources and the valid, timestamped SignPath Foundation Authenticode signatures of both executables.
 6. The release is published only after the Linux, Windows, and Linux package-installation jobs all succeed.
 
 ## Privacy

@@ -7,11 +7,15 @@ mod console;
 mod linux;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_storage;
 pub use channel::BuildChannel;
 #[cfg(windows)]
 pub use console::{
     detach_private_console, open_log_console, show_startup_error_dialog, show_startup_info_dialog,
 };
+#[cfg(windows)]
+pub use windows_storage::{WindowsStorage, windows_directory_writable, windows_onedrive_contains};
 
 /// Non-Windows platforms never allocate a Windows private GUI console.
 #[cfg(not(windows))]
@@ -39,7 +43,7 @@ pub fn sync_windows_start_at_login(enabled: bool, executable: &Path) -> io::Resu
     windows::sync_windows_start_at_login(enabled, executable)
 }
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 #[cfg(not(windows))]
 use std::fs;
 use std::io;
@@ -73,7 +77,8 @@ impl PathResolver for SystemPathResolver {
 
 /// Resolved application roots.
 ///
-/// Resolution is pure. Call [`Paths::initialize`] explicitly to create roots
+/// Resolution never creates roots or moves state. On Windows it probes write
+/// access with a temporary file. Call [`Paths::initialize`] to create roots
 /// and, for release builds only, migrate legacy directories.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Paths {
@@ -83,6 +88,8 @@ pub struct Paths {
     data: PathBuf,
     cache: PathBuf,
     channel: BuildChannel,
+    #[cfg(windows)]
+    windows_storage: WindowsStorage,
 }
 
 impl Paths {
@@ -95,7 +102,12 @@ impl Paths {
             )
         })?;
         let launch = resolver.launch_dir()?;
-        let (config, data, cache) = platform_roots(resolver, &program)?;
+        #[cfg(target_os = "linux")]
+        let (config, data, cache) = linux::platform_roots(resolver, &program)?;
+        #[cfg(windows)]
+        let windows_storage = windows_storage::select(resolver, &program)?;
+        #[cfg(windows)]
+        let (config, data, cache) = windows_storage::roots(resolver, &program, windows_storage)?;
         Ok(Self {
             program,
             launch,
@@ -103,7 +115,14 @@ impl Paths {
             data: channel.root(data),
             cache: channel.root(cache),
             channel,
+            #[cfg(windows)]
+            windows_storage,
         })
+    }
+
+    #[cfg(windows)]
+    pub fn windows_storage(&self) -> WindowsStorage {
+        self.windows_storage
     }
 
     /// Creates selected roots; prerelease initialization never migrates normal state.
@@ -253,20 +272,27 @@ fn cap_sys_ptrace_warning_for(capability: io::Result<bool>, executable: &Path) -
         )),
     }
 }
-#[cfg(target_os = "linux")]
-fn platform_roots(
-    resolver: &impl PathResolver,
-    program: &Path,
-) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
-    linux::platform_roots(resolver, program)
-}
 
-#[cfg(windows)]
-fn platform_roots(
-    resolver: &impl PathResolver,
-    program: &Path,
-) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
-    windows::platform_roots(resolver, program)
+/// Component-based comparison for the Windows paths used in startup policy.
+pub fn windows_path_is_in(path: &OsStr, root: &OsStr) -> bool {
+    fn components(path: &str) -> impl Iterator<Item = &str> {
+        let path = path
+            .strip_prefix(r"\\?\UNC\")
+            .or_else(|| path.strip_prefix(r"\\?\"))
+            .unwrap_or(path);
+        path.split(['/', '\\']).filter(|part| !part.is_empty())
+    }
+
+    let path = path.to_string_lossy();
+    let root = root.to_string_lossy();
+    let mut location = components(&path);
+    let mut root = components(&root).peekable();
+    root.peek().is_some()
+        && root.all(|part| {
+            location
+                .next()
+                .is_some_and(|component| part.eq_ignore_ascii_case(component))
+        })
 }
 
 /// Replaces `target` with a fully written same-filesystem temporary file.
@@ -623,6 +649,8 @@ mod bundled_plugin_paths {
             data: PathBuf::from("data"),
             cache: PathBuf::from("cache"),
             channel: BuildChannel::Release,
+            #[cfg(windows)]
+            windows_storage: super::WindowsStorage::Portable,
         };
         assert_eq!(
             paths.bundled_plugin_data_dir("vosu.osu"),

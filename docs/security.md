@@ -28,7 +28,10 @@ With those capabilities, vosu watches process starts and exits to notice osu! qu
 
 ### Windows
 
-vosu needs no elevation, installs no driver or service, and writes no registry keys.
+vosu needs no elevation and installs no driver or service. The optional
+[Windows installer](../README.md#windows-installer) adds a Start Menu shortcut
+and a per-user uninstall registration. **Start at login** uses vosu's current
+user `Run` entry and requires opt-in. Uninstall leaves user data untouched.
 
 ## Native plugin execution
 

@@ -70,6 +70,13 @@ The root library exports only `BUNDLE` and `BUNDLED`. `src/main.rs` dispatches `
 
 `crates/vosu-core/src/desktop/login.rs` owns the opt-in Linux graphical-session user unit, independently of daemon startup and settings persistence. It injects the existing `PathResolver` and a `CommandRunner`, writes only a vosu-marked unit, and invokes `systemctl --user` without a shell or `--now`. Runtime composition treats startup reconciliation errors as warnings; settings save must reconcile before publishing or persisting `START_AT_LOGIN`.
 
+On Windows, the same setting manages the single current-user `Run` value. The
+[optional installer](../decisions/0026-windows-installer-and-storage.md) invokes
+vosu to set it and the saved preference; its uninstaller removes only the
+registration for that executable. `vosu_sys::platform::Paths` selects portable
+or profile roots identically for daemon startup, `vosu logs`, and `vosux`.
+The updater uses the executable location independently of the selected data roots.
+
 Offset resolution is part of each discovered lazer instance lifecycle.
 `crates/vosu-osu-reader/src/offset_generator.rs` receives the exact PID and version. The loader
 first accepts a valid exact-instance cache entry, then matching embedded offsets,

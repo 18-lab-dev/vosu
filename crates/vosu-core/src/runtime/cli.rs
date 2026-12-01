@@ -8,7 +8,7 @@ use std::env;
 
 use super::Bundle;
 
-pub(super) const HELP_TEXT: &str = "Usage: vosu [OPTION]...\n       vosu logs [--follow] [-n N]\n       vosu x <plugin-id> <action> [json-args] [--detach] [--session <id>]\n\nOptions:\n  -h, --help     Print this help\n  -s, --setup    Authenticate and install supported Linux capabilities\n  -V, --version  Print the version\n  --update       Enable startup update check for this run (--update=true|false)\n  --no-update    Disable startup update check for this run\n  --onedrive     Bypass the Windows OneDrive folder guard (--onedrive=true|false)\n  --tool <dir>   Load a trusted development tool (repeatable)\n  --plugin <dir> Load a development plugin (repeatable; debug and prerelease builds).\n                 A process plugin runs only after you approve it on the dashboard\n\nLogs:\n  --follow      Follow live daemon logs (Ctrl-C to stop)\n  -n N          Print the last N lines (default: 50)\n";
+pub(super) const HELP_TEXT: &str = "Usage: vosu [OPTION]...\n       vosu logs [--follow] [-n N]\n       vosu x <plugin-id> <action> [json-args] [--detach] [--session <id>]\n\nOptions:\n  -h, --help     Print this help\n  -s, --setup    Authenticate and install supported Linux capabilities\n  -V, --version  Print the version\n  --update       Enable startup update check for this run (--update=true|false)\n  --no-update    Disable startup update check for this run\n  --onedrive     Hide the portable-data warning in OneDrive (--onedrive=true|false)\n  --tool <dir>   Load a trusted development tool (repeatable)\n  --plugin <dir> Load a development plugin (repeatable; debug and prerelease builds).\n                 A process plugin runs only after you approve it on the dashboard\n\nLogs:\n  --follow      Follow live daemon logs (Ctrl-C to stop)\n  -n N          Print the last N lines (default: 50)\n";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CliCommand {
@@ -22,6 +22,10 @@ pub(super) enum CliCommand {
     },
     #[cfg(target_os = "linux")]
     ProbeBackend(BackendProbe),
+    #[cfg(windows)]
+    InstallerLogin {
+        enable: bool,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -163,6 +167,14 @@ fn classify_argument(argument: &OsStr) -> ArgumentKind {
         Some("-h" | "--help") => ArgumentKind::Command(CliCommand::Help),
         Some("-s" | "--setup") => ArgumentKind::Command(CliCommand::Setup),
         Some("-V" | "--version") => ArgumentKind::Command(CliCommand::Version),
+        #[cfg(windows)]
+        Some("--installer-start-at-login") => {
+            ArgumentKind::Command(CliCommand::InstallerLogin { enable: true })
+        }
+        #[cfg(windows)]
+        Some("--installer-remove-login") => {
+            ArgumentKind::Command(CliCommand::InstallerLogin { enable: false })
+        }
         Some("-g" | "--generate-offsets") => ArgumentKind::InvalidCommand,
         #[cfg(target_os = "linux")]
         Some("--vosu-internal-probe-backend=ebpf") => {
@@ -262,7 +274,26 @@ pub(super) async fn run_command(command: CliCommand, bundle: &Bundle) -> io::Res
         }
         #[cfg(target_os = "linux")]
         CliCommand::ProbeBackend(backend) => run_backend_probe(backend, bundle),
+        #[cfg(windows)]
+        CliCommand::InstallerLogin { enable } => installer_login(bundle, enable).await,
     }
+}
+
+#[cfg(windows)]
+async fn installer_login(bundle: &Bundle, enable: bool) -> io::Result<()> {
+    if enable {
+        use vosu_sys::platform::{BuildChannel, Paths};
+        let channel = BuildChannel::from_version(bundle.version).map_err(io::Error::other)?;
+        let paths = Paths::system(channel)?;
+        paths.initialize()?;
+        let (config, _) =
+            super::config::initialize_startup_storage(bundle, &paths, channel).await?;
+        config.update(|config| config.start_at_login = true);
+        config.shutdown().await?;
+    }
+    tokio::task::spawn_blocking(move || crate::desktop::login::reconcile(enable))
+        .await
+        .map_err(io::Error::other)?
 }
 
 #[cfg(target_os = "linux")]

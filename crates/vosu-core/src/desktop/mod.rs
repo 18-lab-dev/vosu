@@ -14,8 +14,16 @@ pub const MANAGED_UPDATE_ERROR: &str = "vosu is managed by your package manager;
 pub fn externally_managed() -> bool {
     std::env::current_exe()
         .ok()
-        .and_then(|path| path.parent().map(directory_writable))
-        != Some(true)
+        .and_then(|path| path.parent().map(update_directory_restriction))
+        != Some(None)
+}
+
+pub(crate) fn update_directory_restriction(directory: &std::path::Path) -> Option<&'static str> {
+    #[cfg(windows)]
+    if vosu_sys::platform::windows_onedrive_contains(directory, |name| std::env::var_os(name)) {
+        return Some("Move the vosu executable out of OneDrive before updating");
+    }
+    (!directory_writable(directory)).then_some(MANAGED_UPDATE_ERROR)
 }
 
 pub fn directory_writable(directory: &std::path::Path) -> bool {
@@ -28,14 +36,9 @@ pub fn directory_writable(directory: &std::path::Path) -> bool {
         // SAFETY: path is a live NUL-terminated string; access does not retain it.
         unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        // Unlike readonly metadata, creation checks the current user's Windows ACL.
-        // NamedTempFile removes its file on drop, including the error paths.
-        tempfile::Builder::new()
-            .prefix(".vosu-write-probe-")
-            .tempfile_in(directory)
-            .is_ok()
+        vosu_sys::platform::windows_directory_writable(directory)
     }
 }
 

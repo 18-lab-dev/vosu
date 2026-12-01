@@ -10,8 +10,6 @@ use std::{
 };
 
 pub const ARCHIVE_WARNING: &str = "It appears you are running %vosu% from an archive. Please extract it to a folder before running.";
-pub const ONEDRIVE_WARNING: &str = "%vosu% cannot run from a OneDrive folder due to potential sync conflicts and performance issues.";
-pub const ONEDRIVE_MOVE_WARNING: &str = "Please move %vosu% to a different folder.";
 
 /// Startup-relevant environment captured once, before asynchronous work starts.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -20,7 +18,7 @@ pub struct EnvironmentSnapshot {
 }
 
 impl EnvironmentSnapshot {
-    pub const NAMES: [&'static str; 9] = [
+    pub const NAMES: [&'static str; 13] = [
         "VOSU_OSU_PATH",
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
@@ -28,6 +26,10 @@ impl EnvironmentSnapshot {
         "HOME",
         "TEMP",
         "OneDrive",
+        "OneDriveConsumer",
+        "OneDriveCommercial",
+        "APPDATA",
+        "LOCALAPPDATA",
         "NODE_ENV",
         "PATH",
     ];
@@ -72,7 +74,20 @@ impl StartupPlatform {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartupGuard {
     Archive,
-    OneDrive,
+}
+
+impl StartupGuard {
+    pub(crate) fn detect(
+        environment: &EnvironmentSnapshot,
+        platform: StartupPlatform,
+        program_path: &Path,
+    ) -> Option<Self> {
+        (platform == StartupPlatform::Windows
+            && environment.get("TEMP").is_some_and(|temp| {
+                vosu_sys::platform::windows_path_is_in(program_path.as_os_str(), temp)
+            }))
+        .then_some(Self::Archive)
+    }
 }
 
 /// The startup flags `App`/`StartupDecision` need: parsed from the osu!
@@ -102,22 +117,8 @@ impl StartupDecision {
         let update = flags.update.unwrap_or(config.enable_auto_update);
         let onedrive_bypass = flags.onedrive_bypass;
 
-        if platform == StartupPlatform::Windows {
-            if environment
-                .get("TEMP")
-                .filter(|value| !value.is_empty())
-                .is_some_and(|temp| os_starts_with(program_path.as_os_str(), temp))
-            {
-                return Self::Stop(StartupGuard::Archive);
-            }
-            if !onedrive_bypass
-                && environment
-                    .get("OneDrive")
-                    .filter(|value| !value.is_empty())
-                    .is_some_and(|one_drive| os_starts_with(program_path.as_os_str(), one_drive))
-            {
-                return Self::Stop(StartupGuard::OneDrive);
-            }
+        if let Some(guard) = StartupGuard::detect(environment, platform, program_path) {
+            return Self::Stop(guard);
         }
 
         Self::Run {
@@ -125,20 +126,6 @@ impl StartupDecision {
             onedrive_bypass,
         }
     }
-}
-
-fn os_starts_with(value: &OsStr, prefix: &OsStr) -> bool {
-    let value = value.to_string_lossy();
-    let prefix = prefix.to_string_lossy();
-    let components = |path: &str| {
-        path.split(['/', '\\'])
-            .filter(|component| !component.is_empty())
-            .map(str::to_ascii_lowercase)
-            .collect::<Vec<_>>()
-    };
-    let value = components(&value);
-    let prefix = components(&prefix);
-    value.len() >= prefix.len() && value.iter().zip(prefix.iter()).all(|(a, b)| a == b)
 }
 
 pub type HookFuture<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
@@ -202,11 +189,6 @@ impl<H: RuntimeHooks> App<H> {
             StartupDecision::Stop(StartupGuard::Archive) => {
                 self.hooks.warn(ARCHIVE_WARNING).await?;
                 return Ok(StartupOutcome::Guarded(StartupGuard::Archive));
-            }
-            StartupDecision::Stop(StartupGuard::OneDrive) => {
-                self.hooks.warn(ONEDRIVE_WARNING).await?;
-                self.hooks.warn(ONEDRIVE_MOVE_WARNING).await?;
-                return Ok(StartupOutcome::Guarded(StartupGuard::OneDrive));
             }
             StartupDecision::Run { update, .. } => {
                 self.hooks.apply_update_decision(update).await?;
@@ -350,15 +332,15 @@ mod tests {
 
     #[test]
     fn windows_path_prefix_is_component_aware_and_case_insensitive() {
-        assert!(os_starts_with(
+        assert!(vosu_sys::platform::windows_path_is_in(
             OsStr::new(r"C:\Users\ME\OneDrive\vosu.exe"),
             OsStr::new("c:/users/me/onedrive")
         ));
-        assert!(!os_starts_with(
+        assert!(!vosu_sys::platform::windows_path_is_in(
             OsStr::new(r"C:\Users\me\OneDriveCopy\vosu.exe"),
             OsStr::new("C:/Users/me/OneDrive")
         ));
-        assert!(!os_starts_with(
+        assert!(!vosu_sys::platform::windows_path_is_in(
             OsStr::new(r"C:\Users\me\OneDrive-old\vosu.exe"),
             OsStr::new("C:/Users/me/OneDrive")
         ));
@@ -385,36 +367,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn windows_onedrive_guard_has_exact_messages_and_true_bypass() {
+    async fn windows_onedrive_path_no_longer_blocks_runtime() {
         let env = environment(&[("OneDrive", "C:/Users/me/OneDrive")]);
         let path = PathBuf::from("C:/Users/me/OneDrive/vosu/vosu.exe");
-        let mut blocked = App::new(
+        let mut app = App::new(
             StartupFlags {
                 update: Some(true),
                 onedrive_bypass: false,
-            },
-            env.clone(),
-            path.clone(),
-            StartupPlatform::Windows,
-            Arc::new(Config::default()),
-            RecordingHooks::default(),
-        );
-        assert_eq!(
-            vosu_proptest::bounded!(blocked.run()).unwrap(),
-            StartupOutcome::Guarded(StartupGuard::OneDrive)
-        );
-        assert_eq!(
-            blocked.hooks().events,
-            [
-                format!("warn:{ONEDRIVE_WARNING}"),
-                format!("warn:{ONEDRIVE_MOVE_WARNING}")
-            ]
-        );
-
-        let mut bypassed = App::new(
-            StartupFlags {
-                update: Some(false),
-                onedrive_bypass: true,
             },
             env,
             path,
@@ -423,9 +382,9 @@ mod tests {
             RecordingHooks::default(),
         );
         assert_eq!(
-            vosu_proptest::bounded!(bypassed.run()).unwrap(),
+            vosu_proptest::bounded!(app.run()).unwrap(),
             StartupOutcome::Started
         );
-        assert_eq!(bypassed.hooks().events, ["update:false", "runtime"]);
+        assert_eq!(app.hooks().events, ["update:true", "runtime"]);
     }
 }

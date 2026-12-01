@@ -133,6 +133,7 @@ jobs:
     timeout-minutes: 60
     env:
       RELEASE_TAG: ${{ github.ref_name }}
+      SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -168,7 +169,7 @@ jobs:
       - name: Select signing mode
         shell: bash
         run: |
-          if [ -n "${{ vars.SIGNPATH_ORGANIZATION_ID }}" ]; then
+          if [ -n "$SIGNPATH_ORGANIZATION_ID" ]; then
             echo "SIGN_RELEASE=true" >> "$GITHUB_ENV"
             echo "RELEASE_BINARY=signed/vosu.exe" >> "$GITHUB_ENV"
           else
@@ -226,11 +227,54 @@ jobs:
           -Tag "$env:RELEASE_TAG"
           -RequireSignature:($env:SIGN_RELEASE -eq 'true')
 
-      - name: Upload Windows release archive
+      - name: Build per-user Windows installer
+        shell: pwsh
+        run: |
+          $compiler = ./scripts/install-inno-setup.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'vosu-inno')
+          python scripts/package-release.py package-installer --tag "$env:RELEASE_TAG" --binary "$env:RELEASE_BINARY" --iscc "$compiler" --output installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = Get-Item installer/vosu-*-x86_64-pc-windows-msvc-setup.exe
+          "SETUP_NAME=$($setup.Name)" >> $env:GITHUB_ENV
+          if ($env:SIGN_RELEASE -eq 'true') {
+            New-Item -ItemType Directory -Path unsigned-setup | Out-Null
+            Copy-Item -LiteralPath $setup.FullName -Destination unsigned-setup/vosu-setup.exe
+          }
+
+      - name: Upload unsigned installer for SignPath
+        id: upload-unsigned-setup
+        if: env.SIGN_RELEASE == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: unsigned-vosu-setup-${{ github.ref_name }}
+          path: unsigned-setup/vosu-setup.exe
+          if-no-files-found: error
+
+      - name: Submit tagged installer to SignPath
+        if: env.SIGN_RELEASE == 'true'
+        uses: signpath/github-action-submit-signing-request@b9d91eadd323de506c0c81cf0c7fe7438f3360fd # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: vosu
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: windows-installer
+          github-artifact-id: ${{ steps.upload-unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-setup
+
+      - name: Stage and verify Windows installer
+        shell: pwsh
+        run: |
+          $signed = $env:SIGN_RELEASE -eq 'true'
+          $setup = if ($signed) { 'signed-setup/vosu-setup.exe' } else { "installer/$env:SETUP_NAME" }
+          ./scripts/verify-windows-release.ps1 -Binary $setup -Tag "$env:RELEASE_TAG" -Installer -RequireSignature:$signed
+          Copy-Item -LiteralPath $setup -Destination "dist/$env:SETUP_NAME"
+
+      - name: Upload Windows release assets
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-windows
-          path: dist/vosu-windows-${{ github.ref_name }}.zip
+          path: dist/*
           if-no-files-found: error
 
   install-linux:
@@ -312,6 +356,7 @@ jobs:
           python scripts/package-release.py verify-set
           --tag "$RELEASE_TAG"
           --directory dist
+          --checksums dist/SHA256SUMS
 
       - name: Verify day-0 ecosystem readiness and candidate evidence
         run: >-
@@ -348,8 +393,10 @@ jobs:
           body_path: release-notes.md
           files: |
             dist/vosu-windows-${{ github.ref_name }}.zip
+            dist/vosu-*-x86_64-pc-windows-msvc-setup.exe
             dist/vosu-linux-${{ github.ref_name }}.zip
             dist/*.deb
             dist/*.rpm
             dist/*.pkg.tar.zst
             dist/vosu_plugin.h
+            dist/SHA256SUMS

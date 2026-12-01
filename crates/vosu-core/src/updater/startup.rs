@@ -102,8 +102,8 @@ where
 }
 
 /// Dispatch only token-bound internal updater roles. Ordinary startup is
-/// deliberately side-effect free so archive/OneDrive guards can run before an
-/// abandoned transaction mutates the installed executable.
+/// deliberately side-effect free; ordinary startup checks the executable
+/// location before an abandoned transaction can mutate the installed executable.
 pub fn dispatch_startup_role<I, P>(
     arguments: I,
     platform: &P,
@@ -134,7 +134,7 @@ pub fn recover_startup_update<P: UpdatePlatform>(
 ) -> Result<Option<RecoveryAction>, UpdateError> {
     // Package-owned directories cannot be repaired by this user. Ordinary
     // telemetry startup must not depend on mutating the updater's records.
-    if !crate::desktop::directory_writable(program_dir) {
+    if crate::desktop::update_directory_restriction(program_dir).is_some() {
         return Ok(None);
     }
     let record = program_dir.join(INSTALL_RECORD_NAME);

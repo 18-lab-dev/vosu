@@ -215,8 +215,8 @@ impl UpdaterHandoff for RuntimeUpdater {
         major_consent: bool,
     ) -> crate::server::routes::ProviderFuture<'_, Result<UpdateRouteResult, String>> {
         Box::pin(async move {
-            if !crate::desktop::directory_writable(&self.program_dir) {
-                return Err(crate::desktop::MANAGED_UPDATE_ERROR.to_owned());
+            if let Some(reason) = crate::desktop::update_directory_restriction(&self.program_dir) {
+                return Err(reason.to_owned());
             }
             let client = self.client.clone();
             let cancel = self.shutdown.child_token();
@@ -266,7 +266,7 @@ impl UpdaterHandoff for RuntimeUpdater {
         Result<crate::server::service::UpdateCheckRouteResult, String>,
     > {
         Box::pin(async move {
-            if !crate::desktop::directory_writable(&self.program_dir) {
+            if crate::desktop::update_directory_restriction(&self.program_dir).is_some() {
                 return Ok(crate::server::service::UpdateCheckRouteResult::ManagedExternally);
             }
             let client = self.client.clone();
@@ -313,8 +313,8 @@ impl UpdaterHandoff for RuntimeUpdater {
 
     fn clear_quarantine(&self) -> crate::server::routes::ProviderFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            if !crate::desktop::directory_writable(&self.program_dir) {
-                return Err(crate::desktop::MANAGED_UPDATE_ERROR.to_owned());
+            if let Some(reason) = crate::desktop::update_directory_restriction(&self.program_dir) {
+                return Err(reason.to_owned());
             }
             let program_dir = self.program_dir.clone();
             tokio::task::spawn_blocking(move || crate::updater::clear_quarantine(&program_dir))

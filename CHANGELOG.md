@@ -11,6 +11,10 @@ All notable user-visible changes to vosu are documented here. Older sections are
   `DEV_TOOL_ORIGINS` in `vosu.toml`. A new
   [Hello plugin](examples/plugins/hello-plugin/) demonstrates building,
   loading, configuring and checking a native plugin.
+- Windows offers an optional per-user installer with a Start Menu shortcut and
+  Start at login. A fresh copy in OneDrive or in a read-only folder uses Windows
+  profile storage; existing portable data stays in place. Installed copies
+  still update automatically from the portable ZIP.
 - Stable upgrades can review official 1.x replacements from the migration
   banner. Check the catalogs, then review and confirm the usual install plan.
   Supported legacy data and settings transfer before the new plugin starts;

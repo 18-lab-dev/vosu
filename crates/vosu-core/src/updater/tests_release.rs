@@ -77,6 +77,26 @@
     }
 
     #[test]
+    fn windows_installer_is_never_selected_for_self_update() {
+        let current = Version::new(2, 0, 0);
+        let installer = asset(
+            "vosu-2.0.1-x86_64-pc-windows-msvc-setup.exe",
+            &format!("sha256:{HASH}"),
+        );
+        assert_eq!(
+            parse_latest_release(&release("v2.0.1", "", &installer), &current, "windows", false)
+                .unwrap(),
+            ReleaseDecision::NoFiles
+        );
+        let zip = "vosu-windows-v2.0.1.zip";
+        let assets = format!("{installer},{}", asset(zip, &format!("sha256:{HASH}")));
+        let decision =
+            parse_latest_release(&release("v2.0.1", "", &assets), &current, "windows", false)
+                .unwrap();
+        assert!(matches!(decision, ReleaseDecision::Update(update) if update.asset_name == zip));
+    }
+
+    #[test]
     fn major_release_is_reported_not_validated_without_consent_and_installable_with_it() {
         let current = Version::new(1, 2, 3);
         let good = asset("vosu-linux-v2.0.0.zip", &format!("sha256:{HASH}"));

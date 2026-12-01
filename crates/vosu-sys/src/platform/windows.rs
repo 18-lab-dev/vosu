@@ -1,6 +1,5 @@
 //! Windows-native platform integration.
 
-use super::PathResolver;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -21,17 +20,6 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 const STAGE_PREFIX: &str = ".vosu-atomic-";
-
-pub(super) fn platform_roots(
-    _resolver: &impl PathResolver,
-    program: &Path,
-) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
-    Ok((
-        program.to_path_buf(),
-        program.to_path_buf(),
-        program.join(".cache"),
-    ))
-}
 
 /// Stable identity of an open file, including across renames.
 pub(super) fn file_identity(file: &File) -> io::Result<(u64, u64)> {
@@ -535,18 +523,18 @@ fn sync_windows_start_at_login_in_subkey(
     enabled: bool,
     executable: &Path,
 ) -> io::Result<()> {
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCreateKeyExW,
-        RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+        RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
 
     let subkey_wide = wide_str(subkey);
     let value_wide = wide_str(RUN_VALUE_NAME);
+    let command_wide = format_windows_run_command(executable)?;
+    let byte_len = u32::try_from(command_wide.len() * std::mem::size_of::<u16>())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "executable path too long"))?;
     if enabled {
-        let command_wide = format_windows_run_command(executable)?;
-        let byte_len = u32::try_from(command_wide.len() * std::mem::size_of::<u16>())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "executable path too long"))?;
         let mut raw_key: HKEY = std::ptr::null_mut();
         // SAFETY: `subkey_wide` is NUL-terminated UTF-16; optional class and
         // security pointers are null; `raw_key` receives the opened handle.
@@ -593,7 +581,7 @@ fn sync_windows_start_at_login_in_subkey(
                 HKEY_CURRENT_USER,
                 subkey_wide.as_ptr(),
                 0,
-                KEY_SET_VALUE,
+                KEY_QUERY_VALUE | KEY_SET_VALUE,
                 &mut raw_key,
             )
         };
@@ -604,6 +592,32 @@ fn sync_windows_start_at_login_in_subkey(
             return Err(io::Error::from_raw_os_error(status as i32));
         }
         let key = RegKey(raw_key);
+        // The installer and Settings must not remove a value left by another
+        // executable. Query into an exact-length buffer; longer values cannot match.
+        let mut existing = vec![0_u16; command_wide.len()];
+        let mut existing_len = byte_len;
+        let mut kind = 0;
+        // SAFETY: key is live, value_wide is NUL-terminated, and the length
+        // initially describes the entire writable existing buffer.
+        let status = unsafe {
+            RegQueryValueExW(
+                key.0,
+                value_wide.as_ptr(),
+                std::ptr::null(),
+                &mut kind,
+                existing.as_mut_ptr().cast::<u8>(),
+                &mut existing_len,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND || status == ERROR_MORE_DATA {
+            return Ok(());
+        }
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        if kind != REG_SZ || existing_len != byte_len || existing != command_wide {
+            return Ok(());
+        }
         // SAFETY: `key.0` is a live HKCU handle opened with `KEY_SET_VALUE` and
         // `value_wide` is NUL-terminated UTF-16.
         let status = unsafe { RegDeleteValueW(key.0, value_wide.as_ptr()) };

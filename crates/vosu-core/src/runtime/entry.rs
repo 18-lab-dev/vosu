@@ -75,11 +75,15 @@ async fn run_daemon(
         launch: env::current_dir()?,
         environment: &environment,
     };
+    // An archive extraction must not create storage or start update recovery.
+    if let Some(guard) = resolver.executable.parent().and_then(|program| {
+        crate::app::StartupGuard::detect(&environment, StartupPlatform::CURRENT, program)
+    }) {
+        eprintln!("{}", startup_guard_dialog_message(guard, None));
+        return Ok(DaemonExit::Guarded(guard));
+    }
     let channel =
         vosu_sys::platform::BuildChannel::from_version(bundle.version).map_err(io::Error::other)?;
-    let paths = Paths::resolve(&resolver, channel)?;
-    paths.initialize()?;
-    *logs_dir_out = Some(crate::logging::logs_dir(&paths));
     let role = dispatch_startup_role(raw_args, &NativePlatform)
         .map_err(|error| io::Error::other(error.to_string()))?;
     let ordinary_role = matches!(role, StartupDispatch::Ordinary { .. });
@@ -90,8 +94,24 @@ async fn run_daemon(
             Some(readiness)
         }
     };
+    let paths = Paths::resolve(&resolver, channel)?;
+    #[cfg(windows)]
+    let windows_storage_notice = ordinary_role
+        .then(|| super::startup::windows_storage_notice(&paths, startup_flags.onedrive_bypass))
+        .flatten();
+    let storage_error = |error: io::Error| {
+        #[cfg(windows)]
+        if let Some(notice) = &windows_storage_notice {
+            return io::Error::new(error.kind(), format!("{notice}\n{error}"));
+        }
+        error
+    };
+    paths.initialize().map_err(storage_error)?;
+    *logs_dir_out = Some(crate::logging::logs_dir(&paths));
     let (config, settings_store) =
-        super::config::initialize_startup_storage(bundle, &paths, channel).await?;
+        super::config::initialize_startup_storage(bundle, &paths, channel)
+            .await
+            .map_err(storage_error)?;
     let config = Arc::new(config);
     // Read once: a live edit of ENABLE_DASHBOARD needs a restart.
     let dashboard = !dashboard_forced_off && config.current().enable_dashboard;
@@ -124,7 +144,7 @@ async fn run_daemon(
     let mut recovery_warning = None;
     let mut updater_warning = None;
     if ordinary_role
-        && crate::desktop::directory_writable(paths.program())
+        && crate::desktop::update_directory_restriction(paths.program()).is_none()
         && matches!(startup_decision, StartupDecision::Run { .. })
     {
         match recover_startup_update(paths.program(), &NativePlatform) {
@@ -175,6 +195,10 @@ async fn run_daemon(
         ));
     }
     logger.info("Starting %vosu%");
+    #[cfg(windows)]
+    if let Some(notice) = &windows_storage_notice {
+        logger.info(notice.clone());
+    }
     #[cfg(target_os = "linux")]
     let capability_warning = if ordinary_role {
         vosu_sys::platform::cap_sys_ptrace_warning(&resolver.executable)
@@ -248,6 +272,8 @@ async fn run_daemon(
         update_handed_off: AtomicBool::new(false),
         update_notice: Arc::new(parking_lot::RwLock::new(None)),
         capability_warning,
+        #[cfg(windows)]
+        windows_storage_notice,
         updater_warning: Arc::new(parking_lot::RwLock::new(updater_warning)),
         migration_summary: Arc::default(),
         startup_ready,
@@ -315,10 +341,8 @@ mod tests {
             onedrive_bypass: false,
         };
         let archive = StartupDecision::Stop(StartupGuard::Archive);
-        let onedrive = StartupDecision::Stop(StartupGuard::OneDrive);
         assert!(startup_allows_login_reconcile(true, &run));
         assert!(!startup_allows_login_reconcile(false, &run));
         assert!(!startup_allows_login_reconcile(true, &archive));
-        assert!(!startup_allows_login_reconcile(true, &onedrive));
     }
 }

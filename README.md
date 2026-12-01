@@ -57,7 +57,28 @@ The current release is **1.2.5**. Download `vosu-linux-v1.2.5.zip` or `vosu-wind
 3. Run `./vosu` on Linux or `vosu.exe` on Windows.
 4. Open <http://127.0.0.1:24051/>. By default, vosu opens the dashboard after startup. Overlay URLs stay on port **24050**, preserving their browser storage.
 
-Do not run the Windows executable directly from an archive or a OneDrive-controlled directory. The updater cannot provide safe replacement and rollback in those locations. Windows executables are unsigned, so Windows SmartScreen may warn before the first launch.
+On Windows, extract the ZIP before running `vosu.exe`. SmartScreen may warn
+about unsigned releases. For 2.0 Windows storage and updates, see below.
+
+### Windows installer
+
+For vosu 2.0, you can download `vosu-<version>-x86_64-pc-windows-msvc-setup.exe`
+from the matching [release](https://github.com/18-lab-dev/vosu/releases) instead
+of the ZIP. Setup installs for your account under `%LOCALAPPDATA%\Programs\vosu`
+without elevation and adds a Start Menu shortcut. **Start vosu when I sign in**
+is optional; you can change it later in **Settings → General → Start at login**.
+The release's `SHA256SUMS` lists the installer and portable ZIP digests.
+
+An ordinary writable ZIP copy stores its data next to `vosu.exe`. The
+installer, or a fresh ZIP copy in a read-only directory or a configured
+personal or work OneDrive folder, uses your [Windows profile roots](#windows).
+When vosu falls back to the profile, it shows the chosen config and data
+locations once at startup and logs them. If portable state already exists
+beside the executable (including a `prerelease` layout), it wins: nothing
+is moved or deleted. vosu warns if that folder is in OneDrive or is not
+writable; in a read-only folder you may need to move the executable and data
+together to save changes. `--onedrive` hides the portable-data OneDrive notice,
+not the storage or update policy.
 
 ### Linux packages
 
@@ -165,13 +186,19 @@ For a later manual upgrade, stop vosu, replace the executable and `LICENSE` with
 
 If the current user cannot write the executable's directory, vosu treats the install as externally managed on both Linux and Windows. Startup skips update checking and recovery, **Automatic updates** is disabled with an explanation, and `POST /api/runUpdates` returns the usual updater-error HTTP 200 JSON response: `{"error":"vosu is managed by your package manager; update it there"}`. Update these installs through their package manager instead.
 
+Windows 2.0 also skips self-update and recovery for OneDrive executables.
+Move the executable and any portable data outside OneDrive to update. A
+per-user installer copy self-updates in place from the **portable ZIP** just
+like a writable portable copy; vosu never runs the Setup EXE to update itself.
+
 A newer stable release whose major version is greater than the running build's (for example 1.x running against a published 2.0.0) is never installed automatically, by startup or by an ordinary `POST /api/runUpdates` request: it is only reported, as `{"status":"majorAvailable","version":"2.0.0","releaseUrl":"..."}`, with the version and a link to its release page. The dashboard shows it distinctly and only installs it after you tick a confirmation box; `POST /api/runUpdates` then needs `{"consent":true}` in its JSON body, otherwise it refuses with the same `majorAvailable` response instead of installing. Same-major updates are unaffected and need no consent field.
 
 ### Uninstall
 
 Quit vosu from its tray icon first. On Linux, turn off **Settings → General → Start at login** if you enabled it; otherwise run `systemctl --user disable vosu.service` and delete `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/vosu.service`.
 
-- **Portable archive or manual per-user install:** delete the executable and `LICENSE`, or the whole directory you extracted. On Windows that directory also holds the configuration, overlays, settings, logs, and cache, so deleting it removes everything.
+- **Windows installer:** use **Settings → Apps → Installed apps → vosu → Uninstall**. Setup removes its program files, shortcut and its own Start at login entry; your profile configuration, overlays, logs and cache remain.
+- **Portable archive or manual per-user install:** delete the executable and `LICENSE`. Delete the extraction directory only if you also want to remove any Windows portable data stored there.
 - **Linux packages:** `sudo apt remove vosu`, `sudo dnf remove vosu`, or `sudo pacman -R vosu`. Source AUR installs: `sudo pacman -R vosu-git`.
 - **Linux user data:** packages and portable installs leave your data in place. Delete `${XDG_CONFIG_HOME:-$HOME/.config}/vosu`, `${XDG_DATA_HOME:-$HOME/.local/share}/vosu`, and `${XDG_CACHE_HOME:-$HOME/.cache}/vosu` to remove configuration, overlays, logs, and caches.
 
@@ -182,7 +209,7 @@ signed through SignPath.
 
 ## Code signing policy
 
-Windows release executables are signed through SignPath once SignPath Foundation approves the project; until then they are unsigned, and each release's notes state which applies. Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). The [code signing policy](CODE_SIGNING_POLICY.md) lists team roles, what is signed, and how each signing request is approved.
+Windows release executables and installers are signed through SignPath once SignPath Foundation approves the project; until then they are unsigned, and each release's notes state which applies. Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). The [code signing policy](CODE_SIGNING_POLICY.md) lists team roles, what is signed, and how each signing request is approved.
 -->
 
 ## Privacy
@@ -266,7 +293,7 @@ runtime files; Windows hard-links them when possible and copies them otherwise.
 Offset caches now live in the bundled osu! plugin's data directory:
 
 - Linux: `${XDG_DATA_HOME:-$HOME/.local/share}/vosu/plugins/vosu.osu/offsets`.
-- Windows: `plugins\vosu.osu\offsets` under the portable executable directory.
+- Windows: `<data>\plugins\vosu.osu\offsets` under the [selected Windows data root](#windows).
 
 vosu does not migrate the former platform-cache `offsets` directory. Existing
 files stay untouched; when embedded offsets do not match, the first load of
@@ -477,16 +504,18 @@ The daemon follows XDG directories and appends `vosu`:
 
 ### Windows
 
-The directory containing `vosu.exe` is the program, configuration, and data root:
+The [Windows installer and fallback rule](#windows-installer) choose either
+the portable or profile layout. The executable stays in its program directory
+in either case. Prereleases add `prerelease\` beneath each root.
 
-| Data | Path |
-| --- | --- |
-| Configuration | `<program>/vosu.toml` |
-| Counters | `<program>/static/` |
-| Counter schema | `<program>/static/<counter>/settings.schema.toml` |
-| Counter values | `<program>/settings/<counter>.settings.values.toml` |
-| Cache | `<program>/.cache/` |
-| Logs | Runtime log directory below the program location |
+| Root | Portable | Profile |
+| --- | --- | --- |
+| Configuration | Directory containing `vosu.exe` | `%APPDATA%\vosu` |
+| Data | Directory containing `vosu.exe` | `%LOCALAPPDATA%\vosu` |
+| Cache | `.cache\` beside `vosu.exe` | `%LOCALAPPDATA%\vosu\cache` |
+
+The configuration is `<config>\vosu.toml` and counter values are in
+`<config>\settings\`. Overlays and logs are in `<data>\static\` and `<data>\logs\`.
 
 An absolute `vosu.overlayhost` `static_folder_path` setting is used as written. A custom relative path is resolved from the launch directory. An empty/default value (and migrated `./static` or `.\static`) maps to `<data>/static`.
 
@@ -577,7 +606,7 @@ See the [removed-route migration guide](docs/v2/migration-from-1x.md#overlays-th
 
 The dashboard at `/` discovers counters recursively below the static root. A counter normally contains `index.html`. `metadata.txt` can set `Name`, `Author`, `AuthorLinks` (comma-separated), `Version`, and `Resolution` (`WxH`); other keys are ignored. An immediate `ignore.txt` excludes its directory from discovery, and directories named `node_modules` are never traversed. Mutation APIs accept counter names containing one normal path component.
 
-On Linux, **Settings → General → Start at login** manages a marked user unit at `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/vosu.service`. Enabling records the current executable path and enables the unit for the next graphical session; it does not start another daemon now. Disabling removes only a unit written by vosu and does not stop the current daemon. An existing unrelated unit is never overwritten. Failed service changes leave the saved setting unchanged and report an error in the dashboard. The unit follows `graphical-session.target` so the tray has the desktop session's bus and display. This setting is hidden on Windows.
+**Settings → General → Start at login** opts in to starting vosu at the next sign-in; it does not start or stop a daemon now. On Linux, vosu manages its own marked user unit at `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/vosu.service`, following `graphical-session.target`; it will not overwrite an unrelated unit. On Windows the setting uses the current user's `HKCU` Run entry for vosu. Disabling it removes the entry only if it points at this copy. Failed dashboard changes leave the saved setting unchanged and report an error.
 
 Discovery accepts at most 4096 named metadata/index files; each `metadata.txt` must be a regular file no larger than 64 KiB. Counter installation admits four concurrent jobs across static-root reloads; additional requests receive HTTP 429. Shutdown cancels and joins admitted jobs even when their initiating HTTP client disconnects.
 
@@ -901,8 +930,7 @@ Keys work remotely only for peers allowed by `ALLOWED_IPS`; they never bypass th
 peer policy. API keys persist across restarts; the loopback broker token rotates
 on every daemon start. Both authorize only their documented scoped HTTP writes.
 
-The config root holds `api-keys.toml`: `${XDG_CONFIG_HOME:-$HOME/.config}/vosu/`
-on Linux, the program directory on Windows. It contains SHA-256 hashes, not
+The [config root](#files-and-migration) holds `api-keys.toml`. It contains SHA-256 hashes, not
 recoverable secrets, and public metadata (name, scopes, short prefix, creation
 and last-use timestamps). Unix files are created 0600 and atomically replaced;
 Windows inherits directory ACLs. At most 64 keys exist. Last-use persistence is

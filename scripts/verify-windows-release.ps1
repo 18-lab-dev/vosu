@@ -5,6 +5,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Tag,
 
+    [switch]$Installer,
+
     # Common name of the certificate SignPath Foundation issues for open-source
     # projects; any other valid signer means the wrong certificate was used.
     [string]$ExpectedSigner = "SignPath Foundation",
@@ -60,17 +62,29 @@ public static class VosuWindowsResources
 '@
 
 $versionInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($binaryPath)
-# Issue #6: match the approved copyright and empty company field in build.rs.
-$expectedFields = @{
-    FileVersion = $expectedVersion
-    ProductVersion = $expectedVersion
-    ProductName = "vosu"
-    CompanyName = ""
-    LegalCopyright = 'Copyright (c) 2026 18-LAB'
-    FileDescription = "vosu Rust daemon"
+if ($Installer) {
+    $expectedFields = @{
+        ProductName = "vosu"
+        ProductVersion = $Tag.Substring(1)
+    }
+}
+else {
+    # Issue #6: match the approved copyright and empty company field in build.rs.
+    $expectedFields = @{
+        FileVersion = $expectedVersion
+        ProductVersion = $expectedVersion
+        ProductName = "vosu"
+        CompanyName = ""
+        LegalCopyright = 'Copyright (c) 2026 18-LAB'
+        FileDescription = "vosu Rust daemon"
+    }
 }
 foreach ($field in $expectedFields.Keys) {
     $actual = $versionInfo.$field
+    if ($Installer) {
+        # Inno Setup space-pads its fixed-width resource strings.
+        $actual = $actual.TrimEnd()
+    }
     if ($actual -ne $expectedFields[$field]) {
         throw "$field mismatch: expected '$($expectedFields[$field])', got '$actual'"
     }
@@ -93,34 +107,36 @@ foreach ($field in $expectedNumericParts.Keys) {
     }
 }
 
-[uint32]$ignored = 0
-$resourceSize = [VosuWindowsResources]::GetFileVersionInfoSizeW($binaryPath, [ref]$ignored)
-if ($resourceSize -eq 0) {
-    throw "Executable has no version resource"
-}
-$resource = [byte[]]::new($resourceSize)
-if (-not [VosuWindowsResources]::GetFileVersionInfoW(
-    $binaryPath, 0, $resourceSize, $resource)) {
-    throw "Unable to read executable version resource"
-}
-[IntPtr]$translations = [IntPtr]::Zero
-[uint32]$translationBytes = 0
-if (-not [VosuWindowsResources]::VerQueryValueW(
-    $resource, "\VarFileInfo\Translation", [ref]$translations, [ref]$translationBytes)) {
-    throw "Version resource has no translation table"
-}
-
-$hasRequiredTranslation = $false
-for ($offset = 0; $offset + 3 -lt $translationBytes; $offset += 4) {
-    $language = [uint16][Runtime.InteropServices.Marshal]::ReadInt16($translations, $offset)
-    $codepage = [uint16][Runtime.InteropServices.Marshal]::ReadInt16($translations, $offset + 2)
-    if ($language -eq 1033 -and $codepage -eq 1200) {
-        $hasRequiredTranslation = $true
-        break
+if (-not $Installer) {
+    [uint32]$ignored = 0
+    $resourceSize = [VosuWindowsResources]::GetFileVersionInfoSizeW($binaryPath, [ref]$ignored)
+    if ($resourceSize -eq 0) {
+        throw "Executable has no version resource"
     }
-}
-if (-not $hasRequiredTranslation) {
-    throw "Version resource lacks language 1033/codepage 1200"
+    $resource = [byte[]]::new($resourceSize)
+    if (-not [VosuWindowsResources]::GetFileVersionInfoW(
+        $binaryPath, 0, $resourceSize, $resource)) {
+        throw "Unable to read executable version resource"
+    }
+    [IntPtr]$translations = [IntPtr]::Zero
+    [uint32]$translationBytes = 0
+    if (-not [VosuWindowsResources]::VerQueryValueW(
+        $resource, "\VarFileInfo\Translation", [ref]$translations, [ref]$translationBytes)) {
+        throw "Version resource has no translation table"
+    }
+
+    $hasRequiredTranslation = $false
+    for ($offset = 0; $offset + 3 -lt $translationBytes; $offset += 4) {
+        $language = [uint16][Runtime.InteropServices.Marshal]::ReadInt16($translations, $offset)
+        $codepage = [uint16][Runtime.InteropServices.Marshal]::ReadInt16($translations, $offset + 2)
+        if ($language -eq 1033 -and $codepage -eq 1200) {
+            $hasRequiredTranslation = $true
+            break
+        }
+    }
+    if (-not $hasRequiredTranslation) {
+        throw "Version resource lacks language 1033/codepage 1200"
+    }
 }
 
 $largeIcon = [IntPtr[]]::new(1)
