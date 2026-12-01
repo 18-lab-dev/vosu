@@ -163,11 +163,11 @@ pub fn windows_directory_writable(directory: &Path) -> bool {
 /// Check Windows' normal, personal and organization OneDrive environment roots.
 pub fn windows_onedrive_contains(
     directory: &Path,
-    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> bool {
     ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]
         .into_iter()
-        .filter_map(|name| lookup(name))
+        .filter_map(lookup)
         .any(|root| super::windows_path_is_in(directory.as_os_str(), &root))
 }
 
