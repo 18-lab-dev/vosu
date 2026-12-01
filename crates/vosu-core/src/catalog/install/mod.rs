@@ -38,11 +38,12 @@ mod tests_prepare;
 pub(in crate::catalog) use commit::FaultPoint;
 pub(in crate::catalog) use commit::{Faults, commit_removal};
 pub use download::{DownloadFuture, PackageTransport, PublicPackageTransport};
+pub(in crate::catalog) use installed::publish_records;
+pub(crate) use installed::read_manifest;
 pub use installed::{
     InstalledDocument, InstalledFor, InstalledKind, InstalledRecord, InstalledStore, MAX_RECORDS,
     RECORDS_FILE,
 };
-pub(in crate::catalog) use installed::{publish_records, read_manifest};
 pub use preflight::MAX_PACKAGE_ENTRIES;
 pub use recovery::{JOURNAL_FILE, Resolution, recover};
 
@@ -178,6 +179,12 @@ pub enum InstallError {
     Migration(String),
     #[error("the official migration intent changed; refresh the catalogs and review a new plan")]
     MigrationIntentChanged,
+    #[error("official replacement recovery for {id}: {message}")]
+    MigrationRecovery {
+        kind: InstalledKind,
+        id: String,
+        message: String,
+    },
     #[cfg(test)]
     #[error("simulated crash")]
     SimulatedCrash,
@@ -251,7 +258,11 @@ pub trait MigrationHandoff: Send + Sync {
     ) -> Result<(Option<LegacyReplacement>, Vec<LegacyReplacement>), InstallError>;
     fn prepare(&self, replacement: &LegacyReplacement, generation: u64)
     -> Result<(), InstallError>;
-    fn recover(&self, installed: &InstalledDocument) -> Result<(), InstallError>;
+    fn recover(
+        &self,
+        layout: &InstallLayout,
+        installed: &InstalledDocument,
+    ) -> Result<(), InstallError>;
     fn transfer(
         &self,
         layout: &InstallLayout,
@@ -378,32 +389,28 @@ impl InstallExecutor {
     /// before discovery starts and before any catalog operation can run.
     pub async fn load_committed(&self) -> Vec<LoadReport> {
         let layout = self.shared.store.layout().clone();
-        let installed = self.shared.store.snapshot();
-        let records = installed.records.clone();
+        let installed = Arc::new(self.shared.store.snapshot());
         let recovery = if self.shared.handoff.migration().is_some() {
             let handoff = Arc::clone(&self.shared.handoff);
+            let layout = layout.clone();
+            let installed = Arc::clone(&installed);
             tokio::task::spawn_blocking(move || {
                 handoff
                     .migration()
-                    .map_or(Ok(()), |migration| migration.recover(&installed))
+                    .map_or(Ok(()), |migration| migration.recover(&layout, &installed))
             })
             .await
             .unwrap_or(Err(InstallError::Worker))
         } else {
             Ok(())
         };
-        let reports = if let Err(error) = recovery {
-            records
-                .into_iter()
-                .map(|record| LoadReport {
-                    kind: record.kind,
-                    id: record.id,
-                    status: LoadStatus::Failed(error.to_string()),
-                })
-                .collect()
-        } else {
-            hand_off(&self.shared, &layout, &records).await
-        };
+        let reports = hand_off(
+            &self.shared,
+            &layout,
+            &installed.records,
+            recovery.as_ref().err(),
+        )
+        .await;
         self.shared
             .reports
             .lock()
@@ -485,7 +492,7 @@ async fn execute(
     tokio::task::spawn_blocking(move || {
         recover(&recovered)?;
         if let Some(migration) = shared_for_recovery.handoff.migration() {
-            migration.recover(&shared_for_recovery.store.snapshot())?;
+            migration.recover(&recovered, &shared_for_recovery.store.snapshot())?;
         }
         Ok::<_, InstallError>(())
     })
@@ -518,7 +525,7 @@ async fn execute(
     let store = Arc::clone(&shared.store);
     let faults = *shared.faults.lock().unwrap_or_else(PoisonError::into_inner);
     let handoff = Arc::clone(&shared.handoff);
-    let committed = tokio::task::spawn_blocking(move || {
+    let (committed, migration_result) = tokio::task::spawn_blocking(move || {
         let migration = handoff.migration();
         let (replacement, completed) = match migration {
             Some(migration) => migration.replacements(&plan)?,
@@ -535,14 +542,11 @@ async fn execute(
             prepared,
             &approvals,
             faults,
-            |record, old, updating| {
+            |record, old| {
                 replacement
                     .as_ref()
                     .is_some_and(|active| active.matches(record, old))
-                    || (updating
-                        && completed
-                            .iter()
-                            .any(|old_install| old_install.matches(record, old)))
+                    || completed.iter().any(|old_install| old_install.matches(record, old))
             },
             |next| {
                 for record in next.iter().rev() {
@@ -565,14 +569,14 @@ async fn execute(
         );
         match result {
             Ok(committed) => {
-                let migration_result =
-                    migration.map_or(Ok(()), |migration| migration.recover(&committed.document));
+                let migration_result = migration.map_or(Ok(()), |migration| {
+                    migration.recover(store.layout(), &committed.document)
+                });
                 store.published(committed.document);
                 for (id, _) in stopped {
                     handoff.forget_process(&id);
                 }
-                migration_result?;
-                Ok(committed.records)
+                Ok((committed.records, migration_result))
             }
             Err(error) => {
                 #[cfg(test)]
@@ -580,13 +584,16 @@ async fn execute(
                     return Err(error);
                 }
                 if !matches!(error, InstallError::RecoveryRequired) {
-                    if let Some(migration) = migration {
-                        migration.recover(&current)?;
-                    }
+                    let recovery = migration.map_or(Ok(()), |migration| {
+                        migration.recover(store.layout(), &current)
+                    });
                     for (id, resume) in stopped.iter().rev() {
                         if *resume {
                             handoff.resume_process(id);
                         }
+                    }
+                    if let Err(recovery) = recovery {
+                        tracing::warn!(%recovery, "could not recover the migration journal after install rollback");
                     }
                 }
                 Err(error)
@@ -597,7 +604,7 @@ async fn execute(
     .map_err(|_| InstallError::Worker)??;
     shared.handoff.installed_changed();
     operation.progress("loading", "");
-    let reports = hand_off(shared, &layout, &committed).await;
+    let reports = hand_off(shared, &layout, &committed, migration_result.as_ref().err()).await;
     merge_reports(
         &mut shared
             .reports
@@ -605,7 +612,7 @@ async fn execute(
             .unwrap_or_else(PoisonError::into_inner),
         reports,
     );
-    Ok(())
+    migration_result
 }
 
 fn merge_reports(existing: &mut Vec<LoadReport>, incoming: Vec<LoadReport>) {
@@ -772,12 +779,27 @@ async fn hand_off(
     shared: &Shared,
     layout: &InstallLayout,
     records: &[InstalledRecord],
+    recovery_error: Option<&InstallError>,
 ) -> Vec<LoadReport> {
     let current = shared.policy.current();
     let mut reports = Vec::with_capacity(records.len());
     let mut plugins = Vec::new();
     let mut web = Vec::new();
+    if let Some(error) = recovery_error {
+        tracing::warn!(%error, "catalog migration recovery did not complete");
+    }
     for record in records {
+        if let Some(error @ InstallError::MigrationRecovery { kind, id, .. }) = recovery_error
+            && record.kind == *kind
+            && record.id == *id
+        {
+            reports.push(LoadReport {
+                kind: record.kind,
+                id: record.id.clone(),
+                status: LoadStatus::Failed(error.to_string()),
+            });
+            continue;
+        }
         let matches_fixture = record.matches_fixture_source();
         if record.fixture {
             tracing::info!(

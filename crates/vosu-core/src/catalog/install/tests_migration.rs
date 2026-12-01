@@ -14,10 +14,12 @@ const PREVIEW_INTENT: &str = "tool:18-lab-dev/vosu-tools:map-preview";
 const PREVIEW_AF2: &str = "af2:map-preview:map-preview-v2";
 const LIBRARY_AF2: &str = "af2:lazer-library:vosu.tools.lazer-library";
 const LIBRARY: &str = "vosu.tools.lazer-library";
+const UNRELATED: &str = "acme.unrelated";
 
 struct Probe {
     data: std::path::PathBuf,
     loaded_with: Mutex<Vec<Vec<u8>>>,
+    resumed: Mutex<Vec<String>>,
 }
 
 struct Handoff {
@@ -31,6 +33,9 @@ impl RuntimeHandoff for Handoff {
     }
 
     fn load_plugin(self: Arc<Self>, request: LoadRequest) -> HandoffFuture<'static, LoadStatus> {
+        if request.record.id == UNRELATED {
+            return Box::pin(async { LoadStatus::Loaded });
+        }
         assert_eq!(request.record.id, LIBRARY);
         let bytes = fs::read(
             self.probe
@@ -42,6 +47,18 @@ impl RuntimeHandoff for Handoff {
         .expect("AF.2 data must be visible before the first plugin start");
         self.probe.loaded_with.lock().unwrap().push(bytes);
         Box::pin(async { LoadStatus::Loaded })
+    }
+
+    fn stop_process(&self, id: &str) -> Result<bool, String> {
+        assert_eq!(id, UNRELATED);
+        // Fail journal recovery only after the previous process has stopped.
+        let config = self.probe.data.join("config");
+        fs::write(crate::migration::journal_path(&config), b"{").unwrap();
+        Ok(true)
+    }
+
+    fn resume_process(&self, id: &str) {
+        self.probe.resumed.lock().unwrap().push(id.to_owned());
     }
 
     fn rescan_web(&self) -> HandoffFuture<'_, ()> {
@@ -72,6 +89,7 @@ impl Fixture {
         let probe = Arc::new(Probe {
             data: base.to_path_buf(),
             loaded_with: Mutex::new(Vec::new()),
+            resumed: Mutex::new(Vec::new()),
         });
         Self {
             root,
@@ -124,9 +142,7 @@ async fn install(executor: &InstallExecutor, plan: PinnedPlan) -> CatalogJob {
     registry.job(&response.job_id).unwrap()
 }
 
-#[tokio::test]
-async fn migration_web_plan_authorizes_only_its_legacy_dir_and_recovers_the_committed_move() {
-    let fixture = Fixture::new("map-preview").await;
+fn preview_plan(fixture: &Fixture) -> impl Fn() -> PinnedPlan {
     let old = fixture.layout.tools.join("map-preview");
     fs::create_dir_all(&old).unwrap();
     fs::write(old.join("tool.toml"), b"1.x package").unwrap();
@@ -161,14 +177,21 @@ async fn migration_web_plan_authorizes_only_its_legacy_dir_and_recovers_the_comm
     tool["packages"] = json!({"any": {"url":fixture.server.url("/tool.zip"), "sha256":sha(&package), "size":package.len()}});
     fixture.server.serve("/tool.zip", package);
     let catalog = catalog(&[], &[tool]);
-    let plan = || {
+    move || {
         plan(
             &catalog,
             &record(OFFICIAL, true),
             PackageKind::Tool,
             "map-preview-v2",
         )
-    };
+    }
+}
+
+#[tokio::test]
+async fn migration_web_plan_authorizes_only_its_legacy_dir_and_recovers_the_committed_move() {
+    let fixture = Fixture::new("map-preview").await;
+    let plan = preview_plan(&fixture);
+    let old = fixture.layout.tools.join("map-preview");
     let executor = fixture.executor();
     let plain = install(&executor, plan()).await;
     assert!(
@@ -215,6 +238,134 @@ async fn migration_web_plan_authorizes_only_its_legacy_dir_and_recovers_the_comm
             .join("tools/settings/map-preview.json")
             .is_file()
     );
+
+    let document = reopened.shared.store.snapshot();
+    commit_removal(
+        &fixture.layout,
+        &document,
+        &[(InstalledKind::Tool, "map-preview-v2".into())],
+        Faults::default(),
+    )
+    .unwrap();
+    assert!(!fixture.layout.tools.join("map-preview-v2").exists());
+    let legacy = fixture.config().join("tools/settings/map-preview.json");
+    let settings = fixture.config().join("tools/settings/map-preview-v2.json");
+    fs::write(legacy, br#"{"show_bar":true}"#).unwrap();
+    fs::write(&settings, br#"{"show_bar":false,"note_speed":3}"#).unwrap();
+    let generation = load_journal(&fixture.config()).unwrap().unwrap().generation;
+    let reinstalled = install(&fixture.executor(), plan()).await;
+    assert_eq!(reinstalled.status, "completed", "{:?}", reinstalled.error);
+    assert_eq!(
+        fs::read(settings).unwrap(),
+        br#"{"show_bar":false,"note_speed":3}"#
+    );
+    assert_eq!(
+        load_journal(&fixture.config()).unwrap().unwrap().generation,
+        generation
+    );
+}
+
+#[tokio::test]
+async fn migration_recovery_uses_the_successor_after_unrelated_approval_publications() {
+    for (fault, cause_collision) in [
+        (commit::FaultPoint::RecordsPublished, false),
+        (commit::FaultPoint::JournalPublished, false),
+        (commit::FaultPoint::RecordsPublished, true),
+    ] {
+        let fixture = Fixture::new("map-preview").await;
+        let executor = fixture.executor();
+        let mut other = plugin(UNRELATED, "1.0.0", "process", json!([]));
+        other.publish(&fixture.server, "/other.zip");
+        let other_plan = plan(
+            &catalog(&[&other], &[]),
+            &record(OFFICIAL, true),
+            PackageKind::Plugin,
+            UNRELATED,
+        );
+        let job = install(&executor, other_plan).await;
+        assert_eq!(job.status, "completed", "{:?}", job.error);
+
+        executor.inject(Faults {
+            crash: Some(fault),
+            fail: None,
+        });
+        let interrupted = preview_plan(&fixture)().for_migration(PREVIEW_INTENT.into());
+        let job = install(&executor, interrupted).await;
+        assert_eq!(job.error.as_deref(), Some("simulated crash"));
+        assert_eq!(
+            fixture.status(PREVIEW_INTENT),
+            IntentStatus::Installing { generation: 2 }
+        );
+        drop(executor);
+
+        let store = InstalledStore::open(fixture.layout.clone()).unwrap();
+        let digests = store.plugin(UNRELATED).unwrap().process_digests.unwrap();
+        store.approve_process(UNRELATED, digests).unwrap();
+        store.clear_approvals(&[UNRELATED]).unwrap();
+        assert!(store.generation() > 2);
+        if cause_collision {
+            let mut prefs = fixture.prefs();
+            prefs["map-preview-v2"] = json!({"enabled": true, "trusted": false});
+            fs::write(fixture.config().join("tools/state.json"), prefs.to_string()).unwrap();
+        }
+        let reports = fixture.executor().load_committed().await;
+        assert!(
+            reports
+                .iter()
+                .any(|report| report.id == UNRELATED && report.status == LoadStatus::Loaded)
+        );
+        let successor = reports.iter().find(|report| report.id == "map-preview-v2");
+        match (fault, cause_collision) {
+            (_, true) => {
+                assert!(matches!(successor.unwrap().status, LoadStatus::Failed(_)));
+                assert_eq!(
+                    fixture.status(PREVIEW_INTENT),
+                    IntentStatus::Installing { generation: 2 }
+                );
+                assert_eq!(fixture.prefs()["map-preview-v2"]["enabled"], true);
+            }
+            (commit::FaultPoint::RecordsPublished, false) => {
+                assert_eq!(successor.unwrap().status, LoadStatus::WebRescanned);
+                assert_eq!(fixture.status(PREVIEW_INTENT), IntentStatus::Completed);
+                assert_eq!(fixture.prefs()["map-preview-v2"]["enabled"], false);
+            }
+            _ => {
+                assert!(successor.is_none());
+                assert_eq!(fixture.status(PREVIEW_INTENT), IntentStatus::Pending);
+                assert_eq!(fixture.prefs()["map-preview"]["enabled"], false);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn rollback_resumes_the_stopped_process_even_if_migration_recovery_fails() {
+    let fixture = Fixture::new("map-preview").await;
+    let executor = fixture.executor();
+    let build_plan = |version: &str| {
+        let mut package = plugin(UNRELATED, version, "process", json!([]));
+        package.publish(&fixture.server, "/other.zip");
+        plan(
+            &catalog(&[&package], &[]),
+            &record(OFFICIAL, true),
+            PackageKind::Plugin,
+            UNRELATED,
+        )
+    };
+    let job = install(&executor, build_plan("1.0.0")).await;
+    assert_eq!(job.status, "completed", "{:?}", job.error);
+    executor.inject(Faults {
+        crash: None,
+        fail: Some(commit::FaultPoint::DirectoryMoved(0)),
+    });
+    let job = install(&executor, build_plan("1.1.0")).await;
+    assert_eq!(
+        job.error.as_deref(),
+        Some("filesystem operation failed: injected fault")
+    );
+    assert_eq!(&*fixture.probe.resumed.lock().unwrap(), &[UNRELATED]);
+    let reopened = InstalledStore::open(fixture.layout.clone()).unwrap();
+    assert_eq!(reopened.plugin(UNRELATED).unwrap().version, "1.0.0");
 }
 
 #[tokio::test]

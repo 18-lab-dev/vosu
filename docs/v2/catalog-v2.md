@@ -1265,9 +1265,10 @@ fails with no change. The only migration exception is a confirmed plan
 created from a resolved, same-kind, exact official-source 1.x intent
 ([A8.2](#first-start-migration-from-1x)): only that intent's legacy directory
 may coexist with a new add. The install still cannot replace an installed
-2.0 record with a different id. Subsequent updates to the installed successor
-may coexist with the same retained legacy directory without repeating
-migration. The installed-records generation is the single commit point:
+2.0 record with a different id. After the intent completes, ordinary updates
+and reinstalls of that exact successor may coexist with the retained legacy
+directory without repeating migration. The installed-records generation is the
+single package-directory commit point:
 recovery rolls forward when it matches the journal's next generation, rolls
 back when it matches the previous one, and otherwise refuses rather than guessing.
 
@@ -1970,10 +1971,11 @@ migration is split into a **durable offline local conversion** and independent
     declared); migration never grants author trust or auto-confirms native
     execution.
   - for a confirmed same-kind plan, the journal names the intent and the next
-    installed-records generation before publication. On restart, the previous
-    generation returns the intent to pending; the committed generation resumes
-    the no-overwrite moves before discovery or load. No unconfirmed plan can
-    authorize those moves.
+    installed-records generation before publication. Recovery at or beyond
+    that generation resumes the no-overwrite moves only if the installed
+    successor still matches the intent's kind, source and `replaces` claim.
+    Otherwise the intent returns to pending. A recovery failure is reported
+    for its successor and does not stop unrelated packages from loading.
 
 `GET /api/dashboard/status` lists the intents in `migration_summary`;
 `POST /api/migration/dismiss` hides the local-import notices without hiding

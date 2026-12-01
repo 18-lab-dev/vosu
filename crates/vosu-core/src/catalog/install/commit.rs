@@ -75,7 +75,7 @@ pub(super) fn commit(
     prepared: Vec<Prepared>,
     approvals: &[Approval],
     faults: Faults,
-    permits_replacement: impl Fn(&InstalledRecord, &str, bool) -> bool,
+    permits_replacement: impl Fn(&InstalledRecord, &str) -> bool,
     before_publish: impl FnOnce(&[InstalledRecord]) -> Result<(), InstallError>,
 ) -> Result<Committed, InstallError> {
     let next_generation = current
@@ -109,7 +109,7 @@ pub(super) fn commit(
         for old in &item.replaces {
             if current.record(kind, old).is_some()
                 || (layout.destination(kind, old)?.exists()
-                    && !permits_replacement(&item.record, old, previous.is_some()))
+                    && !permits_replacement(&item.record, old))
             {
                 return Err(InstallError::ReplacementMigration(old.clone()));
             }

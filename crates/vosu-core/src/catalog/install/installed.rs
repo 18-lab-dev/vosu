@@ -237,7 +237,7 @@ pub(in crate::catalog) fn publish_records(
 /// The current SDK-validated manifest of one committed package, read through
 /// the same confined, bounded asset reader preparation used. It must still be
 /// the recorded kind/id/version; anything else is a refusal, never a guess.
-pub(in crate::catalog) fn read_manifest(
+pub(crate) fn read_manifest(
     layout: &InstallLayout,
     record: &InstalledRecord,
 ) -> Result<PackageManifest, InstallError> {

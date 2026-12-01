@@ -8,7 +8,7 @@ use vosu_plugin_api::manifest::PackageKind;
 use crate::catalog::{
     install::{
         InstallError, InstallLayout, InstalledDocument, InstalledRecord, IntentRequest,
-        LegacyReplacement, MigrationHandoff, installed_settings_schema,
+        LegacyReplacement, MigrationHandoff, installed_settings_schema, read_manifest,
     },
     plans::PinnedPlan,
     sources::{SourceIdentity, SourceSnapshot},
@@ -263,7 +263,11 @@ impl MigrationHandoff for MigrationRuntime {
         self.publish(&mut journal).map_err(InstallError::from)
     }
 
-    fn recover(&self, installed: &InstalledDocument) -> Result<(), InstallError> {
+    fn recover(
+        &self,
+        layout: &InstallLayout,
+        installed: &InstalledDocument,
+    ) -> Result<(), InstallError> {
         let Some(mut journal) = self.load()? else {
             return Ok(());
         };
@@ -278,15 +282,26 @@ impl MigrationHandoff for MigrationRuntime {
         let IntentStatus::Installing { generation } = row.status else {
             unreachable!()
         };
-        if installed.generation.checked_add(1) == Some(generation) {
-            journal.pending_intents[row_index].status = IntentStatus::Pending;
-        } else if installed.generation == generation {
-            let replacement =
-                LegacyReplacement::from_intent(row).ok_or(MigrationError::JournalCorrupt)?;
-            let record = installed
-                .record(replacement.kind, &replacement.target)
-                .filter(|record| replacement.matches(record, &replacement.legacy))
-                .ok_or(MigrationError::JournalCorrupt)?;
+        let replacement =
+            LegacyReplacement::from_intent(row).ok_or(MigrationError::JournalCorrupt)?;
+        let target_error = |message: String| InstallError::MigrationRecovery {
+            kind: replacement.kind.into(),
+            id: replacement.target.clone(),
+            message,
+        };
+        let committed = if installed.generation >= generation
+            && let Some(record) = installed.record(replacement.kind, &replacement.target)
+            && replacement.matches(record, &replacement.legacy)
+        {
+            read_manifest(layout, record)
+                .map_err(|error| target_error(error.to_string()))?
+                .fields()
+                .replaces
+                .contains(&replacement.legacy)
+        } else {
+            false
+        };
+        if committed {
             let keep_legacy_record = replacement.uses_af2()
                 && journal.pending_intents.iter().any(|transfer| {
                     transfer.kind == IntentKind::Af2CrossKindTransfer
@@ -299,18 +314,20 @@ impl MigrationHandoff for MigrationRuntime {
             tools::finish_legacy_replacement(
                 &self.config,
                 registry.as_deref(),
-                record.package_kind(),
+                replacement.kind,
                 &replacement.legacy,
                 &replacement.target,
                 replacement.uses_af2(),
                 keep_legacy_record,
             )
-            .map_err(|_| MigrationError::ReplacementRecovery)?;
+            .map_err(|_| target_error(MigrationError::ReplacementRecovery.to_string()))?;
             journal.pending_intents[row_index].status = IntentStatus::Completed;
+            self.publish(&mut journal)
+                .map_err(|error| target_error(error.to_string()))
         } else {
-            return Err(MigrationError::JournalCorrupt.into());
+            journal.pending_intents[row_index].status = IntentStatus::Pending;
+            self.publish(&mut journal).map_err(InstallError::from)
         }
-        self.publish(&mut journal).map_err(InstallError::from)
     }
 
     fn transfer(
