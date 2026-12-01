@@ -20,6 +20,14 @@ pub struct Origins {
     /// redirects are 404, since nothing of ours serves that origin.
     dashboard_enabled: bool,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DashboardAuthorization {
+    Allowed,
+    TokenMismatch,
+    Forbidden,
+}
+
 impl Origins {
     pub fn new(overlay: String, dashboard: String) -> std::io::Result<Self> {
         let mut random = [0u8; 32];
@@ -160,20 +168,29 @@ impl Origins {
         }
         target.origin().ascii_serialization()
     }
-    pub fn authorized(&self, headers: &HeaderMap, local_ip: Option<std::net::IpAddr>) -> bool {
-        let mut tokens = headers.get_all("x-vosu-csrf").iter();
-        let token_ok = tokens
-            .next()
-            .is_some_and(|value| bool::from(value.as_bytes().ct_eq(self.csrf.as_bytes())))
-            && tokens.next().is_none();
-        super::auth::MutationAuthorization::from_headers(headers).0
-            && token_ok
+    pub(super) fn authorize_management(
+        &self,
+        headers: &HeaderMap,
+        local_ip: Option<std::net::IpAddr>,
+    ) -> DashboardAuthorization {
+        let origin_ok = super::auth::MutationAuthorization::from_headers(headers).0
             && headers
                 .get(header::HOST)
                 .and_then(|h| h.to_str().ok())
                 .is_some_and(|host| {
                     format!("http://{host}") == self.safe_origin(true, headers, local_ip)
-                })
+                });
+        if !origin_ok {
+            return DashboardAuthorization::Forbidden;
+        }
+        let mut tokens = headers.get_all("x-vosu-csrf").iter();
+        match (tokens.next(), tokens.next()) {
+            (Some(token), None) if bool::from(token.as_bytes().ct_eq(self.csrf.as_bytes())) => {
+                DashboardAuthorization::Allowed
+            }
+            (Some(_), None) => DashboardAuthorization::TokenMismatch,
+            _ => DashboardAuthorization::Forbidden,
+        }
     }
     pub fn page_context(&self, headers: &HeaderMap, local_ip: Option<std::net::IpAddr>) -> String {
         let context = serde_json::json!({
@@ -250,7 +267,10 @@ mod tests {
             headers.insert(header::ORIGIN, format!("http://{host}").parse().unwrap());
             headers.insert("x-vosu-csrf", origins.csrf.parse().unwrap());
             assert_eq!(origins.safe_origin(true, &headers, local), expected);
-            assert_eq!(origins.authorized(&headers, local), authorized);
+            assert_eq!(
+                origins.authorize_management(&headers, local) == DashboardAuthorization::Allowed,
+                authorized
+            );
         }
     }
 

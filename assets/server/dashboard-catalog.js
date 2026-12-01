@@ -5,8 +5,8 @@
 export { mountCatalogSources } from './dashboard-catalog-sources.js';
 export { mountCatalogOverlays } from './dashboard-catalog-browse.js';
 
-export function createDashboardRequest(csrf, errorText) {
-  return async (url, options = {}) => {
+export function createDashboardRequest(csrf, errorText, notify) {
+  async function request(url, options = {}, asBlob = false) {
     const response = await fetch(url, {
       ...options,
       headers: {
@@ -16,6 +16,7 @@ export function createDashboardRequest(csrf, errorText) {
         ...(options.headers ?? {}),
       },
     });
+    if (response.ok && asBlob) return response.blob();
     const text = await response.text();
     let payload = {};
     if (text) {
@@ -25,6 +26,13 @@ export function createDashboardRequest(csrf, errorText) {
         throw new Error(`Unexpected response from vosu (${response.status})`);
       }
     }
+    if (response.status === 403 && payload.error === 'csrf_token_stale') {
+      const message = 'vosu restarted since this page loaded. Reload the page to continue.';
+      notify(message, 'error', 0, {
+        label: 'Reload', run: () => window.location.reload(), sticky: true,
+      });
+      throw new Error(message);
+    }
     if (!response.ok || (payload.error !== undefined && payload.error !== null)) {
       const failure = new Error(errorText(payload.error ?? response.statusText));
       failure.status = response.status;
@@ -33,6 +41,10 @@ export function createDashboardRequest(csrf, errorText) {
       throw failure;
     }
     return payload;
+  }
+  return {
+    requestJson: (url, options) => request(url, options),
+    requestBlob: (url, options) => request(url, options, true),
   };
 }
 

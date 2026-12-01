@@ -543,6 +543,30 @@ async fn dashboard_requires_token_and_provenance_and_never_serves_overlay_files(
 }
 
 #[tokio::test]
+async fn only_the_dashboard_with_one_wrong_csrf_token_gets_the_stale_page_code() {
+    let dashboard = "http://127.0.0.1:24861";
+    let wrong = "wrong-token";
+    for (origin, tokens, refusal) in [
+        (dashboard, &[][..], "Not Found"),
+        (dashboard, &[wrong][..], r#"{"error":"csrf_token_stale"}"#),
+        (dashboard, &[wrong, wrong][..], "Not Found"),
+        ("http://127.0.0.1:24860", &[wrong][..], "Not Found"),
+    ] {
+        let (providers, _) = split_providers(true);
+        let mut request = make_request(Method::POST, "/api/counters/import", Body::empty());
+        let headers = request.headers_mut();
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:24861"));
+        headers.insert(header::ORIGIN, HeaderValue::from_static(origin));
+        for token in tokens {
+            headers.append("x-vosu-csrf", HeaderValue::from_static(token));
+        }
+        let response = bounded!(dispatch(State(providers), request));
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(bounded!(body(response)), refusal, "{origin} {tokens:?}");
+    }
+}
+
+#[tokio::test]
 async fn redirects_preserve_path_query_without_trusting_attacker_host() {
     for (host, expected) in [
         ("127.0.0.1:24860", "http://127.0.0.1:24861"),

@@ -11,7 +11,7 @@ import {
   'use strict';
   const context = JSON.parse(document.querySelector('#vosu-context')?.textContent ?? '{}');
   const csrf = context.csrf ?? '';
-  const requestJson = createDashboardRequest(csrf, errorText);
+  const { requestJson, requestBlob } = createDashboardRequest(csrf, errorText, notify);
 
   const results = document.querySelector('#counter-results');
   const searchInput = document.querySelector('.search-bar');
@@ -170,7 +170,9 @@ import {
   // Errors stay until dismissed; other messages fade after `delay`, paused
   // while the toast is hovered or focused. A zero delay keeps any toast.
   function notify(message, tone = 'info', delay = 3200, action = null) {
+    if (toast && !toast.hidden && toast.hasAttribute('data-sticky')) return;
     if (!toast || !toastMessage || !toastAction) return;
+    toast.toggleAttribute('data-sticky', action?.sticky === true);
     toastMessage.textContent = message;
     toast.dataset.tone = tone;
     toastAction.hidden = !action;
@@ -1865,11 +1867,8 @@ import {
   async function downloadDiagnostics(button) {
     setBusy(button, true, 'Generating report…');
     try {
-      const response = await fetch('/api/generateReport', {
-        method: 'POST', headers: { 'X-Vosu-CSRF': csrf },
-      });
-      if (!response.ok) throw new Error(`Report failed (${response.status})`);
-      const url = URL.createObjectURL(await response.blob());
+      const report = await requestBlob('/api/generateReport', { method: 'POST' });
+      const url = URL.createObjectURL(report);
       const link = document.createElement('a');
       link.href = url;
       link.download = `vosu-report-${Date.now()}.html`;

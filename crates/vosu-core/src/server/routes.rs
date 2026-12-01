@@ -20,6 +20,7 @@ use axum::{
 
 use super::{
     auth::{AuthorizationDecision, AuthorizationPolicy, MutationAuthorization, RequestHeaders},
+    origins::DashboardAuthorization,
     websocket::UpgradeCallbackTracker,
 };
 use crate::removed_routes::RemovedFeature;
@@ -688,12 +689,12 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         } else {
             MutationAuthorization::default()
         };
-    let trusted_management = providers
-        .authorization
-        .origins()
-        .map_or(mutation.0, |(origins, dashboard)| {
-            dashboard && origins.authorized(request.headers(), local_ip)
-        });
+    let dashboard_authorization = match providers.authorization.origins() {
+        Some((origins, true)) => origins.authorize_management(request.headers(), local_ip),
+        None if mutation.0 => DashboardAuthorization::Allowed,
+        _ => DashboardAuthorization::Forbidden,
+    };
+    let trusted_management = dashboard_authorization == DashboardAuthorization::Allowed;
     if ((method == Method::POST
         && endpoint != Endpoint::ToolSession
         && grant.is_none()
@@ -702,6 +703,9 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         || endpoint == Endpoint::ApiKeys)
         && !trusted_management
     {
+        if dashboard_authorization == DashboardAuthorization::TokenMismatch {
+            return cors(json(StatusCode::FORBIDDEN, error_json("csrf_token_stale")));
+        }
         return cors(
             Response::builder()
                 .status(StatusCode::FORBIDDEN)

@@ -885,4 +885,35 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
       `runtime controls must use the CSRF-protected lifecycle POSTs: ${JSON.stringify(calls)}`);
     await context.close();
   }
+
+  // A protected mutation from a stale tab needs an explicit reload, never a retry.
+  {
+    let imports = 0;
+    const { context, page } = await openSpyRouted('/', [
+      [`${DASHBOARD}/api/counters/import?*`, (route) => {
+        imports += 1;
+        return imports === 1
+          ? route.fulfill({ status: 403, body: 'Not Found' })
+          : route.fulfill({ status: 403, json: { error: 'csrf_token_stale' } });
+      }],
+    ]);
+    try {
+      const upload = page.locator('input[type="file"][accept*=".zip"]');
+      const archive = { name: 'overlay.zip', mimeType: 'application/zip', buffer: Buffer.from('test archive') };
+      const toast = page.locator('#toast');
+      const reload = toast.getByRole('button', { name: 'Reload', exact: true });
+      await upload.setInputFiles(archive);
+      await toast.getByText('Unexpected response from vosu (403)', { exact: false }).waitFor({ timeout: 5000 });
+      check(!await reload.isVisible(), 'ux-r2 stale tab: unrelated 403 must not offer Reload');
+
+      await upload.setInputFiles(archive);
+      await toast.getByText('vosu restarted since this page loaded. Reload the page to continue.', { exact: true }).waitFor({ timeout: 5000 });
+      check(await reload.isVisible(), 'ux-r2 stale tab: stale token must offer Reload');
+      await Promise.all([page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 5000 }), reload.click()]);
+      check(imports === 2, `ux-r2 stale tab: reloading must not replay the rejected import, got ${imports} requests`);
+      report.uxR2.stalePage = { imports };
+    } finally {
+      await context.close();
+    }
+  }
 }
