@@ -3,21 +3,13 @@
 //!
 //! Approval is the explicit user decision that lets a `user`-trust plugin
 //! run native code under `runtime = "process"`. An [`ApprovalRecord`] binds
-//! the plugin id, the runtime, the SHA-256 of the exact `manifest.toml`
-//! bytes, the SHA-256 of the host target's library and the package's
-//! [`Provenance`]. Development records live in [`APPROVALS_FILE`]; a catalog
-//! record is published with its installed graph. Neither store grants approval
-//! for the other provenance.
+//! the exact manifest and target library digests to the package's provenance.
+//! Local authors may instead approve a canonical folder, plugin id, runtime,
+//! and capability ceiling. Catalog approvals never use this exception.
 //!
-//! [`ApprovalGate`] is the only launcher production composition installs.
-//! Every load and every restart, automatic or manual, passes through it: it
-//! hashes the library now, compares every bound value with the record, and
-//! starts the child only on an exact match, handing the launcher the
-//! *approved* digest. The child then verifies that digest against the
-//! library object it opens (§7.6 "Startup" step 6), so bytes replaced after
-//! this check fail startup with stage `approval`. Anything else leaves the
-//! plugin unloaded with stage `approval`: never a crash event and never
-//! retried (§7.6 startup stages).
+//! Every load and restart goes through [`ApprovalGate`]. Even for a trusted
+//! folder the launcher passes the freshly checked library digest to the child,
+//! which verifies the object it opens before running any code.
 
 use std::fmt;
 use std::io::{self, Write as _};
@@ -25,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use vosu_plugin_api::{Capability, PluginManifest};
+use vosu_sys::platform::{atomic_replace, read_published};
 
 use super::error::HostError;
 use super::execution::{ProcessEndpoint, ProcessLaunch, ProcessLauncher, ProcessPackage};
@@ -188,11 +182,76 @@ impl Digests {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// The authority a folder grant may carry across rebuilds. Treat a changed
+/// version requirement as new authority rather than guessing semver containment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FolderCapabilities {
+    provides: Vec<(String, String)>,
+    requires: Vec<(String, String)>,
+    optional: Vec<(String, String)>,
+    covers: Vec<String>,
+    linux_user_namespaces: bool,
+}
+
+impl FolderCapabilities {
+    pub(crate) fn of(manifest: &PluginManifest) -> Self {
+        fn identities(list: &[Capability]) -> Vec<(String, String)> {
+            list.iter()
+                .map(|c| (c.id.clone(), c.version.clone()))
+                .collect()
+        }
+        Self {
+            provides: identities(&manifest.provides),
+            requires: identities(&manifest.requires),
+            optional: identities(&manifest.optional),
+            covers: manifest.covers.clone(),
+            linux_user_namespaces: manifest.linux_user_namespaces(),
+        }
+    }
+
+    fn allows(&self, requested: &Self) -> bool {
+        fn subset<T: Eq>(requested: &[T], approved: &[T]) -> bool {
+            requested.iter().all(|entry| approved.contains(entry))
+        }
+        subset(&requested.provides, &self.provides)
+            && subset(&requested.requires, &self.requires)
+            && subset(&requested.optional, &self.optional)
+            && subset(&requested.covers, &self.covers)
+            && (!requested.linux_user_namespaces || self.linux_user_namespaces)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderGrant {
+    id: String,
+    path: PathBuf,
+    runtime: ApprovedRuntime,
+    capabilities: FolderCapabilities,
+}
+
+impl FolderGrant {
+    fn matches(&self, id: &str, provenance: &Provenance) -> bool {
+        self.runtime == ApprovedRuntime::Process
+            && self.id == id
+            && matches!(provenance, Provenance::Development { path } if *path == self.path)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Records {
+    approvals: Vec<ApprovalRecord>,
+    folders: Vec<FolderGrant>,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovalsFile {
     version: u32,
     approvals: Vec<ApprovalRecord>,
+    #[serde(default)]
+    folders: Vec<FolderGrant>,
 }
 
 pub(crate) trait InstalledApprovals: Send + Sync {
@@ -213,7 +272,7 @@ pub(crate) fn approval_failure(code: &str, message: impl Into<String>) -> Startu
 /// are delegated to the catalog's own transaction authority.
 pub struct ApprovalStore {
     path: PathBuf,
-    records: Mutex<Result<Vec<ApprovalRecord>, String>>,
+    records: Mutex<Result<Records, String>>,
     installed: std::sync::OnceLock<std::sync::Weak<dyn InstalledApprovals>>,
 }
 
@@ -276,25 +335,52 @@ impl ApprovalStore {
                 .check(id, provenance, digests);
         }
         let provenance = Provenance::of(package);
-        match self.record(id, &provenance) {
-            Err(error) => Err(approval_failure("approvals_unreadable", error)),
-            Ok(None) => Err(approval_failure(
+        let records = self.lock();
+        let records = records
+            .as_ref()
+            .map_err(|error| approval_failure("approvals_unreadable", error.clone()))?;
+        let changed = if let Some(grant) = records
+            .folders
+            .iter()
+            .find(|grant| grant.matches(id, &provenance))
+        {
+            if package
+                .folder_capabilities()
+                .is_some_and(|requested| grant.capabilities.allows(requested))
+                && folder_is_current(package)
+            {
+                return Ok(());
+            }
+            "the trusted folder or its requested capabilities changed; review it again"
+        } else if let Some(record) = records
+            .approvals
+            .iter()
+            .find(|record| record.id == id && record.provenance == provenance)
+        {
+            if record.runtime == ApprovedRuntime::Process
+                && record.manifest_sha256 == digests.manifest_sha256
+                && record.library_sha256 == digests.library_sha256
+            {
+                return Ok(());
+            }
+            "the manifest or library changed since it was approved"
+        } else {
+            return Err(approval_failure(
                 "approval_required",
                 format!("{id} has no approval for this package"),
-            )),
-            Ok(Some(record)) if record == digests.record(id, provenance) => Ok(()),
-            Ok(Some(_)) => Err(approval_failure(
-                "approval_changed",
-                format!("{id}'s manifest or library changed since it was approved"),
-            )),
-        }
+            ));
+        };
+        Err(approval_failure(
+            "approval_changed",
+            format!("{id}: {changed}"),
+        ))
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    fn lock(&self) -> MutexGuard<'_, Result<Vec<ApprovalRecord>, String>> {
+    fn lock(&self) -> MutexGuard<'_, Result<Records, String>> {
         self.records.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -308,45 +394,69 @@ impl ApprovalStore {
         let records = self.lock();
         let records = records.as_ref().map_err(Clone::clone)?;
         Ok(records
+            .approvals
             .iter()
             .find(|record| record.id == id && &record.provenance == provenance)
             .cloned())
+    }
+
+    /// Whether this exact local identity has a folder grant, even if its
+    /// current capability request is no longer covered.
+    pub(crate) fn has_folder_grant(&self, id: &str, provenance: &Provenance) -> bool {
+        self.lock().as_ref().is_ok_and(|records| {
+            records
+                .folders
+                .iter()
+                .any(|grant| grant.matches(id, provenance))
+        })
     }
 
     /// Persists `record`, replacing the one for the same `(id, provenance)`.
     /// The file is replaced atomically in its own directory before the
     /// in-memory store changes.
     pub fn approve(&self, record: ApprovalRecord) -> io::Result<()> {
-        let mut records = self.lock();
-        let current = records
-            .as_ref()
-            .map_err(|error| io::Error::other(error.clone()))?;
-        let mut next: Vec<ApprovalRecord> = current
-            .iter()
-            .filter(|existing| {
-                !(existing.id == record.id && existing.provenance == record.provenance)
-            })
-            .cloned()
-            .collect();
-        next.push(record);
-        write(&self.path, &next)?;
-        *records = Ok(next);
-        Ok(())
+        self.update(|next| {
+            next.remove(&record.id, &record.provenance);
+            next.approvals.push(record);
+            true
+        })
+        .map(|_| ())
     }
 
-    /// Removes the record for `(id, provenance)`; `Ok(false)` when there
-    /// was none.
+    pub(crate) fn approve_folder(&self, id: &str, package: &ProcessPackage) -> io::Result<()> {
+        let Some(capabilities) = package
+            .folder_capabilities()
+            .filter(|_| folder_is_current(package))
+        else {
+            return Err(io::Error::other(
+                "only the current canonical local package folder can be trusted",
+            ));
+        };
+        self.update(|next| {
+            next.remove(id, &Provenance::of(package));
+            next.folders.push(FolderGrant {
+                id: id.to_owned(),
+                path: package.root().to_owned(),
+                runtime: ApprovedRuntime::Process,
+                capabilities: capabilities.clone(),
+            });
+            true
+        })
+        .map(|_| ())
+    }
+
+    /// Removes either form of approval for `(id, provenance)`.
     pub fn revoke(&self, id: &str, provenance: &Provenance) -> io::Result<bool> {
+        self.update(|next| next.remove(id, provenance))
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Records) -> bool) -> io::Result<bool> {
         let mut records = self.lock();
-        let current = records
+        let mut next = records
             .as_ref()
-            .map_err(|error| io::Error::other(error.clone()))?;
-        let next: Vec<ApprovalRecord> = current
-            .iter()
-            .filter(|existing| !(existing.id == id && &existing.provenance == provenance))
-            .cloned()
-            .collect();
-        if next.len() == current.len() {
+            .map_err(|error| io::Error::other(error.clone()))?
+            .clone();
+        if !change(&mut next) {
             return Ok(false);
         }
         write(&self.path, &next)?;
@@ -368,10 +478,31 @@ impl ApprovalStore {
     }
 }
 
-fn read(path: &Path) -> io::Result<Vec<ApprovalRecord>> {
-    let bytes = match std::fs::read(path) {
+impl Records {
+    fn remove(&mut self, id: &str, provenance: &Provenance) -> bool {
+        let before = self.approvals.len() + self.folders.len();
+        self.approvals
+            .retain(|record| !(record.id == id && &record.provenance == provenance));
+        self.folders.retain(|grant| !grant.matches(id, provenance));
+        before != self.approvals.len() + self.folders.len()
+    }
+}
+
+fn folder_is_current(package: &ProcessPackage) -> bool {
+    package
+        .root()
+        .canonicalize()
+        .is_ok_and(|root| root == package.root())
+        && package
+            .library()
+            .canonicalize()
+            .is_ok_and(|library| library.starts_with(package.root()))
+}
+
+fn read(path: &Path) -> io::Result<Records> {
+    let bytes = match read_published(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Records::default()),
         Err(error) => return Err(error),
     };
     let file: ApprovalsFile = serde_json::from_slice(&bytes)
@@ -382,8 +513,12 @@ fn read(path: &Path) -> io::Result<Vec<ApprovalRecord>> {
             format!("unsupported version {}", file.version),
         ));
     }
-    for (index, record) in file.approvals.iter().enumerate() {
-        if file.approvals[..index]
+    let records = Records {
+        approvals: file.approvals,
+        folders: file.folders,
+    };
+    for (index, record) in records.approvals.iter().enumerate() {
+        if records.approvals[..index]
             .iter()
             .any(|earlier| earlier.id == record.id && earlier.provenance == record.provenance)
         {
@@ -393,12 +528,33 @@ fn read(path: &Path) -> io::Result<Vec<ApprovalRecord>> {
             ));
         }
     }
-    Ok(file.approvals)
+    for (index, grant) in records.folders.iter().enumerate() {
+        if !grant.path.is_absolute()
+            || records.folders[..index]
+                .iter()
+                .any(|earlier| earlier.id == grant.id && earlier.path == grant.path)
+            || records
+                .approvals
+                .iter()
+                .any(|record| grant.matches(&record.id, &record.provenance))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid or duplicate folder grant",
+            ));
+        }
+    }
+    Ok(records)
 }
 
-/// Replaces `path` atomically in its own directory (the `tools` state
-/// precedent, `src/tools/mod.rs` `atomic_json`).
-fn write(path: &Path, approvals: &[ApprovalRecord]) -> io::Result<()> {
+fn write(path: &Path, records: &Records) -> io::Result<()> {
+    #[derive(Serialize)]
+    struct Published<'a> {
+        version: u32,
+        approvals: &'a [ApprovalRecord],
+        #[serde(skip_serializing_if = "<[FolderGrant]>::is_empty")]
+        folders: &'a [FolderGrant],
+    }
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("approval store needs a parent directory"))?;
@@ -406,14 +562,15 @@ fn write(path: &Path, approvals: &[ApprovalRecord]) -> io::Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer_pretty(
         &mut temporary,
-        &ApprovalsFile {
+        &Published {
             version: FILE_VERSION,
-            approvals: approvals.to_vec(),
+            approvals: &records.approvals,
+            folders: &records.folders,
         },
     )?;
     temporary.write_all(b"\n")?;
     temporary.as_file().sync_all()?;
-    temporary.persist(path).map_err(|error| error.error)?;
+    atomic_replace(temporary.path(), path)?;
     #[cfg(unix)]
     std::fs::File::open(parent)?.sync_all()?;
     Ok(())

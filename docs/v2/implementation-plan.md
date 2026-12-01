@@ -110,6 +110,7 @@ dependencies" lists workspace crates only; it is recorded in a new
 | `crates/vosu-plugin-testkit` (test-harness only) | Bundled test plugin with echo/progress/cancel/stream actions and a synthetic game, for API v1, bridge, and plugin-host tests and as the SDK reference example; also `vosu-core`'s own dev-dependency for `PluginHost` session/focus end-to-end tests (`session.rs`'s `SessionPlugin`). | `vosu-plugin-api`, `vosu-plugin-internal` (S0: bundled registration, `PlanMemory`) |
 | `.` (`vosu`) | `main.rs`, `vosux` and `plugin-host` argv dispatch, Windows resources, the explicit `BUNDLED` registration array (D13), integration tests, benches, examples. | every crate above |
 | `crates/vosu-pp` and members, `crates/vosu-test-harness`, `crates/vosu-release-smoke` | Unchanged roles (`AGENTS.md` "Source ownership"); the harness depends on the specific crates it drives instead of the old monolith. | unchanged |
+| `examples/plugins/hello-plugin` | Standalone native process plugin authoring example; workspace CI builds its shared library. | `vosu-plugin-api` |
 
 M4a H0's root provider/cache tests exercise all three adapters through the real
 producer and bus. gosuMemory and streamCompanion are root **dev-dependencies**;
@@ -2496,7 +2497,7 @@ owner's existing contract says so, otherwise 404. Every route not listed is
 | `GET`, `POST /api/tools/<id>/settings` | D (POST management) | `ToolHost::dashboard` | Core, `ToolSettings`. |
 | `POST /api/tools/<id>/{start,stop,restart,open-data,clear-cache}`, `GET /api/tools/<id>/logs`, `PUT /api/tools/<id>/autostart` | D | `ToolHost::dashboard` | **Deleted** (404). |
 | `GET /tools` on O | O 302 | core | Core 302 to D; 404 when off. |
-| `POST /tools/_host/v1/session` | O | `ToolHost::host_api` | Core (A7.2), O only. |
+| `POST /tools/_host/v1/session` | O | `ToolHost::host_api` | Core (A7.2), O only; `OPTIONS` handles CORS preflight for the exact exchange. |
 | `GET /tools/_host/v2/bridge.js`, `GET /tools/_host/v1/theme.css`, `GET /tools/_host/v1/design` | O | `ToolHost::overlay`/`host_api` | Tool host, O only. |
 | `GET`, `HEAD /tools/<id>/`, `/tools/<id>/<path>`, `/tools/<id>/_icon`, `/tools/<id>/_banner`; `GET /tools/<id>` 302 to `/tools/<id>/` | O | `ToolHost::overlay` | Tool host, O only, through `ToolHostView`; 503 when not servable, art in every state. |
 | `GET /tools/<id>/_settings` | O | `ToolHost::overlay` | Tool host, O only, password values omitted. |

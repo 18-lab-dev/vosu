@@ -212,9 +212,9 @@ export function mountPlugins({
       ...entries.map((item) => el('li', {}, el('code', { text: item.id }), item.version && item.version !== '*' ? ` ${item.version}` : '')));
   }
 
-  // The approval prompt. Resolves true only when the user approves.
-  function review(plugin) {
+  function review(plugin, { folderOnly = false } = {}) {
     const name = nameOf(plugin);
+    const hashes = folderOnly ? plugin.folder_review : plugin.approval;
     const { dialog, body } = createActionDialog(`Approve ${name}?`);
     dialog.classList.add('plugin-approval');
     body.append(
@@ -225,8 +225,8 @@ export function mountPlugins({
         ['From', el('code', { text: plugin.provenance?.fixture
           ? `${plugin.provenance.source} (official fixture)` : plugin.provenance?.path ?? 'Unknown' })],
         ['Runtime', RUNTIME[plugin.runtime] ?? plugin.runtime],
-        ['Manifest SHA-256', el('code', { className: 'plugin-digest', text: plugin.approval.manifest_sha256 })],
-        ['Library SHA-256', el('code', { className: 'plugin-digest', text: plugin.approval.library_sha256 })],
+        ['Manifest SHA-256', el('code', { className: 'plugin-digest', text: hashes.manifest_sha256 })],
+        ['Library SHA-256', el('code', { className: 'plugin-digest', text: hashes.library_sha256 })],
         ['Provides', capabilityList(plugin.provides)],
         ['Requires', capabilityList(plugin.requires)],
         ['Optional', capabilityList(plugin.optional)],
@@ -238,17 +238,34 @@ export function mountPlugins({
     if (plugin.linux_user_namespaces) {
       body.append(el('p', { className: 'plugin-approval__disclosure', text: LINUX_USER_NAMESPACES }));
     }
-    body.append(el('p', { className: 'field-help', text: 'This approval covers exactly these files. If they change, vosu asks again.' }));
-    const cancel = button('Cancel', `Cancel; ${name} stays unloaded`);
-    const approve = button('Approve and start', `Approve and start ${name}`, { primary: true });
+    body.append(el('p', { className: 'field-help', text: 'By default, approval covers exactly these files. If they change, vosu asks again.' }));
+    const trustFolder = plugin.folder_trust !== undefined
+      ? el('input', { attrs: { type: 'checkbox' } }) : null;
+    if (trustFolder) {
+      body.append(
+        el('label', {}, trustFolder, ' Trust this local folder across rebuilds'),
+        el('p', { className: 'field-help', text: 'Future builds in this folder can run without another warning. Use a folder whose contents you control. A different folder, plugin ID, runtime or newly requested capability needs fresh approval.' }),
+      );
+    }
+    const cancel = button('Cancel', `Cancel approval for ${name}`);
+    const approve = button(folderOnly ? 'Trust folder' : 'Approve and start',
+      folderOnly ? `Trust the local folder for ${name}` : `Approve and start ${name}`, { primary: true });
+    if (folderOnly) {
+      approve.disabled = true;
+      trustFolder.addEventListener('change', () => { approve.disabled = !trustFolder.checked; });
+    }
     body.append(el('div', { className: 'dialog-actions' }, cancel, approve));
     dialog.setAttribute('tabindex', '-1');
     dialog.focus({ preventScroll: true });
     return new Promise((resolve) => {
-      let approved = false;
+      let approval = null;
       cancel.addEventListener('click', () => dialog.close());
-      approve.addEventListener('click', () => { approved = true; dialog.close(); });
-      dialog.addEventListener('close', () => resolve(approved), { once: true });
+      approve.addEventListener('click', () => {
+        approval = { ...hashes };
+        if (trustFolder?.checked) approval.trust_folder = plugin.provenance.path;
+        dialog.close();
+      });
+      dialog.addEventListener('close', () => resolve(approval), { once: true });
     });
   }
 
@@ -385,33 +402,38 @@ export function mountPlugins({
     }
     const logs = logsButton(plugin.id, name);
     const generation = { generation: plugin.generation };
-    if (plugin.state === 'approval_required' && plugin.approval) {
-      const approve = button('Review…', `Review and approve ${name}`, { primary: true });
+    function approvalButton(label, description, folderOnly = false) {
+      const approve = button(label, description, { primary: !folderOnly });
       approve.addEventListener('click', async () => {
-        if (!await review(plugin)) return;
-        act(approve, plugin, 'approve', { url: api(plugin.id, 'approval'), method: 'POST', body: plugin.approval });
+        const body = await review(plugin, { folderOnly });
+        if (body) act(approve, plugin, 'approve', { url: api(plugin.id, 'approval'), method: 'POST', body });
       });
-      wrap.append(approve);
-      if (settings) wrap.append(settings);
-      wrap.append(logs);
-      return wrap;
+      return approve;
     }
-    if (['failed', 'stopped', 'running', 'backoff'].includes(plugin.state)) {
-      const restart = button(plugin.state === 'running' ? 'Restart' : 'Start', `${plugin.state === 'running' ? 'Restart' : 'Start'} ${name}`, { primary: plugin.state !== 'running' });
-      restart.addEventListener('click', () => act(restart, plugin, 'restart', { url: api(plugin.id, 'restart'), method: 'POST', body: generation }));
-      wrap.append(restart);
-    }
-    if (['running', 'backoff', 'starting'].includes(plugin.state)) {
-      const stop = button('Stop', `Stop ${name}`);
-      stop.addEventListener('click', () => act(stop, plugin, 'stop', { url: api(plugin.id, 'stop'), method: 'POST', body: generation }));
-      wrap.append(stop);
+    if (plugin.state === 'approval_required' && plugin.approval) {
+      wrap.append(approvalButton('Review…', `Review and approve ${name}`));
+    } else {
+      if (['failed', 'stopped', 'running', 'backoff'].includes(plugin.state)) {
+        const restart = button(plugin.state === 'running' ? 'Restart' : 'Start', `${plugin.state === 'running' ? 'Restart' : 'Start'} ${name}`, { primary: plugin.state !== 'running' });
+        restart.addEventListener('click', () => act(restart, plugin, 'restart', { url: api(plugin.id, 'restart'), method: 'POST', body: generation }));
+        wrap.append(restart);
+      }
+      if (['running', 'backoff', 'starting'].includes(plugin.state)) {
+        const stop = button('Stop', `Stop ${name}`);
+        stop.addEventListener('click', () => act(stop, plugin, 'stop', { url: api(plugin.id, 'stop'), method: 'POST', body: generation }));
+        wrap.append(stop);
+      }
+      if (plugin.folder_review) {
+        wrap.append(approvalButton('Trust folder…', `Review folder trust for ${name}`, true));
+      }
     }
     if (settings) wrap.append(settings);
     wrap.append(logs);
     if (plugin.approval_revocable ?? (plugin.trust === 'user' && plugin.approved)) {
-      const revoke = button('Revoke approval', `Revoke approval for ${name}`, { danger: true });
+      const label = plugin.folder_trust ? 'Revoke folder trust' : 'Revoke approval';
+      const revoke = button(label, `${label} for ${name}`, { danger: true });
       revoke.addEventListener('click', async () => {
-        if (!await confirmAction(`Revoke approval for ${name}?`, `${name} runs as its own process: revoking stops it now, and it stays unloaded until you approve it again.`, 'Revoke', { danger: true })) return;
+        if (!await confirmAction(`${label} for ${name}?`, `${name} runs as its own process: revoking stops it now, and it stays unloaded until you approve it again.`, 'Revoke', { danger: true })) return;
         act(revoke, plugin, 'revoke', { url: api(plugin.id, 'approval'), method: 'DELETE' });
       });
       wrap.append(revoke);
@@ -427,7 +449,8 @@ export function mountPlugins({
   function row(plugin) {
     const key = shownState(plugin);
     const shown = STATES[key] ?? { label: key, dot: 'idle' };
-    const meta = [plugin.id, RUNTIME[plugin.runtime], TRUST[plugin.trust]].filter(Boolean).join(' · ');
+    const meta = [plugin.id, RUNTIME[plugin.runtime], TRUST[plugin.trust],
+      plugin.folder_trust && plugin.approved ? 'Folder trusted across rebuilds' : null].filter(Boolean).join(' · ');
     const line = stateLine(plugin);
     const detail = failureDetail(plugin);
     const searchText = [

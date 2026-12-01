@@ -45,7 +45,7 @@ or second executable is installed. See [ADR 0024](../decisions/0024-background-d
 
 ## Configuration
 
-Edit the platform config root's `vosu.toml`; it is a flat, typed TOML file with 12 uppercase core binding names. For example:
+Edit the platform config root's `vosu.toml`; it is a flat, typed TOML file with 13 uppercase core binding names. For example:
 
 ```toml
 ENABLE_AUTOUPDATE = true
@@ -56,6 +56,7 @@ SERVER_IP = "127.0.0.1"
 SERVER_PORT = 24050.0
 DASHBOARD_IP = "127.0.0.1"
 DASHBOARD_PORT = 24051.0
+DEV_TOOL_ORIGINS = []
 MAX_PACKAGE_MIB = 512.0
 ```
 

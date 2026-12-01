@@ -114,6 +114,13 @@ fn classify(path: &str) -> Option<Route<'_>> {
     }
 }
 
+pub(in crate::server) fn tool_action_route(path: &str) -> bool {
+    matches!(
+        classify(path),
+        Some(Route::Action(..) | Route::Job(_) | Route::Artifact(..))
+    )
+}
+
 impl ApiV1Router {
     pub fn new(source: ApiStateSource, hub: ApiV1SubscriptionHub) -> Self {
         Self {

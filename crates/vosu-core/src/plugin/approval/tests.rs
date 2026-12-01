@@ -32,6 +32,10 @@ fn package(dir: &Path, plugin_id: &str) -> LoadedPlugin {
         LIBRARY,
     )
     .unwrap();
+    reload(dir)
+}
+
+fn reload(dir: &Path) -> LoadedPlugin {
     load_development(
         &semver::Version::parse("2.0.0-alpha.1").unwrap(),
         &ValidationSnapshot::default(),
@@ -184,6 +188,61 @@ fn the_store_persists_one_record_per_id_and_provenance() {
 }
 
 #[test]
+fn folder_grant_binds_canonical_path_identity_and_capability_ceiling() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("original");
+    let id = "test.u0.folder";
+    let plugin = package(&dir, id);
+    let store = ApprovalStore::open(root.path());
+    store.approve_folder(id, process(&plugin)).unwrap();
+    drop(store);
+
+    let store = ApprovalStore::open(root.path());
+    std::fs::write(library_path(&dir), b"rebuilt library").unwrap();
+    let rebuilt = reload(&dir.join("."));
+    let digest = Digests::of(process(&rebuilt)).unwrap().library_sha256;
+    assert_eq!(store.check(id, process(&rebuilt)).unwrap(), digest);
+    assert_eq!(
+        store
+            .check("test.u0.other", process(&rebuilt))
+            .unwrap_err()
+            .code,
+        "approval_required"
+    );
+
+    let manifest = dir.join("manifest.toml");
+    let original = std::fs::read_to_string(&manifest).unwrap();
+    let widened = original.replace(
+        "runtime='process'",
+        "runtime = { mode = \"process\", linux = { user_namespaces = true } }",
+    );
+    std::fs::write(&manifest, &widened).unwrap();
+    let widened = reload(&dir);
+    assert!(widened.manifest().linux_user_namespaces());
+    assert_eq!(
+        store.check(id, process(&widened)).unwrap_err().code,
+        "approval_changed"
+    );
+    std::fs::write(&manifest, original).unwrap();
+
+    let moved = root.path().join("moved");
+    std::fs::rename(&dir, &moved).unwrap();
+    let moved_plugin = reload(&moved);
+    assert_eq!(
+        store.check(id, process(&moved_plugin)).unwrap_err().code,
+        "approval_required"
+    );
+    let provenance = Provenance::of(process(&rebuilt));
+    assert!(store.revoke(id, &provenance).unwrap());
+    std::fs::rename(&moved, &dir).unwrap();
+    let reopened = ApprovalStore::open(root.path());
+    assert_eq!(
+        reopened.check(id, process(&rebuilt)).unwrap_err().code,
+        "approval_required"
+    );
+}
+
+#[test]
 fn an_unreadable_store_fails_closed_and_is_never_overwritten() {
     let config = tempfile::tempdir().unwrap();
     let package_dir = tempfile::tempdir().unwrap();
@@ -194,6 +253,7 @@ fn an_unreadable_store_fails_closed_and_is_never_overwritten() {
         "not json".to_owned(),
         r#"{"version":2,"approvals":[]}"#.to_owned(),
         r#"{"version":1,"approvals":[],"extra":true}"#.to_owned(),
+        r#"{"version":1,"approvals":[],"folders":[{"id":"test.u0.corrupt","path":"relative","runtime":"in-process","capabilities":{}}]}"#.to_owned(),
     ] {
         std::fs::write(&path, &corrupt).unwrap();
         let store = ApprovalStore::open(config.path());
@@ -208,6 +268,7 @@ fn an_unreadable_store_fails_closed_and_is_never_overwritten() {
             .unwrap()
             .record("test.u0.corrupt", Provenance::of(process(&plugin)));
         assert!(store.approve(record).is_err());
+        assert!(store.approve_folder("test.u0.corrupt", process(&plugin)).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt);
     }
 }

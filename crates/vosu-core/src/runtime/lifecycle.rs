@@ -634,6 +634,7 @@ impl RuntimeHooks for ProductionRuntime {
                 let current = self.config.current();
                 self.authorizer
                     .reload(&current.allowed_ips, &current.server_ip);
+                self.origins.set_dev_tool_origins(&current.dev_tool_origins);
                 *self.origins.overlay.write() = crate::desktop::dashboard_url(
                     &current.server_ip,
                     listen_target(&current)?.port,
@@ -683,6 +684,7 @@ impl RuntimeHooks for ProductionRuntime {
                             self.logger.update_debug(effective.debug_log);
                             self.api_v1.reload(&effective);
                             self.authorizer.reload(&effective.allowed_ips, &effective.server_ip);
+                            self.origins.set_dev_tool_origins(&effective.dev_tool_origins);
                             let previous_overlay = self.origins.overlay();
                             match listen_target(&effective) {
                                 Ok(target) => {

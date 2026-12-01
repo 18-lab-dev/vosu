@@ -177,6 +177,7 @@ pub(super) fn legacy_table(values: &HashMap<String, String>) -> toml::Table {
                 toml::Value::Float(parse_real_number(raw).unwrap_or(default))
             }
             ConfigDefault::String(_) => toml::Value::String(raw.clone()),
+            ConfigDefault::EmptyList => continue,
         };
         table.insert(item.binding.to_owned(), value);
     }

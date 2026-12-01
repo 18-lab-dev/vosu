@@ -1,6 +1,7 @@
 use super::parser::{format_number, parse_toml};
 use super::schema::{
-    BINDING_ORDER, Config, ConfigDefault, ConfigKey, DEFAULT_SCHEMA, NEWLINE_INSERTIONS,
+    BINDING_ORDER, Config, ConfigDefault, ConfigKey, DEFAULT_SCHEMA, DevToolOrigins,
+    NEWLINE_INSERTIONS,
 };
 use std::fmt::Write as _;
 
@@ -85,6 +86,9 @@ impl ConfigDocument {
                         schema_item.key,
                         value.as_str().unwrap_or(default).to_owned(),
                     );
+                }
+                ConfigDefault::EmptyList => {
+                    self.config.dev_tool_origins = DevToolOrigins::parse(value).unwrap_or_default();
                 }
             }
         }
@@ -199,6 +203,7 @@ impl ConfigDocument {
             "DASHBOARD_IP" => toml::Value::String(self.config.dashboard_ip.clone()),
             "DASHBOARD_PORT" => toml::Value::Float(self.config.dashboard_port),
             "ALLOWED_IPS" => toml::Value::String(self.config.allowed_ips.clone()),
+            "DEV_TOOL_ORIGINS" => self.config.dev_tool_origins.to_toml(),
             "MAX_PACKAGE_MIB" => toml::Value::Integer(self.config.max_package_mib as i64),
             _ => unreachable!("binding order contains only schema bindings"),
         }

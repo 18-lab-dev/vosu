@@ -663,6 +663,11 @@ checks a session ([A7 freeze](implementation-plan.md#a7-approved-contract-freeze
 API keys never acquire action scope, and the native broker keeps its
 separate CLI authority above.
 
+By default browser tool credentials on action and job routes are same-origin.
+The overlay listener also admits explicit `DEV_TOOL_ORIGINS` for launch
+exchange and tool credentials, without relaxing peer admission or capabilities.
+See [external development servers](../tools/protocol.md#external-development-servers).
+
 ### Plugin-owned operations (AF.3)
 
 Approved 2026-11-24. The 30-second invocation deadline above is unchanged,

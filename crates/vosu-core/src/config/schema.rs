@@ -18,6 +18,7 @@ pub struct Config {
     pub dashboard_ip: String,
     pub dashboard_port: f64,
     pub allowed_ips: String,
+    pub dev_tool_origins: DevToolOrigins,
     pub max_package_mib: f64,
 }
 
@@ -35,6 +36,7 @@ impl Default for Config {
             dashboard_ip: "127.0.0.1".to_owned(),
             dashboard_port: 24_051.0,
             allowed_ips: "127.0.0.1,localhost,absolute".to_owned(),
+            dev_tool_origins: DevToolOrigins::default(),
             max_package_mib: 512.0,
         }
     }
@@ -59,6 +61,45 @@ impl Config {
     }
 }
 
+/// Exact browser origins admitted to tool development endpoints only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DevToolOrigins(Vec<String>);
+
+impl DevToolOrigins {
+    pub(crate) fn parse(value: &toml::Value) -> Option<Self> {
+        let values = value.as_array()?.iter();
+        if values.len() > 64 {
+            return None;
+        }
+        values
+            .map(|value| {
+                let value = value.as_str()?;
+                let (scheme, authority) = value.split_once("://")?;
+                if value.len() > 300
+                    || !matches!(scheme, "http" | "https")
+                    || authority.is_empty()
+                    || authority
+                        .bytes()
+                        .any(|b| !b.is_ascii_graphic() || b"/\\?#@*%".contains(&b))
+                {
+                    return None;
+                }
+                let url = url::Url::parse(value).ok()?;
+                Some(url.origin().ascii_serialization())
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(Self)
+    }
+
+    pub(crate) fn to_toml(&self) -> toml::Value {
+        toml::Value::Array(self.0.iter().cloned().map(toml::Value::String).collect())
+    }
+
+    pub(crate) fn contains(&self, origin: &str) -> bool {
+        self.0.iter().any(|allowed| allowed == origin)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConfigKey {
     EnableAutoUpdate,
@@ -72,6 +113,7 @@ pub enum ConfigKey {
     DashboardIp,
     DashboardPort,
     AllowedIps,
+    DevToolOrigins,
     MaxPackageMib,
 }
 
@@ -80,6 +122,7 @@ pub enum ConfigDefault {
     Boolean(bool),
     Number(f64),
     String(&'static str),
+    EmptyList,
 }
 
 /// One entry in the source `defaultSchema`.
@@ -109,7 +152,7 @@ impl Default for ConfigSchema {
     }
 }
 
-const SCHEMA_ITEMS: [ConfigItem; 12] = [
+const SCHEMA_ITEMS: [ConfigItem; 13] = [
     item(
         ConfigKey::EnableAutoUpdate,
         "ENABLE_AUTOUPDATE",
@@ -177,6 +220,12 @@ const SCHEMA_ITEMS: [ConfigItem; 12] = [
         None,
     ),
     item(
+        ConfigKey::DevToolOrigins,
+        "DEV_TOOL_ORIGINS",
+        ConfigDefault::EmptyList,
+        None,
+    ),
+    item(
         ConfigKey::MaxPackageMib,
         "MAX_PACKAGE_MIB",
         ConfigDefault::Number(512.0),
@@ -203,7 +252,7 @@ pub const DEFAULT_SCHEMA: ConfigSchema = ConfigSchema {
 };
 
 /// Canonical serialization order for core `vosu.toml` bindings.
-pub const BINDING_ORDER: [&str; 12] = [
+pub const BINDING_ORDER: [&str; 13] = [
     "DEBUG_LOG",
     "ENABLE_AUTOUPDATE",
     "ENABLE_DASHBOARD",
@@ -215,6 +264,7 @@ pub const BINDING_ORDER: [&str; 12] = [
     "DASHBOARD_IP",
     "DASHBOARD_PORT",
     "ALLOWED_IPS",
+    "DEV_TOOL_ORIGINS",
     "MAX_PACKAGE_MIB",
 ];
 
@@ -222,5 +272,5 @@ pub const BINDING_ORDER: [&str; 12] = [
 pub const NEWLINE_INSERTIONS: [&str; 3] = [
     "START_AT_LOGIN",
     "API_V1_SUBSCRIPTION_DEBOUNCE",
-    "ALLOWED_IPS",
+    "DEV_TOOL_ORIGINS",
 ];

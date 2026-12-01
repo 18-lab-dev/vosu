@@ -1,0 +1,28 @@
+manifest_version = 1
+kind = "plugin"
+id = "example.hello"
+name = "Hello plugin"
+version = "0.1.0"
+host = ">=2.0.0-alpha.2, <3.0.0"
+abi_version = 1
+runtime = "process"
+settings_schema = "settings.schema.json"
+
+[targets.x86_64-unknown-linux-gnu]
+library = "lib/libvosu_hello_plugin.so"
+
+[targets.x86_64-pc-windows-msvc]
+library = "lib/vosu_hello_plugin.dll"
+
+[[provides]]
+id = "action:example.hello.greet"
+version = "1.0.0"
+
+[[actions]]
+name = "greet"
+version = "1.0.0"
+title = "Say hello"
+args_schema = "greet-args.schema.json"
+result_schema = "greet-result.schema.json"
+session = "none"
+cli = true

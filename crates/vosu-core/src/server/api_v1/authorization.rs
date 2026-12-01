@@ -1,7 +1,10 @@
 //! Credentials stop at the HTTP boundary; core receives only typed principals.
 use super::{actions::ActionAuthority, error::RequestFailure};
 use crate::actions::Principal;
-use crate::server::{broker::BrokerToken, routes::PeerAddress};
+use crate::server::{
+    broker::BrokerToken,
+    routes::{DevToolOrigin, PeerAddress},
+};
 use axum::{
     extract::{ConnectInfo, Request},
     http::{StatusCode, header},
@@ -21,8 +24,13 @@ impl Credentials {
         request: &Request,
         tools: &dyn ActionAuthority,
     ) -> Result<Self, RequestFailure> {
-        // Action authority never relaxes the outer peer policy. Additionally,
-        // credentials are same-origin only, even if read CORS is configured open.
+        // A dev origin is admitted only for tool session credentials, never
+        // for the loopback broker or as a substitute for a session.
+        let headers = request.headers();
+        let development = request
+            .extensions()
+            .get::<DevToolOrigin>()
+            .filter(|_| !headers.contains_key(header::AUTHORIZATION));
         for name in [header::ORIGIN, header::REFERER] {
             let mut values = request.headers().get_all(&name).iter();
             if let Some(value) = values.next() {
@@ -31,16 +39,19 @@ impl Credentials {
                         .to_str()
                         .ok()
                         .and_then(|value| url::Url::parse(value).ok())
-                        .zip(
-                            request
-                                .headers()
-                                .get(header::HOST)
-                                .and_then(|v| v.to_str().ok()),
-                        )
-                        .is_some_and(|(url, host)| {
-                            request.headers().get_all(header::HOST).iter().count() == 1
-                                && url::Url::parse(&format!("http://{host}"))
-                                    .is_ok_and(|expected| url.origin() == expected.origin())
+                        .is_some_and(|url| {
+                            if let Some(origin) = development {
+                                return url.origin().ascii_serialization().as_bytes()
+                                    == origin.0.as_bytes();
+                            }
+                            headers.get_all(header::HOST).iter().count() == 1
+                                && headers
+                                    .get(header::HOST)
+                                    .and_then(|v| v.to_str().ok())
+                                    .is_some_and(|host| {
+                                        url::Url::parse(&format!("http://{host}"))
+                                            .is_ok_and(|expected| url.origin() == expected.origin())
+                                    })
                         });
                 if !valid {
                     return Err(RequestFailure(

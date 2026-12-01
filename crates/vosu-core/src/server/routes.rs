@@ -15,7 +15,7 @@ use axum::{
         ConnectInfo, Extension, Request, State, connect_info::IntoMakeServiceWithConnectInfo,
     },
     http::{HeaderName, HeaderValue, Method, StatusCode, header},
-    response::Response,
+    response::{IntoResponse, Response},
 };
 
 use super::{
@@ -24,6 +24,9 @@ use super::{
 };
 use crate::removed_routes::RemovedFeature;
 
+mod admission;
+mod tool_cors;
+pub(super) use tool_cors::DevToolOrigin;
 mod responses;
 use responses::*;
 
@@ -370,58 +373,23 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
                 .unwrap();
         }
     }
-    let allowed = {
-        let peer = request_peer(&request);
-        let header_text = |name: HeaderName| {
-            request
-                .headers()
-                .get(name)
-                .map(|value| value.to_str().unwrap_or("\0"))
-        };
-        let headers = RequestHeaders {
-            origin: header_text(header::ORIGIN),
-            referer: header_text(header::REFERER),
-        };
-        let peer = peer
-            .map(|address| address.ip())
-            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-        let decision = providers.authorization.authorize(peer, headers);
-        let dashboard_source = !decision.header_ok
-            && providers
-                .authorization
-                .origins()
-                .is_some_and(|(origins, _)| {
-                    origins.dashboard_enabled()
-                        && headers
-                            .origin
-                            .or(headers.referer)
-                            .and_then(|value| url::Url::parse(value).ok())
-                            .is_some_and(|source| {
-                                source.origin().ascii_serialization()
-                                    == origins.safe_origin(true, request.headers(), local_ip)
-                            })
-                });
-        let key_route = (request.method() == Method::POST
-            && matches!(
-                classify(request.method(), request.uri().path()),
-                Some(Endpoint::CounterSettings)
-            ))
-            || request.uri().path() == "/websocket/commands";
-        decision.peer_ok
-            && (decision.header_ok
-                || dashboard_source
-                || (request.method() == Method::GET && request.uri().path() == "/api/dashboard")
-                || (key_route
-                    && (super::api_keys::presented(request.headers(), true)
-                        .is_ok_and(|k| k.is_some())
-                        || request
-                            .headers()
-                            .get(header::AUTHORIZATION)
-                            .and_then(|value| value.to_str().ok())
-                            .and_then(|value| value.split_once(' '))
-                            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer")))))
-    };
-    if !allowed {
+    let listener = providers.authorization.origins();
+    let session_exchange = request.uri().path() == tool_cors::SESSION_PATH
+        && matches!(*request.method(), Method::POST | Method::OPTIONS);
+    let tool_surface = matches!(
+        classify(request.method(), request.uri().path()),
+        Some(Endpoint::ToolHost)
+    );
+    let dev_origin = (api_v1 || session_exchange || tool_surface)
+        .then(|| tool_cors::development_origin(listener, &request))
+        .flatten();
+    if !admission::allowed(&providers, &request, local_ip, dev_origin.is_some()) {
+        if session_exchange || tool_surface {
+            return tool_cors::exchange_response(
+                (StatusCode::FORBIDDEN, "Not Found").into_response(),
+                None,
+            );
+        }
         if api_v1 {
             return cors(super::api_v1::error::error(
                 StatusCode::FORBIDDEN,
@@ -436,13 +404,40 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
                 .unwrap(),
         );
     }
+    let exchange_origin = if session_exchange && !listener.is_some_and(|(_, dashboard)| dashboard) {
+        match tool_cors::exchange_origin(listener, &request, local_ip, dev_origin.as_ref()) {
+            Ok(origin) if request.method() == Method::OPTIONS => {
+                return tool_cors::preflight(&request, origin.as_ref());
+            }
+            Ok(origin) => origin,
+            Err(()) => {
+                return tool_cors::exchange_response(
+                    (StatusCode::FORBIDDEN, "Not Found").into_response(),
+                    None,
+                );
+            }
+        }
+    } else {
+        None
+    };
     if api_v1 {
-        return api_v1_cors(
+        let tool_action =
+            dev_origin.is_some() && super::api_v1::router::tool_action_route(request.uri().path());
+        if tool_action {
+            request
+                .extensions_mut()
+                .insert(dev_origin.as_ref().unwrap().clone());
+        }
+        let response = api_v1_cors(
             providers
                 .delegate
                 .handle(Endpoint::ApiV1, request, Bytes::new())
                 .await,
         );
+        return match dev_origin {
+            Some(origin) => tool_cors::dev_response(response, origin, tool_action),
+            None => response,
+        };
     }
 
     let method = request.method().clone();
@@ -752,10 +747,15 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
             match to_bytes(body, MAX_POST_BODY).await {
                 Ok(body) => body,
                 Err(_) => {
-                    return cors(json(
+                    let response = json(
                         StatusCode::PAYLOAD_TOO_LARGE,
                         error_json("payload too large"),
-                    ));
+                    );
+                    return if session_exchange {
+                        tool_cors::exchange_response(response, exchange_origin.as_ref())
+                    } else {
+                        cors(response)
+                    };
                 }
             }
         } else {
@@ -823,6 +823,10 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         // Dashboard HTML contains the CSRF secret. Never expose it to overlay
         // fetches via the overlay protocol's permissive read CORS policy.
         response
+    } else if session_exchange {
+        tool_cors::exchange_response(response, exchange_origin.as_ref())
+    } else if let Some(origin) = dev_origin {
+        tool_cors::dev_response(cors(response), origin, false)
     } else {
         cors(response)
     }
@@ -878,7 +882,7 @@ pub fn classify(method: &Method, path: &str) -> Option<Endpoint> {
         "/tools" => None,
         "/plugins" if get => Some(Plugins),
         "/plugins" => None,
-        "/tools/_host/v1/session" if post => Some(ToolSession),
+        tool_cors::SESSION_PATH if post => Some(ToolSession),
         // Every other `/tools/` method, upgrade and path is 404 (A7.2).
         _ if path.starts_with("/tools/") => file_read.then_some(ToolHost),
         _ if tool_management(method, path) => Some(ToolManagement),

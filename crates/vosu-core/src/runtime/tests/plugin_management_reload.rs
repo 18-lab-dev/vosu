@@ -2,6 +2,37 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[tokio::test]
+async fn dev_plugin_folder_approval_survives_rebuild_and_can_be_revoked() {
+    vosu_proptest::bounded!(async {
+        let fixture = fixture().await;
+        let pending = fixture.plugin(PROCESS_ID).await;
+        let path = format!("/api/plugins/{PROCESS_ID}/approval");
+        let mut review = pending["approval"].clone();
+        review["trust_folder"] = pending["provenance"]["path"].clone();
+        let (status, running) = fixture.call(Method::POST, &path, review).await;
+        assert_eq!(status, StatusCode::OK, "{running}");
+        assert_eq!(running["state"], "running");
+        assert_eq!(running["folder_trust"], true);
+        std::fs::write(fixture.package.path().join("lib/plugin.bin"), b"recompiled").unwrap();
+        let (status, restarted) = fixture
+            .call(
+                Method::POST,
+                &format!("/api/plugins/{PROCESS_ID}/restart"),
+                json!({"generation": running["generation"]}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{restarted}");
+        assert_eq!(restarted["state"], "running");
+        assert_ne!(restarted["generation"], running["generation"]);
+        let (status, revoked) = fixture.call(Method::DELETE, &path, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{revoked}");
+        assert_eq!(revoked["folder_trust"], false);
+        assert_eq!(revoked["state"], "approval_required");
+        fixture.shutdown().await;
+    });
+}
+
+#[tokio::test]
 async fn dev_plugin_restart_refuses_in_process_switch_without_dlopen() {
     vosu_proptest::bounded!(async {
         let fixture = fixture().await;

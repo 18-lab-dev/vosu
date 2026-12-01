@@ -474,6 +474,7 @@ fn load_package(
                 library_path,
                 manifest_sha256,
                 installed,
+                &manifest,
             ))
         }
     };

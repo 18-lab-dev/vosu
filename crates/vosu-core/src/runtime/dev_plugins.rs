@@ -5,11 +5,8 @@
 //! build policy (`vosu_core::plugin::load_development`):
 //!
 //! - debug builds keep the documented in-process developer exception;
-//! - prerelease release builds accept `--plugin` without the
-//!   release-forbidden `test-harness` feature, as `user` trust: an
-//!   in-process request is refused and left unloaded, a process request
-//!   runs only after approval;
-//! - stable release builds refuse every `--plugin` package.
+//! - release builds grant only user-trust process execution to `--plugin`
+//!   packages; in-process requests are refused rather than downgraded.
 //!
 //! A process package from either origin starts only through the shared
 //! approval gate (`vosu_core::plugin::approval::ApprovalGate`).

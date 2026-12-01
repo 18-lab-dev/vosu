@@ -220,14 +220,16 @@ file in the default application.
 
 Use repeatable `--tool <directory>` arguments to serve trusted development
 web tools from their package directories. Manifest, settings and UI edits do
-not require a daemon restart. In a debug build, `--plugin <directory>` can
-load a development plugin in-process; a debug process plugin still needs
-approval. Non-debug prereleases accept `--plugin` for user-trust process
-plugins only and refuse in-process requests. Stable releases refuse
-`--plugin`. On the **Plugins** page (`/plugins`), approve the exact manifest and library
-before the child starts. Changed bytes need fresh approval. A process host
-is **not a sandbox**. See the [tool protocol](docs/tools/protocol.md) and
-[plugin authoring guide](docs/plugins/authoring.md).
+not require a daemon restart. To load a native development plugin, use
+`--plugin <directory>` or place it under `<data>/local-plugins/`. Non-debug
+builds accept only process plugins; debug builds retain the explicit
+in-process developer exception for `--plugin`. On **Plugins** (`/plugins`),
+review and approve the manifest and library before the child starts. Changed
+bytes need fresh approval unless you choose **Trust this local folder across
+rebuilds** for a folder you control. The grant is revocable and does not cover
+catalog packages or new capability requests. A process host is **not a
+sandbox**. Start with the [Hello plugin](examples/plugins/hello-plugin/) or
+see the [plugin authoring guide](docs/plugins/authoring.md).
 
 Production startup requires the bundled `vosu.osu` plugin and its discovery
 service. A missing plugin, load/create failure, or absent discovery service
@@ -500,7 +502,7 @@ For each counter, the package root's `settings.schema.toml` is the authoritative
 
 ## Configuration
 
-Edit `vosu.toml` in the platform configuration root. It is a flat, typed TOML document with 12 uppercase core binding names. The daemon watches its parent directory and applies supported changes without restarting. Writes use a temporary file in the same directory, flush and sync it, then atomically replace the target.
+Edit `vosu.toml` in the platform configuration root. It is a flat, typed TOML document with 13 uppercase core binding names. The daemon watches its parent directory and applies supported changes without restarting. Writes use a temporary file in the same directory, flush and sync it, then atomically replace the target.
 
 ```toml
 DEBUG_LOG = false
@@ -516,6 +518,7 @@ SERVER_PORT = 24050.0
 DASHBOARD_IP = "127.0.0.1"
 DASHBOARD_PORT = 24051.0
 ALLOWED_IPS = "127.0.0.1,localhost,absolute"
+DEV_TOOL_ORIGINS = []
 
 MAX_PACKAGE_MIB = 512.0
 ```
@@ -535,6 +538,7 @@ At startup, malformed canonical TOML leaves every source file untouched. During 
 | `DASHBOARD_IP` | `127.0.0.1` | Independent trusted dashboard listener, loopback-only by default even when overlays are shared on a LAN. |
 | `DASHBOARD_PORT` | `24051` | Trusted dashboard and management port. |
 | `ALLOWED_IPS` | `127.0.0.1,localhost,absolute` | Peer IPs/CIDRs, legacy IPv4 wildcard octets, and allowed Origin/Referer hostname tokens. Loopback peers are always allowed. `absolute` is a literal legacy hostname token, not a wildcard or authentication bypass. |
+| `DEV_TOOL_ORIGINS` | `[]` | TOML-only list of exact HTTP(S) origins for [external tool development servers](docs/tools/protocol.md#external-development-servers), for example `["http://localhost:5173"]`. Does not grant dashboard or catalog access. |
 | `MAX_PACKAGE_MIB` | `512` | Catalog package compressed/expanded cap in MiB; integer `1`–`4096`, shared by resolution and download. Oversized entries remain valid catalogs but cannot be installed at the current cap. |
 
 Plugin-owned settings no longer live in `vosu.toml`: they are stored as explicit overrides in `<config>/plugins/settings.json` and edited in the dashboard on the **Plugins** page (`/plugins`, `GET`/`POST /api/plugins/<id>/settings`):

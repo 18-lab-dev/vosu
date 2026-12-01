@@ -15,7 +15,7 @@ pub use io::{AtomicReplace, ConfigStoreOptions, SystemAtomicReplace};
 pub(crate) use migration::{PRE_RENAME_ENV_FILENAME, parse_real_number};
 pub use schema::{
     BINDING_ORDER, Config, ConfigDefault, ConfigItem, ConfigKey, ConfigSchema, DEFAULT_SCHEMA,
-    NEWLINE_INSERTIONS,
+    DevToolOrigins, NEWLINE_INSERTIONS,
 };
 pub use store::{ConfigChanged, ConfigStore};
 

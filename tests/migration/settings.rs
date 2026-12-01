@@ -261,7 +261,7 @@ async fn fresh_2_0_install_creates_clean_defaults_with_zero_fake_legacy_records(
             .is_empty()
     );
 
-    // Canonical default vosu.toml contains only the 12 core bindings.
+    // Canonical default vosu.toml contains only the core bindings.
     let table = read_toml_table(&config.join("vosu.toml"));
     assert_eq!(table.len(), BINDING_ORDER.len());
     for key in BINDING_ORDER {

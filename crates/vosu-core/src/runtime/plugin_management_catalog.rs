@@ -197,8 +197,11 @@ impl PluginManagement {
         let Some(requirement) = runtime.process_requirement(&record) else {
             return stale();
         };
-        let requested = match approval_input(body) {
-            Ok(digests) => digests,
+        let requested = match ApprovalInput::parse(body) {
+            Ok((digests, None)) => digests,
+            Ok((_, Some(_))) => {
+                return invalid_approval_request("folder trust is only for local process plugins");
+            }
             Err(message) => return invalid_approval_request(message),
         };
         let replacement = self.updated_installed(plugin);

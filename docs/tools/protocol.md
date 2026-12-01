@@ -126,6 +126,7 @@ and no static fallthrough.
 | --- | --- | --- |
 | `GET /tools` | core | 302 to the dashboard Tools page; 404 when the dashboard is off |
 | `POST /tools/_host/v1/session` | core | The [session exchange](#launch-and-session-exchange) |
+| `OPTIONS /tools/_host/v1/session` | core | CORS preflight for the exact launch-session exchange |
 | `GET /tools/_host/v2/bridge.js` | tool host | The [bridge](#browser-bridge), `text/javascript; charset=utf-8` |
 | `GET /tools/_host/v1/theme.css` | tool host | `tokens.css` + `\n` + `system.css`, `text/css; charset=utf-8` ([design system](design.md)) |
 | `GET /tools/_host/v1/design` | tool host | `design.html`, every component in both modes, `text/html; charset=utf-8` |
@@ -251,6 +252,30 @@ A tool UI must not copy the session into `localStorage`, `sessionStorage`,
 IndexedDB, cookies or a URL, must not open same-origin pages with an opener,
 and must not frame overlays: every overlay that later loads in the tab shares
 that origin and its storage.
+
+## External development servers
+
+For a Vite or other HMR app that calls the overlay listener directly, add its
+exact browser origin to `vosu.toml`:
+
+```toml
+DEV_TOOL_ORIGINS = ["http://localhost:5173"]
+```
+
+Different ports, hostnames and schemes are different origins. The list
+defaults to empty; values must be HTTP(S) origins without a path (including
+a trailing slash), query, fragment, credentials or wildcard. Invalid lists
+are treated as empty. Use only development origins you control.
+
+Use the overlay listener's address (by default `http://127.0.0.1:24050`) as
+the base for API v1 and tool-host requests. Public state and settings stay
+read-only. To call actions directly from the dev server, exchange a normal,
+unused dashboard launch code there, then send the returned token only on the
+[session-scoped routes](#launch-and-session-exchange). Use `credentials: "omit"`
+and `redirect: "error"`; never persist the token. An allowlisted origin is not
+a session or capability grant and doesn't bypass `ALLOWED_IPS` peer checks.
+It never allows dashboard, catalog or plugin management, nor the native
+CLI broker. No service proxy is added.
 
 ## Browser bridge
 

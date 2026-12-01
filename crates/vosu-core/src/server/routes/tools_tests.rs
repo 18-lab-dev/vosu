@@ -2,6 +2,78 @@ use super::*;
 use vosu_proptest::bounded;
 
 #[tokio::test]
+async fn dev_tool_cors_admits_the_exact_origin_only_on_the_overlay_tool_routes() {
+    const VITE: &str = "http://localhost:5173";
+    let configured =
+        crate::config::ConfigDocument::parse(r#"DEV_TOOL_ORIGINS = ["http://localhost:5173"]"#)
+            .unwrap();
+    let (overlay, origins) = split_providers(false);
+    origins.set_dev_tool_origins(&configured.config().dev_tool_origins);
+    for method in [Method::OPTIONS, Method::POST] {
+        for (origin, accepted) in [
+            (VITE, true),
+            ("http://localhost:5174", false),
+            ("null", false),
+        ] {
+            let mut request = make_request(method.clone(), tool_cors::SESSION_PATH, Body::empty());
+            request
+                .headers_mut()
+                .insert(header::HOST, HeaderValue::from_static("127.0.0.1:24860"));
+            request
+                .headers_mut()
+                .insert(header::ORIGIN, HeaderValue::from_static(origin));
+            request.headers_mut().insert(
+                header::ACCESS_CONTROL_REQUEST_METHOD,
+                HeaderValue::from_static("POST"),
+            );
+            let response = bounded!(dispatch(State(overlay.clone()), request));
+            if accepted {
+                let expected = if method == Method::OPTIONS {
+                    StatusCode::NO_CONTENT
+                } else {
+                    StatusCode::OK
+                };
+                assert_eq!(response.status(), expected);
+                assert_eq!(
+                    response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+                    VITE
+                );
+                assert_eq!(
+                    response.headers()[header::ACCESS_CONTROL_ALLOW_HEADERS],
+                    "Content-Type"
+                );
+            } else {
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                assert!(
+                    !response
+                        .headers()
+                        .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                );
+            }
+        }
+    }
+
+    let (dashboard, origins) = split_providers(true);
+    origins.set_dev_tool_origins(&configured.config().dev_tool_origins);
+    for path in [
+        "/api/settingsSave",
+        "/api/tools/demo/launch",
+        "/api/plugins/demo.test/approval",
+        "/api/catalog/status",
+    ] {
+        let mut request = make_request(Method::POST, path, Body::empty());
+        request
+            .headers_mut()
+            .insert(header::ORIGIN, HeaderValue::from_static(VITE));
+        request
+            .headers_mut()
+            .insert("x-vosu-csrf", origins.csrf.parse().unwrap());
+        let response = bounded!(dispatch(State(dashboard.clone()), request));
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn tool_routes_are_the_exact_a7_2_inventory_and_mutations_require_dashboard_csrf() {
     for (method, path) in [
         (Method::GET, "/api/tools"),

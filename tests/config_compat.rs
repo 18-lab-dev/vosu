@@ -23,6 +23,7 @@ const EXPECTED_DEFAULT: &str = concat!(
     "DASHBOARD_IP = \"127.0.0.1\"\n",
     "DASHBOARD_PORT = 24051.0\n",
     "ALLOWED_IPS = \"127.0.0.1,localhost,absolute\"\n",
+    "DEV_TOOL_ORIGINS = []\n",
     "\n",
     "MAX_PACKAGE_MIB = 512\n",
 );

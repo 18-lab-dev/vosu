@@ -14,6 +14,7 @@ pub struct Origins {
     listeners: RwLock<Option<[tokio::sync::watch::Receiver<super::runtime::ListenerState>; 2]>>,
     pub csrf: String,
     pub previous_dashboard: RwLock<Option<String>>,
+    dev_tool_origins: RwLock<crate::config::DevToolOrigins>,
     /// A7.3: false when the dashboard is off for this run. Its origin is then
     /// never trusted, and the overlay listener's dashboard discovery and
     /// redirects are 404, since nothing of ours serves that origin.
@@ -29,6 +30,7 @@ impl Origins {
             csrf: random.iter().map(|v| format!("{v:02x}")).collect(),
             listeners: RwLock::new(None),
             previous_dashboard: RwLock::new(None),
+            dev_tool_origins: RwLock::default(),
             dashboard_enabled: true,
         })
     }
@@ -39,6 +41,16 @@ impl Origins {
     }
     pub fn dashboard_enabled(&self) -> bool {
         self.dashboard_enabled
+    }
+    pub(crate) fn set_dev_tool_origins(&self, origins: &crate::config::DevToolOrigins) {
+        let mut current = self.dev_tool_origins.write();
+        if *current != *origins {
+            current.clone_from(origins);
+        }
+    }
+
+    pub(super) fn is_dev_tool_origin(&self, origin: &str) -> bool {
+        self.dev_tool_origins.read().contains(origin)
     }
     pub fn observe_listeners(
         &self,

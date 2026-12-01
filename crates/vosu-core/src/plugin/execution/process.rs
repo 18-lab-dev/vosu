@@ -12,7 +12,7 @@ use std::time::Duration;
 use vosu_plugin_api::{PluginManifest, vosu_status};
 
 use crate::identity::PluginInstanceId;
-use crate::plugin::approval::Provenance;
+use crate::plugin::approval::{FolderCapabilities, Provenance};
 use crate::plugin::error::HostError;
 use crate::plugin::host_services::{self, PluginHostHandler};
 
@@ -27,6 +27,7 @@ pub struct ProcessPackage {
     library: PathBuf,
     manifest_sha256: [u8; 32],
     installed: Option<Provenance>,
+    folder_capabilities: Option<Arc<FolderCapabilities>>,
 }
 
 impl ProcessPackage {
@@ -35,17 +36,26 @@ impl ProcessPackage {
         library: PathBuf,
         manifest_sha256: [u8; 32],
         installed: Option<Provenance>,
+        manifest: &PluginManifest,
     ) -> Self {
+        let folder_capabilities = installed
+            .is_none()
+            .then(|| Arc::new(FolderCapabilities::of(manifest)));
         Self {
             root,
             library,
             manifest_sha256,
             installed,
+            folder_capabilities,
         }
     }
 
     pub(crate) fn installed_provenance(&self) -> Option<&Provenance> {
         self.installed.as_ref()
+    }
+
+    pub(crate) fn folder_capabilities(&self) -> Option<&FolderCapabilities> {
+        self.folder_capabilities.as_deref()
     }
 
     /// The canonical package directory.

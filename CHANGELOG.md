@@ -4,6 +4,13 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 ## Unreleased — 2.0 authoring and migration
 
+- **Plugins** can trust a local process-plugin folder across rebuilds. Approval
+  is still required for a different folder or new capabilities, and folder
+  trust can be revoked from the plugin card.
+- Web-tool authors can list exact local development-server origins with
+  `DEV_TOOL_ORIGINS` in `vosu.toml`. A new
+  [Hello plugin](examples/plugins/hello-plugin/) demonstrates building,
+  loading, configuring and checking a native plugin.
 - Stable upgrades can review official 1.x replacements from the migration
   banner. Check the catalogs, then review and confirm the usual install plan.
   Supported legacy data and settings transfer before the new plugin starts;

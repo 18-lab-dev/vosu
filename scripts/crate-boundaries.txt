@@ -34,6 +34,7 @@ vosu-pp
 vosu-release-smoke
 vosu-surface -> vosu-plugin-api
 vosu-plugin-testkit -> vosu-plugin-api
+vosu-hello-plugin -> vosu-plugin-api
 # AF.9 (S0): the published SDK has no workspace edge of any kind; its
 # workspace-only PlanMemory, sync-read interception, bundled registration
 # and read-plan profiler live in the `publish = false` vosu-plugin-internal.

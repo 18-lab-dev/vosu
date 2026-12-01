@@ -82,6 +82,7 @@ SERVER_PORT = 24050.0
 DASHBOARD_IP = \"127.0.0.1\"
 DASHBOARD_PORT = 24051.0
 ALLOWED_IPS = \"127.0.0.1,localhost,absolute\"
+DEV_TOOL_ORIGINS = []
 
 MAX_PACKAGE_MIB = 512
 ";
@@ -109,9 +110,75 @@ fn defaults_and_serialization_match_canonical_toml_bytes() {
             "DASHBOARD_IP",
             "DASHBOARD_PORT",
             "ALLOWED_IPS",
+            "DEV_TOOL_ORIGINS",
             "MAX_PACKAGE_MIB",
         ]
     );
+}
+
+#[test]
+fn dev_tool_origins_only_admits_exact_http_origins_and_round_trips() {
+    let input = r#"DEV_TOOL_ORIGINS = ["http://localhost:5173", "https://example.test", "http://[::1]:5173"]"#;
+    let mut document = ConfigDocument::parse(input).unwrap();
+    assert!(
+        document
+            .config()
+            .dev_tool_origins
+            .contains("http://localhost:5173")
+    );
+    assert!(
+        !document
+            .config()
+            .dev_tool_origins
+            .contains("http://localhost:5174")
+    );
+    assert!(
+        document
+            .config()
+            .dev_tool_origins
+            .contains("https://example.test")
+    );
+    assert!(
+        document
+            .config()
+            .dev_tool_origins
+            .contains("http://[::1]:5173")
+    );
+    assert_eq!(
+        ConfigDocument::parse(&document.serialize()).unwrap(),
+        document
+    );
+    document.refresh("DEBUG_LOG = true").unwrap();
+    assert!(
+        document
+            .config()
+            .dev_tool_origins
+            .contains("http://localhost:5173")
+    );
+
+    for invalid in [
+        r#""http://localhost:5173""#,
+        r#"[42]"#,
+        r#"["null"]"#,
+        r#"["*"]"#,
+        r#"["http://*.example.test"]"#,
+        r#"["ftp://localhost:5173"]"#,
+        r#"["http://localhost:5173/"]"#,
+        r#"["http://localhost:5173/foo/.."]"#,
+        r#"["http://localhost:5173?x"]"#,
+        r#"["http://localhost:5173#x"]"#,
+        r#"["http://user@localhost:5173"]"#,
+        r#"["http://localhost:5173", "null"]"#,
+    ] {
+        document
+            .refresh(&format!("DEV_TOOL_ORIGINS = {invalid}"))
+            .unwrap();
+        assert_eq!(
+            document.config().dev_tool_origins,
+            DevToolOrigins::default(),
+            "{invalid}"
+        );
+    }
 }
 
 #[test]

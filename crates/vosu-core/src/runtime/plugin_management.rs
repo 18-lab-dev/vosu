@@ -302,17 +302,24 @@ fn decode_segment(raw: &str) -> Option<String> {
 struct ApprovalInput {
     manifest_sha256: String,
     library_sha256: String,
+    #[serde(default)]
+    trust_folder: Option<PathBuf>,
 }
 
-fn approval_input(body: &[u8]) -> Result<Digests, &'static str> {
-    let input: ApprovalInput = serde_json::from_slice(body)
-        .map_err(|_| "expected {\"manifest_sha256\", \"library_sha256\"}")?;
-    let parse =
-        |value| Sha256Digest::parse_hex(value).ok_or("a digest is 64 lowercase hexadecimal digits");
-    Ok(Digests {
-        manifest_sha256: parse(&input.manifest_sha256)?,
-        library_sha256: parse(&input.library_sha256)?,
-    })
+impl ApprovalInput {
+    fn parse(body: &[u8]) -> Result<(Digests, Option<PathBuf>), &'static str> {
+        let input: Self = serde_json::from_slice(body).map_err(
+            |_| r#"expected {"manifest_sha256", "library_sha256", optional "trust_folder"}"#,
+        )?;
+        let parse = |value| {
+            Sha256Digest::parse_hex(value).ok_or("a digest is 64 lowercase hexadecimal digits")
+        };
+        let digests = Digests {
+            manifest_sha256: parse(&input.manifest_sha256)?,
+            library_sha256: parse(&input.library_sha256)?,
+        };
+        Ok((digests, input.trust_folder))
+    }
 }
 
 fn invalid_approval_request(message: &'static str) -> Response {
@@ -554,6 +561,11 @@ impl PluginManagement {
         view["approved"] = json!(approved);
         if plugin.trust == Trust::Installed {
             view["approval_revocable"] = json!(self.installed_approval_revocable(plugin, digests));
+        } else if plugin.trust == Trust::User {
+            let provenance = Provenance::of(process);
+            let folder_grant = self.store.has_folder_grant(&package.id, &provenance);
+            view["approval_revocable"] = json!(folder_grant || approved);
+            view["folder_trust"] = json!(folder_grant);
         }
         view["generation"] = json!(generation);
         let Some(status) = status else {
@@ -584,13 +596,18 @@ impl PluginManagement {
             ProcessPhase::Stopped => "stopped",
         };
         view["state"] = json!(state);
-        if state == "approval_required"
-            && let Some(digests) = digests
-        {
-            view["approval"] = json!({
-                "manifest_sha256": digests.manifest_sha256,
-                "library_sha256": digests.library_sha256,
-            });
+        if let Some(digests) = digests {
+            let disclosure = || {
+                json!({
+                    "manifest_sha256": digests.manifest_sha256,
+                    "library_sha256": digests.library_sha256,
+                })
+            };
+            if state == "approval_required" {
+                view["approval"] = disclosure();
+            } else if approved && view["folder_trust"] == false {
+                view["folder_review"] = disclosure();
+            }
         }
         view
     }
@@ -647,7 +664,7 @@ impl PluginManagement {
                 "only a user-trust process plugin needs approval",
             );
         };
-        let requested = match approval_input(body) {
+        let (requested, folder) = match ApprovalInput::parse(body) {
             Ok(requested) => requested,
             Err(message) => return invalid_approval_request(message),
         };
@@ -657,7 +674,7 @@ impl PluginManagement {
                 return refusal(StatusCode::CONFLICT, "approval_stale", failure.to_string());
             }
         };
-        if current != requested {
+        if current != requested || folder.as_deref().is_some_and(|path| path != process.root()) {
             return refusal(
                 StatusCode::CONFLICT,
                 "approval_stale",
@@ -665,9 +682,20 @@ impl PluginManagement {
             );
         }
         let provenance = Provenance::of(&process);
-        let record = current.record(&id, provenance.clone());
-        let unchanged = self.store.record(&id, &provenance) == Ok(Some(record.clone()));
-        if let Err(error) = self.store.approve(record) {
+        let (unchanged, saved) = if folder.is_some() {
+            if plugin.trust != Trust::User {
+                return invalid_approval_request("folder trust is only for local process plugins");
+            }
+            (
+                self.approved(&id, &process, Some(current)),
+                self.store.approve_folder(&id, &process),
+            )
+        } else {
+            let record = current.record(&id, provenance.clone());
+            let unchanged = self.store.record(&id, &provenance) == Ok(Some(record.clone()));
+            (unchanged, self.store.approve(record))
+        };
+        if let Err(error) = saved {
             return refusal(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "approval_not_saved",

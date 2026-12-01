@@ -1622,9 +1622,9 @@ caller-supplied `warning_shown` is not authority.
 #### Process-plugin approval and management (A5.5, approved 2026-11-24)
 
 Approval is the explicit user decision that lets a `user`-trust plugin run
-native code under `runtime = "process"`. It is never implied by a directory,
-an id, a source, a previous approval for other bytes, or a noninteractive
-start.
+native code under `runtime = "process"`. Only explicitly trusted local
+folders can bypass per-build digest approval; noninteractive starts never
+grant approval.
 
 **Builds.** A `--plugin <dir>` manifest is handled according to the build:
 
@@ -1637,8 +1637,8 @@ start.
   is refused at load with `VOSU_ERR_PERMISSION_DENIED`: it is logged and left
   unloaded, never rewritten to `process`. A request for `process` runs only
   after approval.
-- **Stable release.** `--plugin` is still refused unless a separate approval
-  changes that.
+- **Stable release.** `--plugin` runs only as a user-trust process plugin,
+  after approval. The same applies to drop-ins under `<data>/local-plugins/`.
 
 **Approval record.** A record holds:
 
@@ -1653,15 +1653,17 @@ start.
 
 Development records live in `plugins/approvals.json` under the configuration
 root, inside the prerelease subdirectory for prerelease builds (D21). The
-file is replaced atomically in the same directory and holds one record per
-`(id, provenance)`. Only the approval route below writes it.
+file is replaced atomically in the same directory and holds one approval per
+`(id, provenance)`, either the exact digest record or an explicit local folder
+grant. A folder grant binds the canonical absolute path, plugin id, execution
+mode and reviewed capability ceiling. It is never used for catalog packages.
 
 **Checking a record.** Every load and every restart, automatic or manual,
-checks every bound value. Any difference leaves the plugin
-`approval_required`, and it does not execute.
-
-The plugin host also re-verifies the library digest from the file it opened
-(plugin-abi.md §7.6), so replacing the file after core's check fails startup
+checks every bound value. Changed digests on an exact approval, or changes
+to a folder grant's identity, runtime or capability ceiling, leave the
+plugin `approval_required` rather than executing it. Even with a folder
+grant the host re-verifies the fresh library digest from the file it opens
+(plugin-abi.md §7.6), so replacing that file after core's check fails startup
 with stage `approval`.
 
 **2026-11-26 — installed approvals.** The installed-record publication
@@ -1682,11 +1684,9 @@ the catalog requires a new plan.
 **2026-11-26 ([ADR 0025](../decisions/0025-linux-plugin-user-namespaces.md)).**
 The native approval disclosure shows the same fixed Linux user-namespace
 wording as the install review. `GET /api/plugins` includes
-`"linux_user_namespaces": true` for an opted-in manifest. The approval
-request still contains only the exact manifest and library SHA-256 digests.
-Even when the library digest stays the same, changing the declaration
-changes the manifest digest and requires new approval on the next load of
-that manifest.
+`"linux_user_namespaces": true` for an opted-in manifest. Adding this request
+always needs fresh approval, even for an approved local folder whose library
+digest is unchanged.
 
 **Management routes.** These follow "API placement":
 
@@ -1698,8 +1698,8 @@ that manifest.
 
 | Route | Effect |
 | --- | --- |
-| `GET /api/plugins` | Lists every plugin with `id`, `runtime`, `trust`, `provenance`, `generation`, `state`, `reason`, crash events in the current window and the next restart delay. A plugin that needs approval also has `approval: {"manifest_sha256", "library_sha256"}`. |
-| `POST /api/plugins/<id>/approval` `{"manifest_sha256", "library_sha256"}` | Both digests must equal the currently pending ones, or the result is 409 `approval_stale`. Persists the record, then starts the plugin. Returns 400 `approval_not_applicable` when the plugin does not need explicit approval. |
+| `GET /api/plugins` | Lists every plugin with `id`, `runtime`, `trust`, `provenance`, `generation`, `state`, `reason`, crash events in the current window and the next restart delay. A plugin that needs approval also has `approval: {"manifest_sha256", "library_sha256"}`. A local process plugin reports `folder_trust` and, when currently approved by digest, `folder_review` with the digests for upgrading the grant. |
+| `POST /api/plugins/<id>/approval` `{"manifest_sha256", "library_sha256"}` | Both digests must equal the reviewed ones, or the result is 409 `approval_stale`. For local process plugins only, optional `trust_folder` must equal the displayed canonical package path. Persists the chosen approval, then starts the plugin if needed. Returns 400 `approval_not_applicable` when the plugin does not need explicit approval. |
 | `DELETE /api/plugins/<id>/approval` | Removes the record and runs the controlled teardown (plugin-abi.md §7.6). The plugin becomes `approval_required`. |
 | `POST /api/plugins/<id>/restart` `{"generation"}` | Manual restart (A5.3) of exactly that generation's plugin. It resets the crash window and the `failed` latch and starts a new generation. |
 | `POST /api/plugins/<id>/stop` `{"generation"}` | Controlled teardown of exactly that generation. The plugin becomes `stopped` and is not restarted until a manual restart. |

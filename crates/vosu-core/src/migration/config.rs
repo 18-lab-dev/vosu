@@ -22,7 +22,10 @@ use std::path::Path;
 
 use serde_json::{Map, Number, Value};
 
-use crate::config::{ConfigDocument, PRE_RENAME_ENV_FILENAME, parse_real_number};
+use crate::config::{
+    BINDING_ORDER, ConfigDocument, DevToolOrigins, NEWLINE_INSERTIONS, PRE_RENAME_ENV_FILENAME,
+    parse_real_number,
+};
 
 use super::journal::{
     CoreConfigSnapshot, LegacyEnvKind, SourceFingerprint, atomic_publish_bytes, read_plain_bounded,
@@ -60,35 +63,13 @@ pub const RETIRED_KEYS: [&str; 4] = [
     "V2_SUBSCRIPTION_DEBOUNCE",
 ];
 
-/// The 12 core keys retained in 2.0 `vosu.toml` in canonical serialization order.
-const CORE_BINDING_ORDER: [&str; 12] = [
-    "DEBUG_LOG",
-    "ENABLE_AUTOUPDATE",
-    "ENABLE_DASHBOARD",
-    "OPEN_DASHBOARD_ON_STARTUP",
-    "START_AT_LOGIN",
-    "API_V1_SUBSCRIPTION_DEBOUNCE",
-    "SERVER_IP",
-    "SERVER_PORT",
-    "DASHBOARD_IP",
-    "DASHBOARD_PORT",
-    "ALLOWED_IPS",
-    "MAX_PACKAGE_MIB",
-];
-
-const CORE_NEWLINE_INSERTIONS: [&str; 3] = [
-    "START_AT_LOGIN",
-    "API_V1_SUBSCRIPTION_DEBOUNCE",
-    "ALLOWED_IPS",
-];
-
 /// All 10 top-level bindings stripped from `vosu.toml` during 1.x -> 2.0 migration.
 fn is_stripped_top_level_key(key: &str) -> bool {
     OSU_MOVED_KEYS.contains(&key) || key == OVERLAY_HOST_LEGACY_KEY || RETIRED_KEYS.contains(&key)
 }
 
 fn is_core_key(key: &str) -> bool {
-    CORE_BINDING_ORDER.contains(&key)
+    BINDING_ORDER.contains(&key)
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +85,7 @@ struct CoreValues {
     dashboard_ip: String,
     dashboard_port: f64,
     allowed_ips: String,
+    dev_tool_origins: DevToolOrigins,
     max_package_mib: f64,
 }
 
@@ -121,6 +103,7 @@ impl Default for CoreValues {
             dashboard_ip: "127.0.0.1".to_owned(),
             dashboard_port: 24_051.0,
             allowed_ips: "127.0.0.1,localhost,absolute".to_owned(),
+            dev_tool_origins: DevToolOrigins::default(),
             max_package_mib: 512.0,
         }
     }
@@ -203,6 +186,9 @@ impl CoreValues {
                 .unwrap_or("127.0.0.1,localhost,absolute")
                 .to_owned();
         }
+        if let Some(value) = table.get("DEV_TOOL_ORIGINS") {
+            self.dev_tool_origins = DevToolOrigins::parse(value).unwrap_or_default();
+        }
         if let Some(value) = table.get("MAX_PACKAGE_MIB") {
             self.max_package_mib = toml_number(value).unwrap_or(512.0);
         }
@@ -238,21 +224,22 @@ impl CoreValues {
             "DASHBOARD_IP" => toml::Value::String(self.dashboard_ip.clone()),
             "DASHBOARD_PORT" => toml::Value::Float(self.dashboard_port),
             "ALLOWED_IPS" => toml::Value::String(self.allowed_ips.clone()),
+            "DEV_TOOL_ORIGINS" => self.dev_tool_origins.to_toml(),
             "MAX_PACKAGE_MIB" => toml::Value::Integer(self.max_package_mib as i64),
-            _ => unreachable!("CORE_BINDING_ORDER contains only core bindings"),
+            _ => unreachable!("BINDING_ORDER contains only core bindings"),
         }
     }
 
     fn serialize(&self, unknown: &toml::Table) -> String {
         let mut output = String::with_capacity(512);
-        for (index, binding) in CORE_BINDING_ORDER.iter().enumerate() {
+        for (index, binding) in BINDING_ORDER.iter().enumerate() {
             if index != 0 {
                 output.push('\n');
             }
             output.push_str(binding);
             output.push_str(" = ");
             let _ = write!(&mut output, "{}", self.toml_value(binding));
-            if CORE_NEWLINE_INSERTIONS.contains(binding) {
+            if NEWLINE_INSERTIONS.contains(binding) {
                 output.push('\n');
             }
         }
