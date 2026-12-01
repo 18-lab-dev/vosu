@@ -370,7 +370,7 @@ fn official_intents_cover_zero_one_multiple_wrong_kind_and_lookup_error_without_
 
     let summary = resolve_intents(&mut journal, &lookups);
     assert_eq!(summary.conflicts, 2);
-    assert_eq!(summary.unmanaged, 3); // unclaimed-official tool + practice af2 (missing plugin) + wrong-kind-overlay
+    assert_eq!(summary.unmanaged, 2); // unclaimed-official tool + wrong-kind-overlay
     assert_eq!(summary.retryable_errors, 2); // vosulay tool + vosulay af2
     assert_eq!(summary.pending_resolved, 3); // map-analysis tool + map-analysis af2 + pp-counter overlay
 
@@ -405,6 +405,9 @@ fn official_intents_cover_zero_one_multiple_wrong_kind_and_lookup_error_without_
             candidates: vec!["practice-alt".to_owned(), "practice-v2".to_owned()],
         }
     );
+    let practice_transfer = find("af2:practice:vosu.tools.practice");
+    assert_eq!(practice_transfer.status, IntentStatus::Pending);
+    assert_eq!(practice_transfer.resolved_target_id, None);
     assert_eq!(
         find("overlay:18-lab-dev/vosu-overlays:ambiguous-overlay").status,
         IntentStatus::Conflict {

@@ -2248,12 +2248,12 @@ Frozen dashboard-listener route inventory (no prefix/wrong-method fallback):
 | `GET /api/catalog` | Current redacted catalog/candidate/source status view; no implicit install. |
 | `GET /api/catalog/sources` | Ordered nonsecret source records/status and `has_credential`, never secret previews. |
 | `POST /api/catalog/sources` | Ordered source/enabled list replacement; no trust/private injection; durable success 204. |
-| `POST /api/catalog/sources/refresh` | Explicit refresh of enabled sources/detection failures; redacted status, no implicit install. |
+| `POST /api/catalog/refresh` | Explicit refresh of enabled sources and normal-root migration intents; redacted status, no implicit install. |
 | `POST /api/catalog/sources/<source>/credential` | Token or Basic body from catalog spec; 204 with no echo. |
 | `DELETE /api/catalog/sources/<source>/credential` | 204, including absent credential on existing source. |
 | `POST /api/catalog/sources/<source>/trust` | `{"trusted": bool}`; 204; fixed official identity cannot be untrusted. |
 | `POST /api/catalog/sources/<source>/private-network` | `{"allowed": bool}`; 204; user-added source only. |
-| `POST /api/catalog/install` | `{"id","kind","source"}` → complete immutable plan, never immediate job. |
+| `POST /api/catalog/install` | `{"id","kind","source"}` or `{"migration_intent"}` → complete immutable plan, never immediate job. |
 | `POST /api/catalog/plans/<plan_id>/confirm` | `{"approve":[ids...]}` → `{"job_id"}` only after exact recheck/consume. |
 | `GET /api/catalog/jobs/<job_id>` | Existing catalog-job polling object; not `/api/v1/jobs`, never action authority. |
 | `POST /api/catalog/uninstall` | Exact installed `id/kind/source` plus explicit `remove_data` choice → catalog job; refuse named required dependents, preserve dependency-only data. |

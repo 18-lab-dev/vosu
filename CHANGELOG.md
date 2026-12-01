@@ -4,6 +4,11 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 ## Unreleased — 2.0 authoring and migration
 
+- Stable upgrades can review official 1.x replacements from the migration
+  banner. Check the catalogs, then review and confirm the usual install plan.
+  Supported legacy data and settings transfer before the new plugin starts;
+  existing 2.0 data is kept and a collision is shown rather than blocking
+  startup.
 - New [plugin](docs/plugins/authoring.md) and [overlay](docs/overlays/authoring.md)
   authoring guides and a [1.x → 2.0 migration guide](docs/migration/2.0.md)
   cover the web-only tool model, the native approval boundary, alpha's

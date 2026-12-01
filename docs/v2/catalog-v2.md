@@ -1013,9 +1013,9 @@ errors are fixed redacted diagnostics `{"error"}`.
 | `GET`/`POST`/`DELETE /api/catalog/sources/<source>/credential` | `{"has_credential","available"}` / `204` / `204` |
 | `POST /api/catalog/sources/<source>/trust` `{"trusted"}` | Dedicated trust flag; revocation report |
 | `POST /api/catalog/sources/<source>/private-network` `{"allowed"}` | Dedicated exact-host private flag |
-| `POST /api/catalog/refresh` | One explicit S0/F0 fetch and SDK-validated publication |
+| `POST /api/catalog/refresh` | One explicit S0/F0 fetch and SDK-validated publication; resolves normal-root migration intents |
 | `GET /api/catalog/entries` | Every validated candidate (alternatives included) with support, size and installed state |
-| `POST /api/catalog/install` `{"kind","id","source"}` | A registered, reviewable plan (`409` when sources changed or were never fetched) |
+| `POST /api/catalog/install` `{"kind","id","source"}` or `{"migration_intent"}` | A registered, reviewable plan (`409` when sources changed, were never fetched, or the named intent is no longer actionable) |
 | `POST /api/catalog/plans/<plan_id>/confirm` `{"approve":[…]}` | `{"job_id"}`; P0 status codes |
 | `GET /api/catalog/jobs/<job_id>` | The catalog `{id,status,phase,tool,error}` envelope |
 | `GET /api/catalog/installed` | Installed records (kind, id, version, exact source, `installed_for`, runtime, approval presence) |
@@ -1259,12 +1259,17 @@ assets are read only from the staged tree, refusing links/reparse points,
 missing files and traversal. A plugin package must contain the
 `[targets.<host target>]` library, a tool its `ui.root/ui.entry`, an overlay
 its root `index.html`. Installation never overwrites a package directory the
-catalog did not install, nor one installed from another source, and does not
-perform `replaces` data migration: an add whose `replaces` names an installed
-package fails with no change. The installed-records generation is the single
-commit point: recovery rolls forward when it matches the journal's next
-generation, rolls back when it matches the previous one, and otherwise refuses
-rather than guessing.
+catalog did not install, nor one installed from another source. An ordinary
+add whose `replaces` names an installed package or a legacy package directory
+fails with no change. The only migration exception is a confirmed plan
+created from a resolved, same-kind, exact official-source 1.x intent
+([A8.2](#first-start-migration-from-1x)): only that intent's legacy directory
+may coexist with a new add. The install still cannot replace an installed
+2.0 record with a different id. Subsequent updates to the installed successor
+may coexist with the same retained legacy directory without repeating
+migration. The installed-records generation is the single commit point:
+recovery rolls forward when it matches the journal's next generation, rolls
+back when it matches the previous one, and otherwise refuses rather than guessing.
 
 **2026-11-26 — M5 runtime handoff.** Expose each native package only after
 commit. A `process` package starts in the same supervised `vosu plugin-host`
@@ -1826,15 +1831,13 @@ On first 2.0 start, migration is one-time and idempotent (same pattern as
   (officialness there came from per-installed-item records, not the source
   list), so this is a fresh, stricter default, not a downgrade of anything a
   1.x user had explicitly granted.
-- **Installed official tools/overlays**: for each, look up whether any
-  `catalog-v2.json` entry of the same kind, from the same official source,
-  lists the 1.x id in its `replaces`. If so, queue that 2.0 entry for install
-  using the existing no-overwrite-rename data/settings/trust/enabled/autostart
-  migration 1.x already performed for `replaces`-based updates (the 1.x
-  journal and recovery described in
-  [Tool catalog and identity updates](../tools/catalog.md#1x-migrations-in-progress)),
-  not a new mechanism. If no 2.0 entry claims it, the 1.x install is left in
-  place, unmanaged by the 2.0 catalog, until its source publishes one.
+- **Installed official tools/overlays**: only a confirmed plan created from a
+  resolved official intent carries the old id's presentation preferences to
+  the exact new id. It reuses the [1.x replacement machinery](../tools/catalog.md#1x-migrations-in-progress)
+  for no-overwrite preference moves and durable retirement; it does not
+  overwrite the legacy package with new bytes. Service-tool presentation
+  settings use the AF.2 allowlist below instead of moving the whole settings
+  file. If there is no matching claim, leave the legacy install unmanaged.
 - **User tools**: 2.0 tools cannot run a service, and a 1.x manifest's
   `[service]`/`[api]`/`[[requires]]` cannot be translated into 2.0
   capability ids, so every 1.x user tool migrates to `enabled: false`,
@@ -1870,15 +1873,16 @@ unrelated unknown keys.
 where it has a UI, a same-kind `kind = "tool"` successor with a new id
 (`<old-id>-v2`, `vosulay-editor`). `replaces` never names the package's own
 id or an id of another kind, so it cannot carry service data or native
-settings to a plugin. For those tools the `replaces` move above applies only
-to the web tool's presentation settings and its trust/enabled state; durable
-data and native or secret settings move through the closed, one-time map in
-the [ecosystem release matrix](ecosystem-release-matrix.md#5-settings-and-durable-data-transfer),
-executed by M8's core migration, never by plugin code. That map also
-retires `lazer-library`, which has no 2.0 UI: its 1.x record leaves catalog
-management once `vosu.tools.lazer-library` is installed and its row is
-complete. Collisions, offline sources and restarts follow the rules there;
-1.x bytes are copied, never moved or deleted.
+settings to a plugin. The web successor carries the old tool's trust and
+enabled state. The closed AF.2 map copies presentation settings to the web
+tool and durable data, native settings and write-only passwords to the plugin.
+Core runs the map after the target's first successful catalog commit but
+before the target's first start, on both install handoff and startup recovery.
+An AF.2 collision is reported without blocking start. `lazer-library` has no
+web successor; its record leaves catalog management once its row completes.
+See the [ecosystem release matrix](ecosystem-release-matrix.md#5-settings-and-durable-data-transfer)
+for the closed map, retirement and recovery rules. Legacy data and settings
+covered by AF.2 are copied, never moved or deleted.
 
 **A8.2 and A8.3 migration contract (adopted 2026-11-24).** Normal-root 2.0
 migration is split into a **durable offline local conversion** and independent
@@ -1920,23 +1924,41 @@ migration is split into a **durable offline local conversion** and independent
   access is required to finish local conversion and write
   `local_conversion_complete`. Official installed 1.x tools and overlays (plus
   applicable AF.2 cross-kind transfer rows) are persisted in the journal's
-  `pending_intents` list for explicit refresh and resume through M6b plans
-  (`CatalogRuntime`/`CatalogExecutor`), never through implicit fetch-on-read
-  and never by repeating destructive first-start conversion:
+  `pending_intents` list. Explicit catalog refresh resolves them from the
+  freshly validated snapshots, publishes the changed journal, and updates the
+  dashboard summary. Reading the summary does not fetch anything or rerun local
+  conversion:
   - queueing an intent **never** marks the replacement installed in
     `catalog-installed.json`;
   - **0** matching same-kind, same-official-source `replaces` claims leave the
     1.x install in place, **unmanaged** (no guessed rename, deletion, or
     fabricated replacement);
+  - **1** matching claim resolves an intent. Its dashboard action creates the
+    ordinary M6b install plan using `{"migration_intent":"…"}`. The plan pins
+    the resolved identity and includes an available AF.2 plugin target if not
+    already installed. Neither refresh nor plan creation installs anything;
   - **>1** matching same-kind, same-official-source `replaces` claims record a
-    visible **`conflict`** status, never an arbitrary first pick;
+    visible **`conflict`** status, never an arbitrary first pick. An
+    SDK-rejected catalog contributes no candidates: the diagnostic claim is
+    shown as a conflict, while its other intents remain retryable. A later
+    valid refresh can clear the conflict;
   - catalog fetch or network errors keep the intent in a retryable pending
-    status without falling back to any other source;
+    status without falling back to any other source. An unpublished AF.2
+    target likewise stays pending;
   - native plugin adds (including dependencies of a replaced web tool or AF.2
     targets) still go through M6b plan confirmation and require exact
     artifact/runtime approvals (and ADR 0025 Linux user-namespace approval when
     declared); migration never grants author trust or auto-confirms native
     execution.
+  - for a confirmed same-kind plan, the journal names the intent and the next
+    installed-records generation before publication. On restart, the previous
+    generation returns the intent to pending; the committed generation resumes
+    the no-overwrite moves before discovery or load. No unconfirmed plan can
+    authorize those moves.
+
+`GET /api/dashboard/status` lists the intents in `migration_summary`;
+`POST /api/migration/dismiss` hides the local-import notices without hiding
+intents that still need attention.
 
 ## Day-0 release check
 

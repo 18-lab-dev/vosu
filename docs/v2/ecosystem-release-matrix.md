@@ -263,26 +263,30 @@ preserve that JSON field without promoting it to the supervisor's `backend`.
 
 Rules:
 
-- **Trigger.** A row runs after its target package's first successful
-  install and before that package's first start. If the target is not yet
-  installable (offline, unreachable or unpublished source), the row stays
-  pending and the 1.x install stays in place, unmanaged.
-- **Copy, never move.** The migration never deletes or rewrites 1.x bytes
-  or 1.x configuration, so 1.x keeps working, as D21 already requires of
-  alpha builds. Copies are durable before the row is marked done.
+- **Trigger.** A row runs after its target package's first successful catalog
+  install and before its first start, whether the daemon is loading a new
+  commit or recovering one at startup. `map-preview`, which has no native
+  target, runs on install of its web successor. If the target is offline,
+  unreachable or unpublished, the row stays pending and the 1.x files stay
+  in place.
+- **Copy, never move.** AF.2 never deletes or rewrites the original package,
+  durable data or settings files. Copies are durable before the row is marked
+  done. Prerelease roots do not run the transfer.
 - **Collision.** A destination that already holds data, or a setting that
   already has a 2.0 value, is never overwritten or merged: the row records
-  `collision`, leaves both sides untouched and the dashboard says so.
-- **Restart.** An interrupted row resumes from its journal and is
-  idempotent; a completed row never runs again.
+  `collision`, leaves both sides untouched and the dashboard says so. The
+  plugin can still start using the existing 2.0 state.
+- **Restart.** An interrupted row resumes from the journal, including a crash
+  after install commit or after publishing a destination but before recording
+  its receipt. A completed copy never runs again.
 - **Unlisted keys** are not migrated. A key a unit retires (for example a
   path the plugin no longer needs) is listed as retired here, never silently
   dropped.
-- **Retirement of the 1.x record.** After a row completes, the 1.x tool
-  record leaves catalog management. For lazer-library, which has no 2.0 UI,
-  this happens when `vosu.tools.lazer-library` is installed through the map,
-  not through `replaces`. The 1.x `replaces` move applies only to the web
-  tool's presentation settings.
+- **Retirement of the 1.x record.** Only after the row completes does the 1.x
+  record leave catalog management. This includes `lazer-library`, which has
+  no 2.0 web successor. If there is a web successor that has not been installed,
+  keep the saved preferences without catalog provenance so its later approved
+  replacement can carry them forward.
 - **Secrets** are copied only into the plugin's write-only `password`
   settings, never into a web tool, a log or an action result.
 

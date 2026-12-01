@@ -19,16 +19,26 @@ replaces = ["mania-ratings"]
 
 `replaces` defaults to `[]`. Ids follow the tool id rule (1–32 lowercase ASCII letters, digits or hyphens, beginning with a letter or digit). Within one source and kind, an entry cannot replace itself, claim an id twice, share a claim with another entry, or name another current id; a tool can never replace a plugin or an overlay. The full rule is [catalog v2](../v2/catalog-v2.md#catalog-v2json).
 
-An ordinary 2.0 install plan never migrates data: adding a package whose
-`replaces` names an installed package fails without changing it. Uninstall
-the former tool before installing an unrelated third-party replacement; the
-new package has its own settings, trust and enabled state. The approved
-[first-start migration](../migration/2.0.md#what-the-stable-first-start-migration-transfers)
-for official 1.x tools is separate. `replaces` can name a former web tool,
-not move native data or secrets to a plugin; the closed AF.2 map owns that.
+An ordinary 2.0 add never migrates a predecessor. If `replaces` names an
+installed package or a legacy package directory, the add fails without
+changing it. Uninstall the former tool before installing an unrelated
+third-party replacement; the new package has its own settings, trust and
+enabled state. Stable users with an official 1.x package should instead
+use the [migration banner](../migration/2.0.md#install-official-replacements)
+to review its resolved successor.
 
 ## 1.x migrations in progress
 
-A 1.x `replaces` migration that a crash interrupted is still completed at startup, before discovery, from its durable journal: the package, `tool-data/<id>/`, settings file and cache move to the new id by no-overwrite renames, and trust and enabled state move with them. A conflicting target fails recovery rather than discarding data. No new migration of this kind starts in 2.0.
+A crash-interrupted 1.x `replaces` migration still completes at startup
+from its existing journal before discovery. The package, `tool-data/<id>/`,
+settings file and cache move by no-overwrite renames along with saved trust
+and enabled state. A conflicting destination fails recovery rather than
+discarding data.
+
+2.0 does not start that legacy package transaction. Only a confirmed plan
+from a resolved official migration intent can carry the old web tool's
+presentation preferences and trust/enabled state to its successor. For
+tools split into a plugin and a UI, the closed AF.2 map copies allowlisted
+settings and durable data; `replaces` does not move native data or secrets.
 
 Use only current ids in links and documentation: no route or alias is created for a former id.
