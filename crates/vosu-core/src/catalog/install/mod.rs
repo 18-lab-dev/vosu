@@ -30,6 +30,8 @@ mod tests;
 #[cfg(test)]
 mod tests_commit;
 #[cfg(test)]
+mod tests_migration;
+#[cfg(test)]
 mod tests_prepare;
 
 #[cfg(test)]
@@ -47,7 +49,7 @@ pub use recovery::{JOURNAL_FILE, Resolution, recover};
 use crate::catalog::{
     approvals::Approval,
     plans::{CatalogExecutor, CatalogOperation, PinnedPlan},
-    sources::{SourceGeneration, SourceRecord},
+    sources::{SourceGeneration, SourceIdentity, SourceRecord, SourceSnapshot},
     trust::{CurrentPolicy, InstalledPolicy, PolicyError, Requirement},
 };
 use std::{
@@ -172,6 +174,10 @@ pub enum InstallError {
     Stop(String),
     #[error("filesystem operation failed: {0}")]
     Io(String),
+    #[error("{0}")]
+    Migration(String),
+    #[error("the official migration intent changed; refresh the catalogs and review a new plan")]
+    MigrationIntentChanged,
     #[cfg(test)]
     #[error("simulated crash")]
     SimulatedCrash,
@@ -210,8 +216,54 @@ pub struct LoadRequest {
 
 pub type HandoffFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+pub struct IntentRequest {
+    pub intent_id: String,
+    pub kind: PackageKind,
+    pub target: String,
+    pub source: SourceIdentity,
+    pub plugin: Option<String>,
+}
+
+pub struct LegacyReplacement {
+    pub intent_id: String,
+    pub kind: PackageKind,
+    pub legacy: String,
+    pub target: String,
+    pub source: SourceIdentity,
+}
+
+impl LegacyReplacement {
+    pub(crate) fn matches(&self, record: &InstalledRecord, old: &str) -> bool {
+        record.package_kind() == self.kind
+            && record.source == self.source
+            && record.id == self.target
+            && old == self.legacy
+    }
+}
+
+/// Normal-root journal work, serialized by the catalog operation lease.
+pub trait MigrationHandoff: Send + Sync {
+    fn resolve(&self, snapshots: &[SourceSnapshot]) -> Result<(), InstallError>;
+    fn request(&self, id: &str) -> Result<IntentRequest, InstallError>;
+    fn replacements(
+        &self,
+        plan: &PinnedPlan,
+    ) -> Result<(Option<LegacyReplacement>, Vec<LegacyReplacement>), InstallError>;
+    fn prepare(&self, replacement: &LegacyReplacement, generation: u64)
+    -> Result<(), InstallError>;
+    fn recover(&self, installed: &InstalledDocument) -> Result<(), InstallError>;
+    fn transfer(
+        &self,
+        layout: &InstallLayout,
+        record: &InstalledRecord,
+    ) -> Result<(), InstallError>;
+}
+
 /// Root composition seam. Called only after the complete graph committed.
 pub trait RuntimeHandoff: Send + Sync {
+    fn migration(&self) -> Option<&dyn MigrationHandoff> {
+        None
+    }
     fn load_plugin(self: Arc<Self>, request: LoadRequest) -> HandoffFuture<'static, LoadStatus>;
     /// Blocking, called before directories move or on source revocation.
     /// Returns whether the old generation should resume if publication fails.
@@ -326,8 +378,32 @@ impl InstallExecutor {
     /// before discovery starts and before any catalog operation can run.
     pub async fn load_committed(&self) -> Vec<LoadReport> {
         let layout = self.shared.store.layout().clone();
-        let records = self.shared.store.snapshot().records;
-        let reports = hand_off(&self.shared, &layout, &records).await;
+        let installed = self.shared.store.snapshot();
+        let records = installed.records.clone();
+        let recovery = if self.shared.handoff.migration().is_some() {
+            let handoff = Arc::clone(&self.shared.handoff);
+            tokio::task::spawn_blocking(move || {
+                handoff
+                    .migration()
+                    .map_or(Ok(()), |migration| migration.recover(&installed))
+            })
+            .await
+            .unwrap_or(Err(InstallError::Worker))
+        } else {
+            Ok(())
+        };
+        let reports = if let Err(error) = recovery {
+            records
+                .into_iter()
+                .map(|record| LoadReport {
+                    kind: record.kind,
+                    id: record.id,
+                    status: LoadStatus::Failed(error.to_string()),
+                })
+                .collect()
+        } else {
+            hand_off(&self.shared, &layout, &records).await
+        };
         self.shared
             .reports
             .lock()
@@ -391,7 +467,7 @@ async fn run(shared: Arc<Shared>, operation: CatalogOperation) {
         .confirmed()
         .map(|c| (Arc::clone(&c.plan), c.approvals.clone()));
     let result = match confirmed {
-        Some((plan, approvals)) => execute(&shared, &operation, &plan, approvals).await,
+        Some((plan, approvals)) => execute(&shared, &operation, plan, approvals).await,
         None => Err(InstallError::NoPlan),
     };
     operation.finish(result.map_err(|error| error.to_string()));
@@ -400,14 +476,21 @@ async fn run(shared: Arc<Shared>, operation: CatalogOperation) {
 async fn execute(
     shared: &Arc<Shared>,
     operation: &CatalogOperation,
-    plan: &PinnedPlan,
+    plan: Arc<PinnedPlan>,
     approvals: Vec<Approval>,
 ) -> Result<(), InstallError> {
     let layout = shared.store.layout().clone();
     let recovered = layout.clone();
-    tokio::task::spawn_blocking(move || recover(&recovered))
-        .await
-        .map_err(|_| InstallError::Worker)??;
+    let shared_for_recovery = Arc::clone(shared);
+    tokio::task::spawn_blocking(move || {
+        recover(&recovered)?;
+        if let Some(migration) = shared_for_recovery.handoff.migration() {
+            migration.recover(&shared_for_recovery.store.snapshot())?;
+        }
+        Ok::<_, InstallError>(())
+    })
+    .await
+    .map_err(|_| InstallError::Worker)??;
     let common_defs = Arc::new(
         crate::state::schema::SchemaRegistry::with_core()
             .map_err(|_| InstallError::Worker)?
@@ -436,6 +519,14 @@ async fn execute(
     let faults = *shared.faults.lock().unwrap_or_else(PoisonError::into_inner);
     let handoff = Arc::clone(&shared.handoff);
     let committed = tokio::task::spawn_blocking(move || {
+        let migration = handoff.migration();
+        let (replacement, completed) = match migration {
+            Some(migration) => migration.replacements(&plan)?,
+            None if plan.migration_intent().is_some() => {
+                return Err(InstallError::MigrationIntentChanged);
+            }
+            None => (None, Vec::new()),
+        };
         let current = store.snapshot();
         let mut stopped = Vec::new();
         let result = commit::commit(
@@ -444,6 +535,15 @@ async fn execute(
             prepared,
             &approvals,
             faults,
+            |record, old, updating| {
+                replacement
+                    .as_ref()
+                    .is_some_and(|active| active.matches(record, old))
+                    || (updating
+                        && completed
+                            .iter()
+                            .any(|old_install| old_install.matches(record, old)))
+            },
             |next| {
                 for record in next.iter().rev() {
                     if current
@@ -457,19 +557,32 @@ async fn execute(
                         stopped.push((record.id.clone(), resume));
                     }
                 }
+                if let (Some(migration), Some(replacement)) = (migration, &replacement) {
+                    migration.prepare(replacement, current.generation + 1)?;
+                }
                 Ok(())
             },
         );
         match result {
             Ok(committed) => {
+                let migration_result =
+                    migration.map_or(Ok(()), |migration| migration.recover(&committed.document));
                 store.published(committed.document);
                 for (id, _) in stopped {
                     handoff.forget_process(&id);
                 }
+                migration_result?;
                 Ok(committed.records)
             }
             Err(error) => {
+                #[cfg(test)]
+                if error == InstallError::SimulatedCrash {
+                    return Err(error);
+                }
                 if !matches!(error, InstallError::RecoveryRequired) {
+                    if let Some(migration) = migration {
+                        migration.recover(&current)?;
+                    }
                     for (id, resume) in stopped.iter().rev() {
                         if *resume {
                             handoff.resume_process(id);
@@ -614,6 +727,47 @@ fn order_plugins(layout: &InstallLayout, plugins: &[InstalledRecord]) -> Vec<usi
     topological_plugin_order(&entries)
 }
 
+async fn transfer_before_load(
+    shared: &Shared,
+    layout: &InstallLayout,
+    record: &InstalledRecord,
+) -> Result<(), InstallError> {
+    if shared.handoff.migration().is_none() || !record.source.is_allowlisted() {
+        return Ok(());
+    }
+    let layout = layout.clone();
+    let record = record.clone();
+    let handoff = Arc::clone(&shared.handoff);
+    tokio::task::spawn_blocking(move || {
+        handoff
+            .migration()
+            .map_or(Ok(()), |migration| migration.transfer(&layout, &record))
+    })
+    .await
+    .map_err(|_| InstallError::Worker)?
+}
+
+pub(crate) fn installed_settings_schema(
+    layout: &InstallLayout,
+    record: &InstalledRecord,
+) -> Result<Option<vosu_plugin_api::manifest::settings::SettingsSchema>, InstallError> {
+    use vosu_plugin_api::manifest::{
+        PackageManifest,
+        settings::{MAX_SETTINGS_SCHEMA_BYTES, SettingsSchema},
+    };
+    let PackageManifest::Plugin(plugin) = read_manifest(layout, record)? else {
+        return Ok(None);
+    };
+    let Some(path) = plugin.settings_schema else {
+        return Ok(None);
+    };
+    let root = layout.destination(PackageKind::Plugin, &record.id)?;
+    let text = preflight::read_asset(&root, &path, MAX_SETTINGS_SCHEMA_BYTES)?;
+    SettingsSchema::parse(&text)
+        .map(Some)
+        .map_err(|_| InstallError::InvalidAsset(path))
+}
+
 async fn hand_off(
     shared: &Shared,
     layout: &InstallLayout,
@@ -663,11 +817,13 @@ async fn hand_off(
             continue;
         }
         let status = match (
+            transfer_before_load(shared, layout, record).await,
             &current,
             &record.artifact,
             layout.destination(kind, &record.id),
         ) {
-            (Some((generation, sources)), Some(artifact), Ok(directory)) => {
+            (Err(error), _, _, _) => LoadStatus::Failed(error.to_string()),
+            (Ok(()), Some((generation, sources)), Some(artifact), Ok(directory)) => {
                 let policy = CurrentPolicy {
                     generation: *generation,
                     sources,
@@ -704,12 +860,18 @@ async fn hand_off(
         });
     }
     if !web.is_empty() {
+        for record in web {
+            let status = match transfer_before_load(shared, layout, record).await {
+                Ok(()) => LoadStatus::WebRescanned,
+                Err(error) => LoadStatus::Failed(error.to_string()),
+            };
+            reports.push(LoadReport {
+                kind: record.kind,
+                id: record.id.clone(),
+                status,
+            });
+        }
         shared.handoff.rescan_web().await;
-        reports.extend(web.into_iter().map(|record| LoadReport {
-            kind: record.kind,
-            id: record.id.clone(),
-            status: LoadStatus::WebRescanned,
-        }));
     }
     reports
 }

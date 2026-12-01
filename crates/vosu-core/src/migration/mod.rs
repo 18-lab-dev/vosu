@@ -37,7 +37,8 @@ mod tests;
 #[cfg(test)]
 mod tests_crash;
 #[cfg(test)]
-mod tests_intents;
+pub(crate) mod tests_intents;
+pub use af2_transfer::Af2Settings;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -71,6 +72,7 @@ pub use summary::{
     load_migration_summary,
 };
 
+pub(crate) type SharedSummary = std::sync::Arc<parking_lot::RwLock<Option<MigrationSummary>>>;
 /// Real plugin `settings.schema.json` documents required to validate and import
 /// migrated overrides (A8.1).
 #[derive(Debug, Clone)]
@@ -155,6 +157,10 @@ pub enum MigrationError {
     InvalidIntentKind,
     #[error("migration intent does not match the closed AF.2 transfer map")]
     UnknownAf2Row,
+    #[error("the official migration intent changed; refresh the catalogs and review a new plan")]
+    IntentChanged,
+    #[error("official replacement storage could not be recovered")]
+    ReplacementRecovery,
     #[cfg(test)]
     #[error("injected test crash at {0:?}")]
     InjectedCrash(CrashPoint),

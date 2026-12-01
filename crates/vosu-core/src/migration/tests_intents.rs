@@ -13,6 +13,41 @@ use crate::plugin::settings::{PluginSettingsStore, SettingsStorage};
 use super::tests::real_schemas;
 use super::*;
 
+pub(crate) fn seed_legacy_runtime(config: &std::path::Path, data: &std::path::Path, ids: &[&str]) {
+    fs::create_dir_all(config.join("tools/settings")).unwrap();
+    let saved: Map<String, Value> = ids
+        .iter()
+        .map(|id| {
+            let source = if *id == "vosulay" {
+                "18-lab-dev/vosulay"
+            } else {
+                "18-lab-dev/vosu-tools"
+            };
+            (
+                (*id).to_owned(),
+                json!({
+                    "official": true, "catalog_source": source, "trusted": true,
+                    "enabled": false, "autostart": true,
+                }),
+            )
+        })
+        .collect();
+    fs::write(
+        config.join("tools/state.json"),
+        serde_json::to_vec(&saved).unwrap(),
+    )
+    .unwrap();
+    let outcome = run_local_migration(
+        config,
+        data,
+        BuildChannel::Release,
+        &real_schemas(),
+        &PluginSettingsStore::open(config),
+    )
+    .unwrap();
+    assert!(matches!(outcome, MigrationOutcome::Completed(_)));
+}
+
 #[test]
 fn offline_resolve_intents_handles_zero_one_multiple_and_lookup_error_without_fallback() {
     let tmp = tempfile::tempdir().unwrap();
@@ -495,6 +530,9 @@ fn af2_multi_target_crash_recovery_resumes_remaining_substeps_without_false_coll
         Af2CrashPoint::AfterDataCopied,
         Af2CrashPoint::AfterPluginSettingsImported,
         Af2CrashPoint::AfterWebSettingsCopied,
+        Af2CrashPoint::DataPublishedBeforeReceipt,
+        Af2CrashPoint::PluginSettingsPublishedBeforeReceipt,
+        Af2CrashPoint::WebSettingsPublishedBeforeReceipt,
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
@@ -571,12 +609,18 @@ fn af2_multi_target_crash_recovery_resumes_remaining_substeps_without_false_coll
             .unwrap();
         assert_eq!(intent.status, IntentStatus::Pending);
         let spec = intent.af2_transfer.as_ref().unwrap();
-        assert!(spec.data_copied);
+        if crash_point == Af2CrashPoint::DataPublishedBeforeReceipt {
+            assert!(!spec.data_copied);
+        } else {
+            assert!(spec.data_copied);
+        }
         assert_eq!(
             spec.plugin_settings_imported,
             matches!(
                 crash_point,
-                Af2CrashPoint::AfterPluginSettingsImported | Af2CrashPoint::AfterWebSettingsCopied
+                Af2CrashPoint::AfterPluginSettingsImported
+                    | Af2CrashPoint::AfterWebSettingsCopied
+                    | Af2CrashPoint::WebSettingsPublishedBeforeReceipt
             )
         );
         assert_eq!(

@@ -248,10 +248,7 @@ pub(crate) fn build_pending_intents(
                     kind: IntentKind::Af2CrossKindTransfer,
                     legacy_id: tool.id.clone(),
                     official_source: tool.official_source.clone(),
-                    resolved_target_id: row
-                        .target_plugin
-                        .or(row.target_web_tool)
-                        .map(str::to_owned),
+                    resolved_target_id: None,
                     af2_transfer: Some(Af2TransferSpec {
                         target_plugin: row.target_plugin.map(str::to_owned),
                         target_web_tool: row.target_web_tool.map(str::to_owned),
@@ -259,6 +256,7 @@ pub(crate) fn build_pending_intents(
                         data_copied: false,
                         plugin_settings_imported: false,
                         web_settings_copied: false,
+                        prepared: None,
                     }),
                     status: IntentStatus::Pending,
                 });
@@ -331,6 +329,23 @@ impl CatalogSourceLookup {
     }
 }
 
+impl PendingIntent {
+    pub(crate) fn target_kind(&self) -> Option<PackageKind> {
+        match self.kind {
+            IntentKind::OfficialToolReplacement => Some(PackageKind::Tool),
+            IntentKind::OfficialOverlayReplacement => Some(PackageKind::Overlay),
+            IntentKind::Af2CrossKindTransfer => {
+                let row = af2_row_for(&self.legacy_id, &self.official_source)?;
+                if row.target_plugin.is_some() {
+                    Some(PackageKind::Plugin)
+                } else {
+                    row.target_web_tool.map(|_| PackageKind::Tool)
+                }
+            }
+        }
+    }
+}
+
 /// Summary of intent states after one offline [`resolve_intents`] pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IntentResolutionSummary {
@@ -356,7 +371,9 @@ pub fn resolve_intents(
     for intent in &mut journal.pending_intents {
         if matches!(
             intent.status,
-            IntentStatus::Completed | IntentStatus::Collision { .. }
+            IntentStatus::Completed
+                | IntentStatus::Collision { .. }
+                | IntentStatus::Installing { .. }
         ) {
             summary.unchanged_terminal += 1;
             continue;
@@ -377,10 +394,10 @@ pub fn resolve_intents(
             }
             Some(lookup) => match &lookup.entries {
                 Ok(entries) => entries,
-                Err(_) => {
+                Err(message) => {
                     intent.resolved_target_id = None;
                     intent.status = IntentStatus::RetryableError {
-                        message: "official catalog lookup failed".to_owned(),
+                        message: message.clone(),
                     };
                     summary.retryable_errors += 1;
                     continue;
@@ -440,22 +457,22 @@ pub fn resolve_intents(
                 } else if let Some(web_tool_id) = row.target_web_tool {
                     entries
                         .iter()
-                        .any(|entry| entry.kind == PackageKind::Tool && entry.id == web_tool_id)
+                        .any(|entry| {
+                            entry.kind == PackageKind::Tool
+                                && entry.id == web_tool_id
+                                && entry.replaces.contains(&intent.legacy_id)
+                        })
                         .then_some(web_tool_id)
                 } else {
                     None
                 };
-                match matched_target {
-                    Some(target) => {
-                        intent.resolved_target_id = Some(target.to_owned());
-                        intent.status = IntentStatus::Pending;
-                        summary.pending_resolved += 1;
-                    }
-                    None => {
-                        intent.resolved_target_id = None;
-                        intent.status = IntentStatus::Unmanaged;
-                        summary.unmanaged += 1;
-                    }
+                if let Some(target) = matched_target {
+                    intent.resolved_target_id = Some(target.to_owned());
+                    intent.status = IntentStatus::Pending;
+                    summary.pending_resolved += 1;
+                } else {
+                    intent.resolved_target_id = None;
+                    intent.status = IntentStatus::Pending;
                 }
             }
         }

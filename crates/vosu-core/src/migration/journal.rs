@@ -237,6 +237,16 @@ pub struct Af2TransferSpec {
     pub plugin_settings_imported: bool,
     #[serde(default)]
     pub web_settings_copied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prepared: Option<Af2Write>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Af2Write {
+    Data,
+    PluginSettings,
+    WebSettings,
 }
 
 /// Independent lifecycle state for a single `PendingIntent` (A8.2 / A8.3).
@@ -249,6 +259,7 @@ pub enum IntentStatus {
     Unmanaged,
     Completed,
     RetryableError { message: String },
+    Installing { generation: u64 },
 }
 
 /// One deduplicated replacement or AF.2 cross-kind transfer intent persisted in

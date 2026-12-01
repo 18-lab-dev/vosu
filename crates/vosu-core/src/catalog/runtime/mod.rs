@@ -37,10 +37,10 @@ use super::{
     forges::{CatalogFetchService, FetchContext},
     game::{GameOfferView, GameOffers, InstalledPlugins, OfferError},
     install::{
-        InstallError, InstallExecutor, InstallLayout, InstalledStore, LoadReport, PackageTransport,
-        PolicySource, RuntimeHandoff,
+        InstallError, InstallExecutor, InstallLayout, InstalledStore, IntentRequest, LoadReport,
+        MigrationHandoff, PackageTransport, PolicySource, RuntimeHandoff,
     },
-    plans::{PlanError, PlanRegistry},
+    plans::{CatalogOperation, PlanError, PlanRegistry},
     sources::{
         CandidateSnapshot, SnapshotError, SourceGeneration, SourceIdentity, SourceInput,
         SourceRecord, SourceStoreError,
@@ -189,6 +189,9 @@ struct NotifyingHandoff {
     offers: Arc<OfferRefresh>,
 }
 impl RuntimeHandoff for NotifyingHandoff {
+    fn migration(&self) -> Option<&dyn MigrationHandoff> {
+        self.inner.migration()
+    }
     fn load_plugin(
         self: Arc<Self>,
         request: super::install::LoadRequest,
@@ -321,6 +324,13 @@ impl CatalogRuntime {
     }
     pub fn installed(&self) -> Option<&Arc<InstalledStore>> {
         self.installed.as_ref()
+    }
+    pub(crate) fn migration_request(&self, id: &str) -> Result<IntentRequest, CatalogError> {
+        self.handoff
+            .migration()
+            .ok_or(CatalogError::Disabled)?
+            .request(id)
+            .map_err(CatalogError::from)
     }
 
     pub(crate) fn process_requirement(
@@ -496,6 +506,7 @@ impl CatalogRuntime {
         cancel: &CancellationToken,
     ) -> Result<Arc<CandidateSnapshot>, CatalogError> {
         let fetch = self.fetch_service()?;
+        let operation = self.plans.begin_operation()?;
         let inputs = self.registration_inputs();
         let registrations = inputs.registrations();
         let revisions = inputs.revisions();
@@ -512,8 +523,31 @@ impl CatalogRuntime {
             )
             .await
             .map_err(CatalogError::from);
+        if let Ok(snapshot) = &result {
+            self.resolve_migration(snapshot.clone(), operation).await?;
+        }
         self.offers.refresh();
         result
+    }
+
+    pub(crate) async fn resolve_migration(
+        &self,
+        snapshot: Arc<CandidateSnapshot>,
+        operation: CatalogOperation,
+    ) -> Result<(), CatalogError> {
+        if self.handoff.migration().is_none() {
+            return Ok(());
+        }
+        let handoff = Arc::clone(&self.handoff);
+        tokio::task::spawn_blocking(move || {
+            let _operation = operation;
+            handoff
+                .migration()
+                .map_or(Ok(()), |migration| migration.resolve(snapshot.sources()))
+        })
+        .await
+        .map_err(|_| CatalogError::Worker)?
+        .map_err(CatalogError::from)
     }
 
     /// Owned registration context: bundled and live providers from the host,

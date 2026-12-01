@@ -33,6 +33,18 @@ struct InstallBody {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct MigrationBody {
+    migration_intent: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PlanBody {
+    Install(InstallBody),
+    Migration(MigrationBody),
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ConfirmBody {
     #[serde(default)]
     approve: Vec<String>,
@@ -197,27 +209,52 @@ fn resolve<T>(
     )
 }
 
-/// `POST /api/catalog/install {"kind","id","source"}`: resolve once and
-/// register an immutable reviewable plan (errors are part of the review).
+/// Resolve an explicit package or an official migration intent through the
+/// same pinned plan and approval flow.
 pub(super) async fn install(inner: &Arc<Inner>, body: &[u8]) -> ApiResult {
-    let InstallBody { kind, id, source } = parse(body)?;
+    let request: PlanBody = parse(body)?;
     let inner = Arc::clone(inner);
     let view = tokio::task::spawn_blocking(move || {
         let inputs = gather(&inner)?;
-        let kind = PackageKind::from(kind);
-        let plan = resolve(&inner, &inputs, |snapshot, policy| {
-            plans::build(
-                snapshot,
-                &[Request {
-                    kind,
-                    id: &id,
-                    source: &source,
-                }],
-                policy,
-                inputs.prerequisites.clone(),
-            )
+        let runtime = inner.runtime();
+        let (kind, id, source, plugin, migration_id) = match request {
+            PlanBody::Install(InstallBody { kind, id, source }) => {
+                (PackageKind::from(kind), id, source, None, None)
+            }
+            PlanBody::Migration(MigrationBody { migration_intent }) => {
+                let intent = runtime
+                    .migration_request(&migration_intent)
+                    .map_err(|error| ApiError::new(StatusCode::CONFLICT, error.to_string()))?;
+                (
+                    intent.kind,
+                    intent.target,
+                    intent.source,
+                    intent.plugin,
+                    Some(intent.intent_id),
+                )
+            }
+        };
+        let mut requests = vec![Request {
+            kind,
+            id: &id,
+            source: &source,
+        }];
+        if let Some(plugin) = &plugin
+            && inputs.graph.index(InstalledKind::Plugin, plugin).is_none()
+        {
+            requests.push(Request {
+                kind: PackageKind::Plugin,
+                id: plugin,
+                source: &source,
+            });
+        }
+        let mut plan = resolve(&inner, &inputs, |snapshot, policy| {
+            plans::build(snapshot, &requests, policy, inputs.prerequisites.clone())
         });
-        inner.runtime().plans().insert(plan).map_err(ApiError::from)
+        if let Some(id) = migration_id {
+            plan = plan.for_migration(id);
+        }
+        runtime.plans().insert(plan).map_err(ApiError::from)
     })
     .await
     .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "catalog worker failed"))??;

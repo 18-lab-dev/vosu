@@ -23,14 +23,62 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 use vosu_plugin_api::manifest::settings::SettingsSchema;
 
-use crate::plugin::settings::{PluginSettingsStore, SettingsStorage};
+use crate::plugin::settings::{PluginSettingsService, PluginSettingsStore, SettingsStorage};
 
 use super::MigrationError;
 use super::intents::af2_row_for;
 use super::journal::{
-    Af2TransferSpec, IntentKind, IntentStatus, MigrationJournal, atomic_publish_bytes,
-    read_plain_bounded, read_published_bounded, save_journal, sync_parent_dir,
+    Af2TransferSpec, Af2Write, IntentKind, IntentStatus, MigrationJournal, atomic_publish_bytes,
+    read_plain_bounded, read_published_bounded, reject_target_symlink, save_journal,
+    sync_parent_dir,
 };
+
+/// Settings authority used by the offline store and the live daemon.
+pub trait Af2Settings {
+    fn existing(&self, id: &str) -> Result<Map<String, Value>, MigrationError>;
+    fn import(
+        &self,
+        id: &str,
+        schema: &SettingsSchema,
+        values: &Map<String, Value>,
+    ) -> Result<Vec<String>, MigrationError>;
+}
+
+impl Af2Settings for PluginSettingsStore {
+    fn existing(&self, id: &str) -> Result<Map<String, Value>, MigrationError> {
+        self.load(id)
+            .map_err(|_| MigrationError::PluginSettingsStoreFailed)
+    }
+
+    fn import(
+        &self,
+        id: &str,
+        schema: &SettingsSchema,
+        values: &Map<String, Value>,
+    ) -> Result<Vec<String>, MigrationError> {
+        self.import_missing_overrides(id, schema, values)
+            .map(|result| result.imported_keys)
+            .map_err(|_| MigrationError::PluginSettingsStoreFailed)
+    }
+}
+
+impl Af2Settings for PluginSettingsService {
+    fn existing(&self, id: &str) -> Result<Map<String, Value>, MigrationError> {
+        self.stored_overrides(id)
+            .map_err(|_| MigrationError::PluginSettingsStoreFailed)
+    }
+
+    fn import(
+        &self,
+        id: &str,
+        schema: &SettingsSchema,
+        values: &Map<String, Value>,
+    ) -> Result<Vec<String>, MigrationError> {
+        self.import_missing_overrides(id, schema, values)
+            .map(|result| result.imported_keys)
+            .map_err(|_| MigrationError::PluginSettingsStoreFailed)
+    }
+}
 
 /// Size cap on a single 1.x tool settings JSON file (1 MiB).
 const MAX_LEGACY_TOOL_SETTINGS_BYTES: u64 = 1024 * 1024;
@@ -61,6 +109,9 @@ pub enum Af2CrashPoint {
     AfterDataCopied,
     AfterPluginSettingsImported,
     AfterWebSettingsCopied,
+    DataPublishedBeforeReceipt,
+    PluginSettingsPublishedBeforeReceipt,
+    WebSettingsPublishedBeforeReceipt,
 }
 
 /// Executes or resumes one closed AF.2 copy-only data and settings transfer row
@@ -82,7 +133,7 @@ pub fn execute_af2_transfer(
     data_root: &Path,
     journal: &mut MigrationJournal,
     intent_id: &str,
-    settings_store: &PluginSettingsStore,
+    settings_store: &impl Af2Settings,
     plugin_schema: Option<&SettingsSchema>,
 ) -> Result<Af2TransferOutcome, MigrationError> {
     execute_af2_transfer_inner(
@@ -125,7 +176,7 @@ fn execute_af2_transfer_inner(
     data_root: &Path,
     journal: &mut MigrationJournal,
     intent_id: &str,
-    settings_store: &PluginSettingsStore,
+    settings_store: &impl Af2Settings,
     plugin_schema: Option<&SettingsSchema>,
     #[cfg(test)] crash_at: Option<Af2CrashPoint>,
 ) -> Result<Af2TransferOutcome, MigrationError> {
@@ -141,6 +192,11 @@ fn execute_af2_transfer_inner(
     if journal.pending_intents[index].status == IntentStatus::Completed {
         return Ok(Af2TransferOutcome::AlreadyCompleted);
     }
+    if let IntentStatus::Collision { path_hint } = &journal.pending_intents[index].status {
+        return Ok(Af2TransferOutcome::Collision {
+            path_hint: path_hint.clone(),
+        });
+    }
 
     let legacy_id = journal.pending_intents[index].legacy_id.clone();
     let official_source = journal.pending_intents[index].official_source.clone();
@@ -155,12 +211,23 @@ fn execute_af2_transfer_inner(
             data_copied: false,
             plugin_settings_imported: false,
             web_settings_copied: false,
+            prepared: None,
         });
     }
     let progress = journal.pending_intents[index]
         .af2_transfer
         .clone()
         .expect("initialized above");
+    let prepare = |journal: &mut MigrationJournal, destination| {
+        journal.pending_intents[index]
+            .af2_transfer
+            .as_mut()
+            .unwrap()
+            .prepared = Some(destination);
+        save_journal(config_root, journal)
+    };
+    reject_target_symlink(&config_root.join("tools"), "tools")?;
+    reject_target_symlink(&config_root.join("tools/settings"), "tools/settings")?;
 
     // 1. Read optional 1.x tool settings JSON (strictly bounded, fail-closed on corruption).
     let legacy_settings_path = config_root
@@ -200,13 +267,34 @@ fn execute_af2_transfer_inner(
 
     // 3. Preflight ALL uncommitted destinations for collisions & schema errors
     //    BEFORE mutating any uncommitted destination.
-    let src_data_dir = data_root.join("tool-data").join(&legacy_id);
-    let dst_data_dir = row
+    let src_data_root = data_root.join("tool-data");
+    let plugin_data_root = data_root.join("plugins");
+    if row.copy_durable_data {
+        reject_target_symlink(&src_data_root, "tool-data")?;
+        reject_target_symlink(&plugin_data_root, "plugins")?;
+    }
+    let src_data_dir = src_data_root.join(&legacy_id);
+    let dst_data_dir = row.target_plugin.map(|id| plugin_data_root.join(id));
+    let stage_dir = row
         .target_plugin
-        .map(|plugin_id| data_root.join("plugins").join(plugin_id));
+        .map(|id| plugin_data_root.join(format!(".af2-stage-{id}")));
+    let data_prepared = progress.prepared == Some(Af2Write::Data);
+    if data_prepared
+        && let (Some(stage), Some(dst_dir)) = (stage_dir.as_ref(), dst_data_dir.as_ref())
+        && path_exists(stage, "plugins")?
+        && destination_has_data(dst_dir, "plugins")?
+    {
+        return record_collision(
+            config_root,
+            journal,
+            index,
+            format!("plugins/{}", row.target_plugin.unwrap()),
+        );
+    }
     let mut files_to_copy = Vec::new();
     if !progress.data_copied
         && row.copy_durable_data
+        && !data_prepared
         && let (Some(plugin_id), Some(dst_dir)) = (row.target_plugin, dst_data_dir.as_ref())
         && path_exists(&src_data_dir, "tool-data")?
     {
@@ -222,16 +310,22 @@ fn execute_af2_transfer_inner(
         )?;
     }
 
+    let mut plugin_import_recovered = false;
     if !progress.plugin_settings_imported
         && let Some(plugin_id) = row.target_plugin
         && !plugin_overrides.is_empty()
     {
-        let existing = settings_store
-            .load(plugin_id)
-            .map_err(|_| MigrationError::PluginSettingsStoreFailed)?;
-        if plugin_overrides
-            .keys()
-            .any(|key| existing.contains_key(key))
+        let existing = settings_store.existing(plugin_id)?;
+        plugin_import_recovered = write_was_published(
+            progress.prepared,
+            Af2Write::PluginSettings,
+            &plugin_overrides,
+            &existing,
+        );
+        if !plugin_import_recovered
+            && plugin_overrides
+                .keys()
+                .any(|key| existing.contains_key(key))
         {
             return record_collision(
                 config_root,
@@ -240,14 +334,21 @@ fn execute_af2_transfer_inner(
                 format!("plugins/settings.json:{plugin_id}"),
             );
         }
-        if let Some(schema) = plugin_schema {
-            schema
-                .merge(&plugin_overrides)
-                .map_err(|_| MigrationError::PluginSchemaRejected { plugin_id })?;
+        let schema = plugin_schema.ok_or(MigrationError::PluginSchemaRejected { plugin_id })?;
+        if row
+            .secret_plugin_keys
+            .iter()
+            .any(|key| plugin_overrides.contains_key(*key) && !schema.is_password(key))
+        {
+            return Err(MigrationError::PluginSchemaRejected { plugin_id });
         }
+        schema
+            .merge(&plugin_overrides)
+            .map_err(|_| MigrationError::PluginSchemaRejected { plugin_id })?;
     }
 
     let mut existing_web_tool_settings = Map::new();
+    let mut web_import_recovered = false;
     if !progress.web_settings_copied
         && let Some(web_tool_id) = row.target_web_tool
         && !web_tool_overrides.is_empty()
@@ -265,9 +366,16 @@ fn execute_af2_transfer_inner(
                 serde_json::from_slice(&bytes).map_err(|_| MigrationError::MalformedInput {
                     label: "tools/settings",
                 })?;
-            if web_tool_overrides
-                .keys()
-                .any(|key| existing_web_tool_settings.contains_key(key))
+            web_import_recovered = write_was_published(
+                progress.prepared,
+                Af2Write::WebSettings,
+                &web_tool_overrides,
+                &existing_web_tool_settings,
+            );
+            if !web_import_recovered
+                && web_tool_overrides
+                    .keys()
+                    .any(|key| existing_web_tool_settings.contains_key(key))
             {
                 return record_collision(
                     config_root,
@@ -283,19 +391,29 @@ fn execute_af2_transfer_inner(
     //     atomically rename into `<data>/plugins/<plugin_id>`, then record `data_copied`.
     let mut copied_data_files = 0usize;
     if !progress.data_copied {
-        if let (Some(plugin_id), Some(dst_dir)) = (row.target_plugin, dst_data_dir.as_ref())
-            && !files_to_copy.is_empty()
-        {
-            copied_data_files = stage_and_publish_data_dir(
-                data_root,
-                plugin_id,
-                &src_data_dir,
-                dst_dir,
-                &files_to_copy,
-            )?;
+        if let (Some(stage), Some(dst_dir)) = (stage_dir.as_ref(), dst_data_dir.as_ref()) {
+            if !data_prepared && !files_to_copy.is_empty() {
+                copied_data_files = stage_data_dir(&src_data_dir, stage, &files_to_copy)?;
+                sync_parent_dir(&plugin_data_root, "plugins")?;
+                prepare(journal, Af2Write::Data)?;
+            }
+            if data_prepared || copied_data_files != 0 {
+                if path_exists(stage, "plugins")? {
+                    publish_data_dir(&plugin_data_root, stage, dst_dir)?;
+                } else if !path_exists(dst_dir, "plugins")? {
+                    return Err(MigrationError::ReplacementRecovery);
+                }
+                #[cfg(test)]
+                if crash_at == Some(Af2CrashPoint::DataPublishedBeforeReceipt) {
+                    return Err(MigrationError::InjectedAf2Crash(
+                        Af2CrashPoint::DataPublishedBeforeReceipt,
+                    ));
+                }
+            }
         }
         if let Some(spec) = journal.pending_intents[index].af2_transfer.as_mut() {
             spec.data_copied = true;
+            spec.prepared = None;
         }
         save_journal(config_root, journal)?;
 
@@ -312,28 +430,21 @@ fn execute_af2_transfer_inner(
     if !progress.plugin_settings_imported {
         if let Some(plugin_id) = row.target_plugin
             && !plugin_overrides.is_empty()
+            && !plugin_import_recovered
         {
-            if let Some(schema) = plugin_schema {
-                let outcome = settings_store
-                    .import_missing_overrides(plugin_id, schema, &plugin_overrides)
-                    .map_err(|_| MigrationError::PluginSettingsStoreFailed)?;
-                imported_plugin_keys = outcome.imported_keys;
-            } else {
-                let mut merged = settings_store
-                    .load(plugin_id)
-                    .map_err(|_| MigrationError::PluginSettingsStoreFailed)?;
-                for (key, value) in &plugin_overrides {
-                    merged.insert(key.clone(), value.clone());
-                    imported_plugin_keys.push(key.clone());
-                }
-                imported_plugin_keys.sort();
-                settings_store
-                    .store(plugin_id, &merged)
-                    .map_err(|_| MigrationError::PluginSettingsStoreFailed)?;
+            let schema = plugin_schema.ok_or(MigrationError::PluginSchemaRejected { plugin_id })?;
+            prepare(journal, Af2Write::PluginSettings)?;
+            imported_plugin_keys = settings_store.import(plugin_id, schema, &plugin_overrides)?;
+            #[cfg(test)]
+            if crash_at == Some(Af2CrashPoint::PluginSettingsPublishedBeforeReceipt) {
+                return Err(MigrationError::InjectedAf2Crash(
+                    Af2CrashPoint::PluginSettingsPublishedBeforeReceipt,
+                ));
             }
         }
         if let Some(spec) = journal.pending_intents[index].af2_transfer.as_mut() {
             spec.plugin_settings_imported = true;
+            spec.prepared = None;
         }
         save_journal(config_root, journal)?;
 
@@ -350,6 +461,7 @@ fn execute_af2_transfer_inner(
     if !progress.web_settings_copied {
         if let Some(web_tool_id) = row.target_web_tool
             && !web_tool_overrides.is_empty()
+            && !web_import_recovered
         {
             let dst_settings_path = config_root
                 .join("tools")
@@ -367,10 +479,18 @@ fn execute_af2_transfer_inner(
                     }
                 })?;
             bytes.push(b'\n');
+            prepare(journal, Af2Write::WebSettings)?;
             atomic_publish_bytes(&dst_settings_path, &bytes, "tools/settings")?;
+            #[cfg(test)]
+            if crash_at == Some(Af2CrashPoint::WebSettingsPublishedBeforeReceipt) {
+                return Err(MigrationError::InjectedAf2Crash(
+                    Af2CrashPoint::WebSettingsPublishedBeforeReceipt,
+                ));
+            }
         }
         if let Some(spec) = journal.pending_intents[index].af2_transfer.as_mut() {
             spec.web_settings_copied = true;
+            spec.prepared = None;
         }
         save_journal(config_root, journal)?;
 
@@ -406,25 +526,24 @@ fn record_collision(
     Ok(Af2TransferOutcome::Collision { path_hint })
 }
 
-/// Copies `files_to_copy` from `src_data_dir` into a hidden same-parent staging
-/// directory `<data>/plugins/.af2-stage-<plugin_id>` (cleaning up any leftover
-/// staging directory from an earlier interrupted attempt), then atomically
-/// renames the complete directory into `dst_dir`.
-fn stage_and_publish_data_dir(
-    data_root: &Path,
-    plugin_id: &str,
+fn write_was_published(
+    prepared: Option<Af2Write>,
+    destination: Af2Write,
+    requested: &Map<String, Value>,
+    existing: &Map<String, Value>,
+) -> bool {
+    prepared == Some(destination)
+        && requested
+            .iter()
+            .all(|(key, value)| existing.get(key) == Some(value))
+}
+
+fn stage_data_dir(
     src_data_dir: &Path,
-    dst_dir: &Path,
+    stage_dir: &Path,
     files_to_copy: &[PathBuf],
 ) -> Result<usize, MigrationError> {
-    let plugins_parent = data_root.join("plugins");
-    fs::create_dir_all(&plugins_parent).map_err(|error| MigrationError::Io {
-        label: "plugins",
-        kind: error.kind(),
-    })?;
-
-    let stage_dir = plugins_parent.join(format!(".af2-stage-{plugin_id}"));
-    match fs::remove_dir_all(&stage_dir) {
+    match fs::remove_dir_all(stage_dir) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
@@ -434,7 +553,7 @@ fn stage_and_publish_data_dir(
             });
         }
     }
-    fs::create_dir_all(&stage_dir).map_err(|error| MigrationError::Io {
+    fs::create_dir_all(stage_dir).map_err(|error| MigrationError::Io {
         label: "plugins",
         kind: error.kind(),
     })?;
@@ -443,13 +562,23 @@ fn stage_and_publish_data_dir(
     for relative in files_to_copy {
         let src_file = src_data_dir.join(relative);
         let stage_file = stage_dir.join(relative);
-        let Some(bytes) = read_plain_bounded(&src_file, MAX_AF2_COPY_BYTES, "tool-data")? else {
-            continue;
-        };
+        let bytes = read_plain_bounded(&src_file, MAX_AF2_COPY_BYTES, "tool-data")?.ok_or(
+            MigrationError::Io {
+                label: "tool-data",
+                kind: io::ErrorKind::NotFound,
+            },
+        )?;
         atomic_publish_bytes(&stage_file, &bytes, "plugins")?;
         copied += 1;
     }
+    Ok(copied)
+}
 
+fn publish_data_dir(
+    plugins_parent: &Path,
+    stage_dir: &Path,
+    dst_dir: &Path,
+) -> Result<(), MigrationError> {
     // If an empty destination directory already existed (confirmed empty in preflight),
     // remove it before renaming so Windows and Unix directory rename behave identically.
     match fs::symlink_metadata(dst_dir) {
@@ -474,12 +603,13 @@ fn stage_and_publish_data_dir(
         }
     }
 
-    fs::rename(&stage_dir, dst_dir).map_err(|error| MigrationError::Io {
-        label: "plugins",
-        kind: error.kind(),
+    vosu_net::streaming::rename_directory_no_replace(stage_dir, dst_dir).map_err(|error| {
+        MigrationError::Io {
+            label: "plugins",
+            kind: error.kind(),
+        }
     })?;
-    sync_parent_dir(&plugins_parent, "plugins")?;
-    Ok(copied)
+    sync_parent_dir(plugins_parent, "plugins")
 }
 
 fn path_exists(path: &Path, label: &'static str) -> Result<bool, MigrationError> {

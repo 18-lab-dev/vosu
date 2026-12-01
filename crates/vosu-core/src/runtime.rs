@@ -92,6 +92,7 @@ mod adapters;
 mod api_v1;
 mod bundle;
 mod catalog;
+pub(crate) mod catalog_migration;
 mod cli;
 mod config;
 mod dashboard;

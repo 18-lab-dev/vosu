@@ -63,8 +63,16 @@ impl PackageTransport for NoTransport {
 }
 
 #[derive(Default)]
-struct Recorder(Mutex<Vec<String>>);
+struct Recorder(
+    Mutex<Vec<String>>,
+    std::sync::OnceLock<crate::runtime::catalog_migration::MigrationRuntime>,
+);
 impl RuntimeHandoff for Recorder {
+    fn migration(&self) -> Option<&dyn MigrationHandoff> {
+        self.1
+            .get()
+            .map(|migration| migration as &dyn MigrationHandoff)
+    }
     fn load_plugin(self: Arc<Self>, request: LoadRequest) -> HandoffFuture<'static, LoadStatus> {
         self.0.lock().unwrap().push(request.record.id.clone());
         Box::pin(async { LoadStatus::Loaded })
@@ -118,15 +126,26 @@ impl Fixture {
         .unwrap()
     }
     async fn open(&self) -> CatalogRuntime {
+        self.open_with_version(semver::Version::parse("2.0.0-alpha.1").unwrap())
+            .await
+    }
+    async fn open_with_version(&self, application: semver::Version) -> CatalogRuntime {
         let host = Arc::clone(&self.host);
         let config = self.config();
         let layout = self.layout();
-        let handoff: Arc<dyn RuntimeHandoff> = self.handoff.clone();
+        let handoff = self.handoff.clone();
         tokio::task::spawn_blocking(move || {
+            if application.pre.is_empty() {
+                let _ = handoff
+                    .1
+                    .set(crate::runtime::catalog_migration::MigrationRuntime::open(
+                        &config, None,
+                    ));
+            }
             CatalogRuntime::open(
                 host,
                 CatalogHost {
-                    application: semver::Version::parse("2.0.0-alpha.1").unwrap(),
+                    application,
                     target: "x86_64-unknown-linux-gnu".into(),
                 },
                 &config,
@@ -165,6 +184,109 @@ impl Fixture {
             )
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn migration_refresh_rejects_conflicting_claims_then_recovers_on_the_next_publication() {
+    use crate::catalog::sources::{FetchedCatalog, SourceFailure};
+    use crate::migration::{IntentStatus, load_journal, tests_intents::seed_legacy_runtime};
+    use serde_json::json;
+
+    let fixture = Fixture::new();
+    let config = fixture.config();
+    seed_legacy_runtime(
+        &config,
+        fixture.root.path(),
+        &["map-preview", "unported", "vosulay"],
+    );
+    let runtime = fixture
+        .open_with_version(semver::Version::new(2, 0, 0))
+        .await;
+    let store = runtime.fetch().unwrap().sources();
+    let publish = |tools: Vec<Value>| {
+        let catalog = json!({
+            "catalog_version": 2, "name": "official", "published": "2026-11-24T00:00:00Z",
+            "tools": tools,
+        });
+        store
+            .complete_fetch(
+                store.begin_fetch().unwrap(),
+                vec![
+                    FetchedCatalog {
+                        source: SourceIdentity::parse("18-lab-dev/vosu-tools")
+                            .unwrap()
+                            .identity,
+                        result: Ok(serde_json::to_vec(&catalog).unwrap()),
+                    },
+                    FetchedCatalog {
+                        source: SourceIdentity::parse("18-lab-dev/vosulay")
+                            .unwrap()
+                            .identity,
+                        result: Err(SourceFailure::NetworkUnavailable),
+                    },
+                ],
+                &[],
+                &[],
+                &runtime.host_facts().application,
+                &runtime.host_facts().target,
+            )
+            .unwrap()
+    };
+    let tool = |id: &str| {
+        json!({
+            "id": id, "version": "1.0.0", "name": id, "host": ">=2.0.0, <3.0.0",
+            "replaces": ["map-preview"],
+            "packages": {"any": {"url": "https://example.invalid/tool.zip", "size": 1, "sha256": "ab".repeat(32)}}
+        })
+    };
+    let status = |id: &str| {
+        load_journal(&config)
+            .unwrap()
+            .unwrap()
+            .pending_intents
+            .into_iter()
+            .find(|intent| intent.intent_id == id)
+            .unwrap()
+            .status
+    };
+    let map = "tool:18-lab-dev/vosu-tools:map-preview";
+    let unported = "tool:18-lab-dev/vosu-tools:unported";
+    let vosulay = "tool:18-lab-dev/vosulay:vosulay";
+    let conflict = publish(vec![tool("map-preview-v2"), tool("map-preview-alt")]);
+    assert_eq!(conflict.candidates().count(), 0);
+    runtime
+        .resolve_migration(conflict, runtime.plans().begin_operation().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(status(map), IntentStatus::Conflict { candidates: vec![] });
+    assert!(runtime.migration_request(map).is_err());
+    assert_eq!(
+        status(unported),
+        IntentStatus::RetryableError {
+            message: "invalid catalog".into()
+        }
+    );
+
+    let fixed = publish(vec![tool("map-preview-v2")]);
+    assert_eq!(fixed.candidates().count(), 1);
+    runtime
+        .resolve_migration(fixed, runtime.plans().begin_operation().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(status(map), IntentStatus::Pending);
+    assert_eq!(
+        runtime.migration_request(map).unwrap().target,
+        "map-preview-v2"
+    );
+    assert_eq!(status(unported), IntentStatus::Unmanaged);
+    assert_eq!(
+        status(vosulay),
+        IntentStatus::RetryableError {
+            message: "offline or host unreachable".into(),
+        }
+    );
+    assert!(runtime.migration_request(vosulay).is_err());
+    runtime.shutdown().await;
 }
 
 fn artifact(id: &str, runtime: Runtime, hash: u8) -> Artifact {

@@ -197,15 +197,19 @@ impl ProductionRuntime {
             .ok_or_else(|| io::Error::other("the overlay host is not a required bundled plugin"))?;
         // K0: catalog recovery and committed-graph load precede the tool
         // host's first scan, discovery and every route.
-        let catalog = super::CatalogComposition::start(
+        let catalog = super::CatalogComposition::start_with_settings(
             Arc::clone(&self.plugins),
             super::CatalogRoots::production(&self.paths, static_root.clone()),
             super::CatalogComposition::production_transport(),
             bundle,
             management.approvals(),
+            Some(Arc::clone(&self.plugin_settings)),
         );
         let catalog = catalog.await?;
         let installed_catalog = catalog.services().installed().cloned();
+        if let Some(summary) = catalog.migration_summary() {
+            self.migration_summary = summary;
+        }
         catalog.attach_management(&mut management);
         *self.catalog.get_mut() = Some(catalog);
         // Owned from here on: every later failure leaves it to `shutdown`.

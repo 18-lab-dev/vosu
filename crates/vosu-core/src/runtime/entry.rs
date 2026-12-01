@@ -201,12 +201,6 @@ async fn run_daemon(
             Err(error) => logger.warn(format!("Start at login task failed: {error}")),
         }
     }
-    let config_root = paths.config().to_path_buf();
-    let migration_summary =
-        tokio::task::spawn_blocking(move || crate::migration::load_migration_summary(&config_root))
-            .await
-            .ok()
-            .flatten();
     let current = config.current();
     let changes = config.subscribe();
     let shutdown_token = CancellationToken::new();
@@ -251,7 +245,7 @@ async fn run_daemon(
         update_notice: Arc::new(parking_lot::RwLock::new(None)),
         capability_warning,
         updater_warning: Arc::new(parking_lot::RwLock::new(updater_warning)),
-        migration_summary: Arc::new(parking_lot::RwLock::new(migration_summary)),
+        migration_summary: Arc::default(),
         startup_ready,
         removed_routes: Arc::default(),
         overlay: AsyncMutex::new(None),

@@ -127,6 +127,7 @@ mod harness {
         ) -> ProviderFuture<'a, Result<(), CatalogError>> {
             Box::pin(async move {
                 let fetch = runtime.fetch().ok_or(CatalogError::Disabled)?;
+                let operation = runtime.plans().begin_operation()?;
                 let ticket = fetch.sources().begin_fetch()?;
                 let client = client(
                     self.0,
@@ -168,9 +169,10 @@ mod harness {
                     &inputs.revisions(),
                     &facts.application,
                     &facts.target,
-                );
+                )?;
+                runtime.resolve_migration(published, operation).await?;
                 runtime.refresh_offers();
-                published.map(|_| ()).map_err(CatalogError::from)
+                Ok(())
             })
         }
         fn art<'a>(

@@ -40,6 +40,10 @@ use tokio_util::sync::CancellationToken;
 use vosu_plugin_api::manifest::PackageKind;
 
 pub use catalog::is_source_trusted;
+pub(crate) use replaces::{
+    finish_legacy_replacement, recover_legacy_before_migration, retire_legacy_tool,
+    validate_legacy_replacement,
+};
 pub use view::ToolHostViews;
 
 #[cfg(test)]
@@ -49,7 +53,7 @@ const FIXTURE_VERSION: &str = "2.0.0-alpha.1";
 const NEEDS_UPDATE: &str = "needs-2.0-update";
 const FIXTURE_NOT_SELECTED: &str = "official fixture source is not selected";
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct Saved {
     enabled: Option<bool>,
     trusted: bool,
@@ -382,6 +386,9 @@ impl ToolRegistry {
         if self.trusted_sources.set(check).is_ok() {
             self.publish();
         }
+    }
+    pub(crate) fn migration_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.gate.blocking_lock()
     }
     fn installed_from_trusted_source(&self, id: &str) -> bool {
         let (Some(catalog), Some(check)) = (&self.catalog, self.trusted_sources.get()) else {

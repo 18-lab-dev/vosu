@@ -83,6 +83,7 @@ pub struct PinnedPlan {
     pub(super) prerequisites: Prerequisites,
     pub(super) adds: Vec<PinnedAdd>,
     pub(super) fingerprint: [u8; 32],
+    migration_intent: Option<String>,
 }
 impl PinnedPlan {
     pub fn view(&self) -> &PlanView {
@@ -97,6 +98,14 @@ impl PinnedPlan {
     pub fn fingerprint(&self) -> [u8; 32] {
         self.fingerprint
     }
+    pub(crate) fn migration_intent(&self) -> Option<&str> {
+        self.migration_intent.as_deref()
+    }
+    pub(crate) fn for_migration(mut self, intent_id: String) -> Self {
+        self.migration_intent = Some(intent_id);
+        self.fingerprint = self.calculate_fingerprint();
+        self
+    }
     pub(super) fn calculate_fingerprint(&self) -> [u8; 32] {
         // All public fields and prerequisites, including the complete input
         // snapshot fingerprint; selected hashes/sizes/URLs are pinned separately.
@@ -108,8 +117,13 @@ impl PinnedPlan {
                 (&a.package_target, &p.url, &p.sha256, p.size)
             })
             .collect();
-        let bytes = serde_json::to_vec(&(&self.view, &self.prerequisites, packages))
-            .expect("plan fields are serializable");
+        let bytes = serde_json::to_vec(&(
+            &self.view,
+            &self.prerequisites,
+            packages,
+            &self.migration_intent,
+        ))
+        .expect("plan fields are serializable");
         digest(&SHA256, &bytes)
             .as_ref()
             .try_into()
@@ -231,6 +245,7 @@ pub fn build(
         prerequisites,
         adds,
         fingerprint: [0; 32],
+        migration_intent: None,
     };
     plan.fingerprint = plan.calculate_fingerprint();
     plan

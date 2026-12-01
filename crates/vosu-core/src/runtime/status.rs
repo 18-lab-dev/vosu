@@ -83,7 +83,10 @@ impl ReportInputProvider for RuntimeReportInput {
                 .await
                 .map_err(|error| error.to_string())?
                 .map_err(|error| error.to_string())?;
-            *self.migration_summary.write() = None;
+            let mut summary = self.migration_summary.write();
+            *summary = summary
+                .take()
+                .and_then(crate::migration::MigrationSummary::without_notices);
             Ok(())
         })
     }
@@ -449,6 +452,7 @@ mod tests {
             disabled_legacy_tools: vec!["old-tool".into()],
             pending_replacements: vec!["official-tool".into()],
             migrated_sources: 2,
+            intents: Vec::new(),
         };
         attach_optional_status_fields(
             &mut populated,

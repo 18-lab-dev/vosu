@@ -89,6 +89,7 @@ pub struct SourceSnapshot {
     record: SourceRecord,
     catalog: Result<Catalog, SourceFailure>,
     support: Vec<EntrySupport>,
+    rejected_replace_claim: Option<(PackageKind, String)>,
 }
 impl SourceSnapshot {
     pub fn source(&self) -> &SourceRecord {
@@ -96,6 +97,11 @@ impl SourceSnapshot {
     }
     pub fn catalog(&self) -> Result<&Catalog, SourceFailure> {
         self.catalog.as_ref().map_err(|e| *e)
+    }
+    pub(crate) fn rejected_replace_claim(&self) -> Option<(PackageKind, &str)> {
+        self.rejected_replace_claim
+            .as_ref()
+            .map(|(kind, id)| (*kind, id.as_str()))
     }
 }
 pub struct CandidateSnapshot {
@@ -188,8 +194,10 @@ impl SourceStore {
                         record,
                         catalog: Err(SourceFailure::Disabled),
                         support: Vec::new(),
+                        rejected_replace_claim: None,
                     };
                 }
+                let mut rejected_replace_claim = None;
                 let catalog = results
                     .remove(&record.identity)
                     .unwrap_or(Err(SourceFailure::Unavailable))
@@ -199,8 +207,14 @@ impl SourceStore {
                         }
                         let text = std::str::from_utf8(&bytes)
                             .map_err(|_| SourceFailure::InvalidCatalog)?;
-                        let catalog =
-                            Catalog::parse(text).map_err(|_| SourceFailure::InvalidCatalog)?;
+                        let catalog = Catalog::parse(text).map_err(|error| {
+                            if record.identity.is_allowlisted() && error.rule == "catalog.replaces"
+                            {
+                                rejected_replace_claim =
+                                    rejected_replace_value(text, &error.pointer);
+                            }
+                            SourceFailure::InvalidCatalog
+                        })?;
                         count += catalog.entries().count();
                         if count > MAX_SNAPSHOT_CANDIDATES {
                             return Err(SourceFailure::Limit);
@@ -211,6 +225,7 @@ impl SourceStore {
                     record,
                     catalog,
                     support: Vec::new(),
+                    rejected_replace_claim,
                 }
             })
             .collect();
@@ -254,4 +269,17 @@ impl SourceStore {
         state.candidates = Some(snapshot.clone());
         Ok(snapshot)
     }
+}
+
+// The SDK points at the offending scalar. Read only that diagnostic value,
+// not candidate identities or entries from a catalog that failed validation.
+fn rejected_replace_value(text: &str, pointer: &str) -> Option<(PackageKind, String)> {
+    let kind = match pointer.split('/').nth(1)? {
+        "tools" => PackageKind::Tool,
+        "overlays" => PackageKind::Overlay,
+        _ => return None,
+    };
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let id = value.pointer(pointer)?.as_str()?;
+    (id.len() <= 32).then(|| (kind, id.to_owned()))
 }

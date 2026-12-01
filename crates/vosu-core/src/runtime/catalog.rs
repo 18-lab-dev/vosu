@@ -15,13 +15,14 @@
 //!
 //! I0 never overwrites a directory it did not install, and its transaction
 //! names (`.stage-*`, `.vosu-backup-*`) differ from the legacy installers'.
+use super::catalog_migration::MigrationRuntime;
 use super::plugin_management::ManagedPlugin;
 use super::*;
 use crate::{
     catalog::{
         install::{
             HandoffFuture, InstallError, InstallLayout, InstalledRecord, LoadRequest, LoadStatus,
-            PackageTransport, PublicPackageTransport, RuntimeHandoff,
+            MigrationHandoff, PackageTransport, PublicPackageTransport, RuntimeHandoff,
         },
         installed::UninstallService,
         resolver::BuiltinProviders,
@@ -90,8 +91,15 @@ pub(super) struct RootHandoff {
     in_process: parking_lot::RwLock<BTreeMap<String, Arc<ManagedPlugin>>>,
     tools: OnceLock<Arc<crate::tools::ToolRegistry>>,
     overlay: OnceLock<Arc<dyn OverlayComposition>>,
+    migration: Option<MigrationRuntime>,
 }
 impl RuntimeHandoff for RootHandoff {
+    fn migration(&self) -> Option<&dyn MigrationHandoff> {
+        self.migration
+            .as_ref()
+            .map(|migration| migration as &dyn MigrationHandoff)
+    }
+
     fn load_plugin(self: Arc<Self>, request: LoadRequest) -> HandoffFuture<'static, LoadStatus> {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || self.load(request))
@@ -185,6 +193,7 @@ impl RootHandoff {
             in_process: parking_lot::RwLock::default(),
             tools: OnceLock::new(),
             overlay: OnceLock::new(),
+            migration: None,
         }
     }
 
@@ -355,31 +364,48 @@ impl CatalogComposition {
         bundle: &Bundle,
         approvals: &ApprovalStore,
     ) -> io::Result<Self> {
+        Self::start_with_settings(host, roots, transport, bundle, approvals, None).await
+    }
+
+    pub(super) async fn start_with_settings(
+        host: Arc<PluginHost>,
+        roots: CatalogRoots,
+        transport: Arc<dyn PackageTransport>,
+        bundle: &Bundle,
+        approvals: &ApprovalStore,
+        settings: Option<Arc<PluginSettingsService>>,
+    ) -> io::Result<Self> {
         let overlays = roots
             .layout
             .as_ref()
             .ok()
             .map(|layout| layout.overlays.clone());
-        let handoff = Arc::new(RootHandoff {
-            host: Arc::clone(&host),
-            plugin_data: roots.plugin_data,
-            overlays,
-            pool: WorkerPool::new(CATALOG_CONCURRENT_WORKERS, DEFAULT_QUEUE_CAPACITY),
-            next_instance: AtomicU64::new(FIRST_CATALOG_INSTANCE),
-            version: bundle.version(),
-            processes: parking_lot::RwLock::default(),
-            in_process: parking_lot::RwLock::default(),
-            tools: OnceLock::new(),
-            overlay: OnceLock::new(),
-        });
-        let facts = CatalogHost {
-            application: bundle.version(),
-            target: catalog_target().to_owned(),
-        };
-        let runtime_handoff: Arc<dyn RuntimeHandoff> = handoff.clone();
         let handle = Handle::current();
-        let runtime = tokio::task::spawn_blocking(move || {
-            CatalogRuntime::open(
+        let application = bundle.version();
+        let (runtime, handoff) = tokio::task::spawn_blocking(move || {
+            let migration = application
+                .pre
+                .is_empty()
+                .then(|| MigrationRuntime::open(&roots.config, settings));
+            let handoff = Arc::new(RootHandoff {
+                host: Arc::clone(&host),
+                plugin_data: roots.plugin_data,
+                overlays,
+                pool: WorkerPool::new(CATALOG_CONCURRENT_WORKERS, DEFAULT_QUEUE_CAPACITY),
+                next_instance: AtomicU64::new(FIRST_CATALOG_INSTANCE),
+                version: application.clone(),
+                processes: parking_lot::RwLock::default(),
+                in_process: parking_lot::RwLock::default(),
+                tools: OnceLock::new(),
+                overlay: OnceLock::new(),
+                migration,
+            });
+            let facts = CatalogHost {
+                application,
+                target: catalog_target().to_owned(),
+            };
+            let runtime_handoff: Arc<dyn RuntimeHandoff> = handoff.clone();
+            let runtime = CatalogRuntime::open(
                 host,
                 facts,
                 &roots.config,
@@ -387,7 +413,8 @@ impl CatalogComposition {
                 transport,
                 runtime_handoff,
                 handle,
-            )
+            );
+            (runtime, handoff)
         })
         .await
         .map_err(io::Error::other)?;
@@ -455,7 +482,17 @@ impl CatalogComposition {
                 crate::tools::is_source_trusted(fetch.sources(), identity)
             }));
         }
+        if let Some(migration) = &self.handoff.migration {
+            migration.attach_tools(&tools);
+        }
         let _ = self.handoff.tools.set(tools);
+    }
+
+    pub(super) fn migration_summary(&self) -> Option<crate::migration::SharedSummary> {
+        self.handoff
+            .migration
+            .as_ref()
+            .map(|migration| Arc::clone(&migration.summary))
     }
 
     /// Bind the overlay host after catalog recovery, before routes activate.

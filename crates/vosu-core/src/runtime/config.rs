@@ -48,8 +48,15 @@ pub(super) async fn initialize_startup_storage(
             let schemas = migration_schemas(bundle)?;
             let config_root = paths.config().to_path_buf();
             let data_root = paths.data().to_path_buf();
+            let cache_root = paths.cache().to_path_buf();
             let store = Arc::clone(&settings_store);
             tokio::task::spawn_blocking(move || {
+                crate::tools::recover_legacy_before_migration(
+                    &config_root,
+                    &data_root,
+                    &cache_root,
+                )
+                .map_err(|error| io::Error::other(format!("tool replacement recovery: {error}")))?;
                 crate::migration::run_local_migration(
                     &config_root,
                     &data_root,
@@ -57,10 +64,10 @@ pub(super) async fn initialize_startup_storage(
                     &schemas,
                     &store,
                 )
+                .map_err(io::Error::other)
             })
             .await
-            .map_err(|error| io::Error::other(format!("migration task failed: {error}")))?
-            .map_err(|error| io::Error::other(error.to_string()))?;
+            .map_err(|error| io::Error::other(format!("migration task failed: {error}")))??;
             let config = ConfigStore::initialize(target).await?;
             Ok((config, settings_store))
         }
