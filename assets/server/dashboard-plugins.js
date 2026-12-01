@@ -242,6 +242,7 @@ export function mountPlugins({
     const trustFolder = plugin.folder_trust !== undefined
       ? el('input', { attrs: { type: 'checkbox' } }) : null;
     if (trustFolder) {
+      trustFolder.checked = plugin.folder_trust === true;
       body.append(
         el('label', {}, trustFolder, ' Trust this local folder across rebuilds'),
         el('p', { className: 'field-help', text: 'Future builds in this folder can run without another warning. Use a folder whose contents you control. A different folder, plugin ID, runtime or newly requested capability needs fresh approval.' }),

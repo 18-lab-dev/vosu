@@ -192,6 +192,8 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
               runtime: 'process',
               trust: 'user',
               state: 'approval_required',
+              folder_trust: true,
+              linux_user_namespaces: true,
               generation: 1,
               approval: { manifest_sha256: 'a'.repeat(64), library_sha256: 'b'.repeat(64) },
               provenance: { path: '/tmp/acme-proc' },
@@ -346,6 +348,8 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     check(!approvalFocus.isCancelFocused, `ux-r2 plugins: approval dialog must not pre-focus Cancel ${JSON.stringify(approvalFocus)}`);
     check(approvalFocus.warningCount === 1 && approvalFocus.warningText.includes('OS account'),
       `ux-r2 plugins: approval dialog must keep single clear OS permissions warning ${JSON.stringify(approvalFocus)}`);
+    check(await approvalDialog.getByRole('checkbox', { name: 'Trust this local folder across rebuilds' }).isChecked(),
+      'ux-r2 plugins: reviewing widened capabilities must preserve established folder trust by default');
     await approvalDialog.getByRole('button', { name: /Cancel/ }).click();
     report.uxR2.plugins = { openPluginsCalls, logCalls, isCancelFocused: approvalFocus.isCancelFocused };
     await context.close();

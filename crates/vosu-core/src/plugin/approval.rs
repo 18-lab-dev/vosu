@@ -570,7 +570,8 @@ fn write(path: &Path, records: &Records) -> io::Result<()> {
     )?;
     temporary.write_all(b"\n")?;
     temporary.as_file().sync_all()?;
-    atomic_replace(temporary.path(), path)?;
+    let temporary = temporary.into_temp_path();
+    atomic_replace(&temporary, path)?;
     #[cfg(unix)]
     std::fs::File::open(parent)?.sync_all()?;
     Ok(())

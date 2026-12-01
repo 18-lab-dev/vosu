@@ -188,6 +188,23 @@ fn the_store_persists_one_record_per_id_and_provenance() {
 }
 
 #[test]
+fn folder_trust_replaces_a_saved_digest_approval() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("plugin");
+    let id = "test.u0.upgrade";
+    let plugin = package(&dir, id);
+    let store = ApprovalStore::open(root.path());
+    let record = approve_now(&store, &plugin);
+    store.approve_folder(id, process(&plugin)).unwrap();
+
+    let reopened = ApprovalStore::open(root.path());
+    assert!(reopened.record(id, &record.provenance).unwrap().is_none());
+    std::fs::write(library_path(&dir), b"rebuilt plugin").unwrap();
+    let digest = reopened.check(id, process(&plugin)).unwrap();
+    assert_ne!(digest, record.library_sha256);
+}
+
+#[test]
 fn folder_grant_binds_canonical_path_identity_and_capability_ceiling() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("original");
