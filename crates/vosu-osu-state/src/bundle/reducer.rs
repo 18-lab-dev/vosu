@@ -1,3 +1,6 @@
+#[path = "reducer/menu.rs"]
+mod menu;
+
 use super::*;
 
 impl StateBundle {
@@ -348,21 +351,8 @@ impl StateBundle {
             self.global.songs_folder = songs.to_string_lossy().into_owned();
         }
 
-        if let Some(menu_read) = snapshot.menu() {
-            match menu_read {
-                Ok(ReadStatus::NotReady) => return Ok(None),
-                Ok(ReadStatus::Ready(raw_menu)) => {
-                    self.menu.apply(
-                        raw_menu,
-                        self.is_tourney_manager || self.is_tourney_spectator,
-                        Instant::now(),
-                    );
-                }
-                _ => {}
-            }
-        }
-        if let Some(read) = snapshot.mp3_length().and_then(ready) {
-            self.menu.mp3_length = Some(*read);
+        if !self.apply_regular_menu(snapshot) {
+            return Ok(None);
         }
 
         let status = self.global.status;

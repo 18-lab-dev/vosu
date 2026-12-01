@@ -300,6 +300,43 @@ fn selection_switch_during_menu_read_never_pairs_new_md5_with_old_file() {
 }
 
 #[test]
+fn empty_lazer_selection_clears_the_previous_locator() {
+    let offsets = LazerOffsets::embedded().unwrap();
+    let b = &offsets.osu_game_beatmaps_beatmap_info;
+    let w = &offsets.osu_game_beatmaps_working_beatmap_cache_beatmap_manager_working_beatmap;
+    for missing_info in [false, true] {
+        let mut memory = SparseMemory::default();
+        memory.put(BASE, [0u8; 0x1000]);
+        memory.valid_base(BASE, &offsets);
+        put_beatmap(&mut memory, BASE, 0x20_0000);
+        if missing_info {
+            memory.ptr(0x20_3000 + w.beatmap_info, 0);
+        } else {
+            // A dummy can carry metadata, but not a content-addressed file.
+            memory.string_ptr(0x20_4000 + b.md5_hash_k_backing_field, 0x60_0000, "dummy");
+            memory.string_ptr(0x20_4000 + b.hash_k_backing_field, 0x60_1000, "");
+        }
+        let memory = Arc::new(memory);
+        for scalar in [false, true] {
+            let mut decoder = reader_with(probe(&memory, scalar, None));
+            decoder.set_resolved_state(BASE, 0);
+            let ReadStatus::Ready(Menu::Full(menu)) = decoder.menu(MD5).unwrap() else {
+                panic!("empty selection should replace the previous full selection");
+            };
+            assert_eq!(
+                menu,
+                MenuFull {
+                    gamemode: 3,
+                    ranked_status: lazer_ranked_status(if missing_info { 0 } else { 4 }),
+                    ..MenuFull::default()
+                },
+                "missing_info={missing_info} scalar={scalar}"
+            );
+        }
+    }
+}
+
+#[test]
 fn batched_full_menu_matches_sequential_menu_under_every_read_failure() {
     let memory = fixture();
     let sequential = probe(&memory, true, None);

@@ -489,6 +489,9 @@ impl LazerMemory {
     pub(super) fn current_beatmap(&self) -> Result<(usize, usize), MemoryError> {
         let bindable = self.root(GameRoot::Beatmap)?;
         let working = self.ptr(add(bindable, 0x20)?)?;
+        if working == 0 {
+            return Ok((0, 0));
+        }
         let o = &self
             .offsets
             .osu_game_beatmaps_working_beatmap_cache_beatmap_manager_working_beatmap;

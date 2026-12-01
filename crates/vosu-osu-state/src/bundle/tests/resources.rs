@@ -1,5 +1,6 @@
 use super::*;
 use vosu_osu_model::memory::{BeatmapResources, CurrentSkin};
+use vosu_proptest::bounded;
 use vosu_proptest::wait::JoinBounded;
 
 fn selection(checksum: &str) -> MenuFull {
@@ -50,6 +51,63 @@ fn cold_facts_share_indexes_and_checksum_ticks_preserve_generation() {
     let wire = serde_json::to_value(&full).unwrap();
     assert!(wire.get("resources").is_none());
     assert!(!wire.to_string().contains("chart-hash"));
+}
+
+#[tokio::test]
+async fn empty_lazer_selection_drops_old_map_and_does_not_schedule_a_parse() {
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut bundle = StateBundle::new(
+        ClientType::Lazer,
+        37,
+        Arc::new(RecordingCalculation {
+            requests: Arc::clone(&requests),
+        }),
+    );
+    let publish = |sequence, selection| {
+        let builder = RawRegularSnapshotBuilder::new(
+            RegularCaptureContext::new(ClientType::Lazer, 37, 0, sequence),
+            Ok(ReadStatus::Ready(raw_global(GameState::Menu, 0))),
+        );
+        let builder = if sequence == 1 {
+            builder.mp3_length(Ok(ReadStatus::Ready(12_000.0)))
+        } else {
+            builder
+        };
+        builder
+            .menu(Ok(ReadStatus::Ready(RawMenu::Full(selection))))
+            .publish()
+    };
+    let selected = bounded!(bundle.apply_regular(publish(1, menu("map"))))
+        .expect("selected map")
+        .publication;
+    assert_eq!(selected.regular.beatmap.full_pp, 1.0);
+
+    for sequence in [2, 3] {
+        let empty = bounded!(bundle.apply_regular(publish(
+            sequence,
+            MenuFull {
+                gamemode: 3,
+                ..MenuFull::default()
+            },
+        )))
+        .expect("no map is a publishable selection")
+        .publication;
+        assert_eq!(empty.regular.menu.gamemode, Some(3));
+        assert_eq!(empty.regular.menu.checksum, None);
+        assert_eq!(empty.regular.menu.filename, None);
+        assert_eq!(empty.regular.menu.title, None);
+        assert_eq!(empty.regular.menu.mp3_length, None);
+        assert_eq!(empty.regular.beatmap.checksum, None);
+        assert_eq!(empty.regular.beatmap.full_pp, 0.0);
+    }
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert!(bundle.capture_plan().previous_checksum.is_empty());
+
+    let reselected = bounded!(bundle.apply_regular(publish(4, menu("map"))))
+        .expect("reselected map")
+        .publication;
+    assert_eq!(reselected.regular.beatmap.full_pp, 1.0);
+    assert_eq!(requests.lock().unwrap().len(), 2);
 }
 
 #[test]

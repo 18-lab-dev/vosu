@@ -376,10 +376,11 @@ pub struct BeatmapResources {
     pub background_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MenuFull {
     pub gamemode: i64,
     pub checksum: String,
+    /// An empty filename in a full read means there is no selected beatmap.
     pub filename: String,
     pub plays: i64,
     pub artist: String,

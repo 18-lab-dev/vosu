@@ -309,6 +309,15 @@ pub(super) fn display_score(mode: i64, score: f64, objects: i64) -> f64 {
         _ => score,
     }
 }
+
+pub(super) fn no_beatmap_menu(gamemode: i64, ranked_status: f64) -> MemoryRead<Menu> {
+    Ok(ReadStatus::Ready(Menu::Full(MenuFull {
+        gamemode,
+        ranked_status,
+        ..MenuFull::default()
+    })))
+}
+
 pub(super) fn lazer_path(hash: &str) -> Result<String, MemoryError> {
     if hash.is_empty() {
         return Ok(String::new());

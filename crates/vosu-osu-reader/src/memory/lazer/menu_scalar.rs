@@ -3,10 +3,10 @@ use super::*;
 impl LazerMemory {
     pub(super) fn menu_scalar(&mut self, previous: &str) -> MemoryRead<Menu> {
         let (info, set) = self.current_beatmap()?;
-        if info == 0 {
-            return self.not_ready();
-        }
         let gamemode = self.read_gamemode()?;
+        if info == 0 {
+            return no_beatmap_menu(gamemode, lazer_ranked_status(0));
+        }
         let b = &self.offsets.osu_game_beatmaps_beatmap_info;
         let raw_status = self
             .process
@@ -18,6 +18,10 @@ impl LazerMemory {
                 gamemode,
                 ranked_status: ranked,
             })));
+        }
+        let filename = lazer_path(&self.string_at(add(info, b.hash_k_backing_field)?)?)?;
+        if filename.is_empty() {
+            return no_beatmap_menu(gamemode, ranked);
         }
         let meta = self.ptr(add(info, b.metadata_k_backing_field)?)?;
         let diff = self.ptr(add(info, b.difficulty_k_backing_field)?)?;
@@ -42,7 +46,7 @@ impl LazerMemory {
         Ok(ReadStatus::Ready(Menu::Full(MenuFull {
             gamemode,
             checksum: hash,
-            filename: lazer_path(&self.string_at(add(info, b.hash_k_backing_field)?)?)?,
+            filename,
             plays: 0,
             artist: self.string_at(add(meta, m.artist_k_backing_field)?)?,
             artist_original: self.string_at(add(meta, m.artist_unicode_k_backing_field)?)?,

@@ -94,7 +94,7 @@ impl LazerMemory {
         let (info, set) = (le_pointer(&info)?, le_pointer(&set)?);
         let gamemode = le_i32(&gamemode) as i64;
         if info == 0 {
-            return Some(self.not_ready());
+            return Some(no_beatmap_menu(gamemode, lazer_ranked_status(0)));
         }
         self.menu_full_from(info, set, gamemode, previous)
     }
@@ -207,6 +207,10 @@ impl LazerMemory {
                 gamemode,
                 ranked_status,
             }))));
+        }
+        let filename = lazer_path(&file_hash.decode(self)?).ok()?;
+        if filename.is_empty() {
+            return Some(no_beatmap_menu(gamemode, ranked_status));
         }
         let author = le_pointer(&fields[0])?;
         if author == 0 {
@@ -323,7 +327,7 @@ impl LazerMemory {
         Some(Ok(ReadStatus::Ready(Menu::Full(MenuFull {
             gamemode,
             checksum: hash,
-            filename: lazer_path(&file_hash.decode(self)?).ok()?,
+            filename,
             plays: 0,
             artist: artist?,
             artist_original: artist_original?,

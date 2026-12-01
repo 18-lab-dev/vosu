@@ -586,7 +586,7 @@ impl MemoryReader for LazerMemory {
         // read them earlier in this capture.
         if let Some((head, gamemode, hash)) = self.captured_beatmap.take() {
             if head.info == 0 {
-                return self.not_ready();
+                return no_beatmap_menu(gamemode, lazer_ranked_status(head.status));
             }
             let hash = hash.or_else(|| self.string_prefetched(head.hash));
             if hash.as_deref() == Some(previous) {
