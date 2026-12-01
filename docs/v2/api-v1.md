@@ -14,6 +14,10 @@ the upstream-compatible adapters and other overlay-origin routes
 listener never serves API v1; dashboard management of API keys is documented
 in the [README](../../README.md#api-keys) and unchanged by this spec.
 
+Coming from a compatible snapshot or WebSocket feed? See
+[API field differences](field-differences.md) for values that are named,
+shaped, calculated, or defaulted differently.
+
 ## Sessions
 
 Each attached game client is a session, discovered and selected per

@@ -8,6 +8,8 @@ upstream's LGPL assets), and
 Only the entries below authorize compatibility exemptions. A2b's explicit state
 schema contract changes are permanent `contract` differences, not blanket skips.
 
+For overlay and tool authors, see [API field differences](../../../docs/v2/field-differences.md).
+
 For M4a, the normative [source and endpoint inventory](ADAPTER_CONTRACT.md)
 defines exact removals and required fidelity proofs. Entries scoped to
 `vosu.osu` below apply only to the state schema, never to adapter wire:

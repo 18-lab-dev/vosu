@@ -21,6 +21,8 @@ For extension authors:
   declare capabilities and schemas, and test runtime and approval.
 - [Author an overlay](overlays/authoring.md): read API v1 fields and resource
   references without a launch session or access to actions.
+- [Compare API fields](v2/field-differences.md): see what compatible routes
+  report, which values differ from the game, and what API v1 provides instead.
 
 Coming from 1.x? Start with [Migrating to 2.0](migration/2.0.md), including
 alpha data isolation, stable migration, and replacements for removed routes.

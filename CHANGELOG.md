@@ -37,6 +37,8 @@ All notable user-visible changes to vosu are documented here. Older sections are
   `1.0.0-alpha.2` are published on crates.io. Both use ABI v1; alpha.2
   adds job artifacts. The application's version and package `host`
   requirement are separate.
+- The [API field differences reference](docs/v2/field-differences.md) explains
+  compatibility quirks, 1.x removals and API v1 replacements for overlay and tool authors.
 
 ## Unreleased — 2.0 M8
 
