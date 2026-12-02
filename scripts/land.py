@@ -120,17 +120,19 @@ def origin_repo(cwd=ROOT):
     return match.group(1)
 
 
-def find_ci_run(sha, timeout, interval, cwd=ROOT):
+def find_ci_run(sha, timeout, interval, cwd=ROOT, branch=None):
     # gh picks a repository from the remotes on its own (it prefers `upstream`),
     # so name origin explicitly: CI must be read where the ci/ branch was pushed.
     repo = origin_repo(cwd)
+    # `gh run list --commit` searches GitHub's run index, which can omit a run
+    # that exists and has finished (seen on the phase-1 landing, run 46931523775),
+    # so list the pushed branch's runs and match the exact head SHA locally.
+    query = ["gh", "run", "list", "-R", repo, "--workflow", "ci.yml", "--json", "databaseId,status,conclusion,headSha", "--limit", "20"]
+    query += ["--branch", branch] if branch else ["--commit", sha]
     deadline = time.monotonic() + timeout
     while True:
-        out = sh(
-            ["gh", "run", "list", "-R", repo, "--workflow", "ci.yml", "--commit", sha, "--json", "databaseId,status,conclusion", "--limit", "5"],
-            cwd=cwd,
-        )
-        runs = json.loads(out) if out else []
+        out = sh(query, cwd=cwd)
+        runs = [run for run in (json.loads(out) if out else []) if run["headSha"] == sha]
         if runs:
             return runs[0]["databaseId"]
         if time.monotonic() >= deadline:
@@ -192,7 +194,7 @@ def main(argv=None, cwd=ROOT, evidence_dir=EVIDENCE_DIR):
 
     push_ci_branch(sha, branch, cwd=cwd)
     try:
-        run_id = find_ci_run(sha, args.poll_timeout, args.poll_interval, cwd=cwd)
+        run_id = find_ci_run(sha, args.poll_timeout, args.poll_interval, cwd=cwd, branch=branch)
         print(f"watching CI run {run_id} ...")
         watch_run(run_id, cwd=cwd)
     except GateRefused as error:

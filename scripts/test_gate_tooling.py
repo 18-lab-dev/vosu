@@ -403,9 +403,18 @@ class LandRefusalTest(unittest.TestCase):
     def test_ci_run_is_read_from_origin_even_with_an_upstream_remote(self):
         self._git("remote", "set-url", "origin", "https://github.com/acme/real.git")
         self._git("remote", "add", "upstream", "https://github.com/someone/fork.git")
-        calls = self._fake_gh(FakeCompleted(stdout='[{"databaseId": 7, "status": "queued", "conclusion": ""}]'))
+        calls = self._fake_gh(FakeCompleted(stdout=f'[{{"databaseId": 7, "status": "queued", "conclusion": "", "headSha": "{self.sha}"}}]'))
         self.assertEqual(self.land.find_ci_run(self.sha, timeout=0, interval=0, cwd=self.repo), 7)
         self.assertIn(["-R", "acme/real"], [cmd[3:5] for cmd in calls])
+
+    def test_ci_run_on_the_ci_branch_must_match_the_exact_head(self):
+        self._git("remote", "set-url", "origin", "https://github.com/acme/real.git")
+        stale = '{"databaseId": 5, "status": "completed", "conclusion": "success", "headSha": "0000000000000000000000000000000000000000"}'
+        exact = f'{{"databaseId": 9, "status": "queued", "conclusion": "", "headSha": "{self.sha}"}}'
+        calls = self._fake_gh(FakeCompleted(stdout=f"[{stale}, {exact}]"))
+        self.assertEqual(self.land.find_ci_run(self.sha, timeout=0, interval=0, cwd=self.repo, branch="ci/topic"), 9)
+        self.assertIn("--branch", calls[0])
+        self.assertNotIn("--commit", calls[0])
 
     def test_gh_failure_is_refused_immediately_instead_of_polling(self):
         self._git("remote", "set-url", "origin", "https://github.com/acme/real.git")
