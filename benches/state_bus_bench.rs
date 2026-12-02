@@ -79,13 +79,16 @@ impl Bus {
         .unwrap();
         let grant = PublisherGrant::from_manifest(&manifest).unwrap();
         let mut schemas = SchemaRegistry::with_core().unwrap();
+        let schema = vosu_osu::OSU_NAMESPACE_SCHEMA;
+        let document: serde_json::Value = serde_json::from_str(schema).unwrap();
+        let version = document["version"].as_str().unwrap().parse().unwrap();
         schemas
             .register_versioned(
                 "vosu.osu",
                 "vosu.osu",
-                &semver::Version::new(1, 3, 0),
+                &version,
                 vosu_plugin_api::manifest::schema::SchemaProvenance::TrustedOfficial,
-                include_str!("../docs/v2/schemas/vosu.osu.schema.json"),
+                schema,
             )
             .unwrap();
         let schemas = Arc::new(RwLock::new(schemas));
