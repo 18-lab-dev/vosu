@@ -4,6 +4,14 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 ## Unreleased — 2.0 authoring and migration
 
+- The dashboard stays scannable with tens of overlays, tools and plugins. One
+  **Needs attention** strip replaces the stacked banners; Overlays, Tools and
+  Plugins gain filter chips with counts (**All**, **Needs attention** and
+  state), a sort and, on Overlays and Tools, a remembered **Grid**/**List**
+  view. Tool and plugin rows show one action for their state and move the
+  rest into a **⋯** menu, plugin details fold open per row, and overlay
+  previews load only as cards come into view. See
+  [Dashboard at scale](docs/architecture/dashboard-ux.md).
 - **Plugins** can trust a local process-plugin folder across rebuilds. Approval
   is still required for a different folder or new capabilities, and folder
   trust can be revoked from the plugin card.
