@@ -218,7 +218,7 @@ mod native {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn indefinite_wait_consumes_wakes_and_handles_hostile_nonblock() {
+    fn indefinite_wait_consumes_wakes_with_either_fd_mode() {
         use std::os::fd::AsRawFd;
 
         let parent = RingObjects::create(LEN).unwrap();
@@ -238,14 +238,14 @@ mod native {
         bell.ring().unwrap();
         assert!(waiter.join().unwrap());
 
-        // Hostile peer sets O_NONBLOCK on the shared open file description:
-        // indefinite wait falls back to poll and still wakes cleanly.
+        // A peer can also clear O_NONBLOCK, letting the indefinite read
+        // wait directly for its wake.
         let fd = peer.doorbell_fd().as_raw_fd();
         // SAFETY: plain fcntl on a live descriptor owned by this test.
         unsafe {
             let flags = libc::fcntl(fd, libc::F_GETFL);
             assert!(flags >= 0);
-            assert_eq!(libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK), 0);
+            assert_eq!(libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK), 0);
         }
         let waiter = std::thread::spawn(move || parent.doorbell().wait(None).unwrap());
         peer.doorbell().ring().unwrap();

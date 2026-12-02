@@ -64,36 +64,18 @@ pub trait PluginHostHandler: Send + Sync {
         let _ = (instance, cause);
     }
 
-    /// Queues `job` on this host's bounded broker workers, in `instance`'s
-    /// own fair sub-queue (`docs/v2/plugin-abi.md` §7.6, M5 B0): a
-    /// `process`-runtime instance's `VOSU_READ_PLAN_SYNC` submission
-    /// executes there, the worker standing in for the child's submitting
-    /// thread, never on its channel's reader or ordinary ingress worker.
-    /// Returns `job` unrun when this handler has no broker workers; core's
-    /// ingress then refuses the submission with `VOSU_ERR_BACKEND`.
-    fn submit_broker_work(
-        &self,
-        instance: PluginInstanceId,
-        job: BrokerJob,
-    ) -> Result<(), BrokerJob> {
-        let _ = instance;
-        Err(job)
-    }
-
-    /// Allocation-free `SYNC` submission hook for hosts backed directly by
-    /// [`super::scan::ScanWorkerPool`]; default forwards through
-    /// [`Self::submit_broker_work`] so test doubles only implementing that
-    /// method behave identically.
+    /// Queues an inline `SYNC` read-plan task on `instance`'s fair broker
+    /// sub-queue (`docs/v2/plugin-abi.md` §7.6, M5 B0). The worker stands
+    /// in for the child's submitting thread, keeping work off the channel
+    /// reader and ordinary ingress worker. A handler without broker
+    /// workers returns `false`, and ingress reports `VOSU_ERR_BACKEND`.
     #[cfg(any(target_os = "linux", windows))]
     #[doc(hidden)]
     fn submit_broker_sync(&self, instance: PluginInstanceId, task: BrokerSyncTask) -> bool {
-        self.submit_broker_work(instance, Box::new(move || task.run()))
-            .is_ok()
+        let _ = (instance, task);
+        false
     }
 }
-
-/// One unit of work [`PluginHostHandler::submit_broker_work`] runs.
-pub type BrokerJob = Box<dyn FnOnce() + Send + 'static>;
 
 /// One inline `SYNC` read-plan task queued without boxing.
 #[cfg(any(target_os = "linux", windows))]

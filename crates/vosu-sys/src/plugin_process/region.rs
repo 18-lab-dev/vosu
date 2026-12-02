@@ -309,9 +309,8 @@ fn write_partial(word: &AtomicU64, within: usize, src: &[u8]) {
     value_bytes[within..within + src.len()].copy_from_slice(src);
     let keep = !u64::from_ne_bytes(mask_bytes);
     let value = u64::from_ne_bytes(value_bytes);
-    let _ = word.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
-        Some((old & keep) | value)
-    });
+    word.fetch_and(keep, Ordering::Relaxed);
+    word.fetch_or(value, Ordering::Relaxed);
 }
 
 fn check_len(len: usize) -> io::Result<()> {

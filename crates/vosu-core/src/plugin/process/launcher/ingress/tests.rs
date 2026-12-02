@@ -56,17 +56,13 @@ impl PluginHostHandler for Handler {
         Some(self.sync)
     }
 
-    fn submit_broker_work(
-        &self,
-        instance: PluginInstanceId,
-        job: crate::plugin::host_services::BrokerJob,
-    ) -> Result<(), crate::plugin::host_services::BrokerJob> {
+    fn submit_broker_sync(&self, instance: PluginInstanceId, task: BrokerSyncTask) -> bool {
         let Some(broker) = &self.broker else {
-            return Err(job);
+            return false;
         };
         self.brokered.fetch_add(1, Ordering::SeqCst);
-        broker.submit(instance.0, job);
-        Ok(())
+        broker.submit_broker_sync(instance.0, task);
+        true
     }
 }
 

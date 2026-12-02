@@ -28,8 +28,8 @@
 //! plugin call on the submitting thread itself, before this call (and so
 //! `send`) returns — §4's one documented exception to per-instance
 //! serialization. For a `process`-runtime instance that "submitting
-//! thread" is a broker worker of this same pool, which core's ingress
-//! queues the submission on (§7.6, [`PluginHost::submit_broker_work`]).
+//! thread" is a broker worker of this same pool. Core's ingress admits
+//! the request and queues it as an inline task (§7.6).
 //! The async job holds no `PluginHost` reference at all (P1-2): a strong
 //! `Arc` there could make a pool worker drop the last reference and
 //! self-join. `submit_read_plan_async` also validates a

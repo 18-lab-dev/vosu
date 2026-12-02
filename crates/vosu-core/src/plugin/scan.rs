@@ -581,12 +581,7 @@ impl ScanWorkerPool {
     /// [`Self::cancel`] can later use to remove `job` again, if a worker
     /// has not already dequeued it (F1).
     pub fn submit(&self, key: u64, job: impl FnOnce() + Send + 'static) -> u64 {
-        self.submit_boxed(key, Box::new(job))
-    }
-
-    /// [`Self::submit`] for a job that is already boxed, without boxing it
-    /// again.
-    pub fn submit_boxed(&self, key: u64, job: Job) -> u64 {
+        let job = Box::new(job);
         let id = self.inner.next_job_id.fetch_add(1, Ordering::Relaxed);
         let mut state = self
             .inner

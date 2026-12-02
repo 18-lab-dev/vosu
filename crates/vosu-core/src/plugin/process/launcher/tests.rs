@@ -211,13 +211,13 @@ impl PluginHostHandler for Handler {
         self.changed.notify_all();
     }
 
-    fn submit_broker_work(
+    fn submit_broker_sync(
         &self,
         instance: PluginInstanceId,
-        job: crate::plugin::host_services::BrokerJob,
-    ) -> Result<(), crate::plugin::host_services::BrokerJob> {
-        self.broker.submit(instance.0, job);
-        Ok(())
+        task: crate::plugin::host_services::BrokerSyncTask,
+    ) -> bool {
+        self.broker.submit_broker_sync(instance.0, task);
+        true
     }
 }
 

@@ -1,13 +1,13 @@
 //! `memfd` mapping and `eventfd` doorbell primitives.
 //!
-//! The peer holds the same open file descriptions, so it can change their
-//! status flags (for example clear or set `O_NONBLOCK`) or saturate an
-//! `eventfd` counter. Nothing here relies on those flags: nonblocking reads
-//! use `RWF_NOWAIT`, indefinite waits block in `read` and fall back to `poll`
-//! if the peer sets `O_NONBLOCK`, timed waits use `poll`, and a doorbell is
-//! written only after `poll` reports it writable. The mapping's size is
-//! sealed, so the peer cannot shrink the file under this process's mapping
-//! and turn an in-bounds access into `SIGBUS`.
+//! Doorbells start nonblocking so a peer draining a ready counter cannot
+//! stall a timed wait or channel shutdown. The peer shares the open file
+//! description and can change its flags. On kernels with `RWF_NOWAIT`,
+//! nonblocking reads ignore those flags; older kernels use `poll` followed
+//! by `read` and rely on `O_NONBLOCK` if another consumer races the read.
+//! Writes check readiness first because the peer can saturate the counter.
+//! The mapping's size is sealed so the peer cannot shrink it and turn an
+//! in-bounds access into `SIGBUS`.
 
 use std::ffi::CStr;
 use std::io;
@@ -144,12 +144,10 @@ pub struct Doorbell {
 }
 
 impl Doorbell {
-    /// A new close-on-exec `eventfd` with a zero counter. Created blocking so
-    /// indefinite [`Self::wait`] completes in a single `read` syscall;
-    /// nonblocking operations never rely on `O_NONBLOCK`.
+    /// A new nonblocking, close-on-exec `eventfd` with a zero counter.
     pub fn create() -> io::Result<Self> {
         // SAFETY: plain `eventfd` call with valid flags.
-        let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+        let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -222,29 +220,14 @@ impl Doorbell {
         }
     }
 
-    /// Blocking single-syscall wait and consume on the eventfd. If a hostile
-    /// peer sets `O_NONBLOCK` on the shared open file description, `read`
-    /// returns `EAGAIN` and this falls back to `poll(POLLIN)` before retrying.
+    /// Consumes a pending wake with one read; when the counter is empty,
+    /// parks in `poll` and retries. A peer that clears `O_NONBLOCK` can
+    /// make the read itself block, which is also fine without a deadline.
     fn wait_indefinite(&self) -> io::Result<bool> {
-        let mut counter = [0_u8; 8];
-        loop {
-            // SAFETY: reads 8 bytes into a live local buffer from a valid fd.
-            let read = unsafe { libc::read(self.fd.as_raw_fd(), counter.as_mut_ptr().cast(), 8) };
-            if read == 8 {
-                return Ok(true);
-            }
-            if read >= 0 {
-                return Err(invalid("doorbell read returned unexpected byte count"));
-            }
-            let error = io::Error::last_os_error();
-            match error.kind() {
-                io::ErrorKind::Interrupted => continue,
-                io::ErrorKind::WouldBlock => {
-                    self.poll(libc::POLLIN, None)?;
-                }
-                _ => return Err(error),
-            }
+        while !self.read_counter()? {
+            self.poll(libc::POLLIN, None)?;
         }
+        Ok(true)
     }
 
     /// Consumes a pending ring without waiting. Also releases a local
@@ -268,22 +251,30 @@ impl Doorbell {
                 Some(libc::EAGAIN) => return Ok(false),
                 // Kernels before eventfd's `read_iter` lack `RWF_NOWAIT`
                 // there; fall back to a readiness check plus plain read.
-                Some(libc::EOPNOTSUPP | libc::EINVAL) => return self.consume_fallback(),
+                Some(libc::EOPNOTSUPP | libc::EINVAL) => {
+                    return self.consume_fallback(|| self.poll(libc::POLLIN, Some(Duration::ZERO)));
+                }
                 _ => return Err(error),
             }
         }
     }
 
-    fn consume_fallback(&self) -> io::Result<bool> {
-        if !self.poll(libc::POLLIN, Some(Duration::ZERO))? {
-            return Ok(false);
-        }
+    fn consume_fallback(&self, ready: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
+        // Keep the readiness check for old kernels even if the peer cleared
+        // O_NONBLOCK. A racing drain after it is safe with the original flags.
+        Ok(ready()? && self.read_counter()?)
+    }
+
+    fn read_counter(&self) -> io::Result<bool> {
         let mut counter = [0_u8; 8];
         loop {
             // SAFETY: reads at most 8 bytes into a live local buffer.
             let read = unsafe { libc::read(self.fd.as_raw_fd(), counter.as_mut_ptr().cast(), 8) };
             if read == 8 {
                 return Ok(true);
+            }
+            if read >= 0 {
+                return Err(invalid("doorbell read returned unexpected byte count"));
             }
             let error = io::Error::last_os_error();
             match error.kind() {
@@ -329,4 +320,34 @@ impl Doorbell {
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn fallback_returns_when_peer_drains_after_readiness() {
+        let bell = Doorbell::create().unwrap();
+        let peer = Doorbell::from_inherited(bell.as_fd().try_clone_to_owned().unwrap()).unwrap();
+        peer.ring().unwrap();
+        let (done, result) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            // Force the old-kernel path, ordering the competing consume
+            // between readiness and the read that channel shutdown relies on.
+            let consumed = bell.consume_fallback(|| {
+                let ready = bell.poll(libc::POLLIN, Some(Duration::ZERO))?;
+                assert!(peer.read_counter()?);
+                Ok(ready)
+            });
+            done.send(consumed).unwrap();
+        });
+        let consumed = result
+            .recv_timeout(Duration::from_secs(2))
+            .expect("doorbell drain blocked after the peer consumed the wake")
+            .unwrap();
+        assert!(!consumed);
+    }
 }
