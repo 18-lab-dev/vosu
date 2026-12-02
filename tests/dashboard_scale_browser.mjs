@@ -60,7 +60,7 @@ const ATTENTION_TOOL = (view) => ['invalid', 'untrusted', 'blocked'].includes(vi
 
 export async function runScaleChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD }) {
   report.scale = {};
-  async function openPage(path, { routes = [], storage = [] } = {}) {
+  async function openPage(path, { routes = [], storage = [], initScript } = {}) {
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
       storageState: { cookies: [], origins: [{ origin: DASHBOARD, localStorage: storage }] },
@@ -68,6 +68,7 @@ export async function runScaleChecks({ browser, watchBrowser, diagnostics, failu
     watchBrowser(context, diagnostics);
     const page = await context.newPage();
     page.on('pageerror', (error) => failures.push(`scale ${path}: page error ${error.message}`));
+    if (initScript) await page.addInitScript(initScript);
     for (const [url, handler] of routes) await page.route(url, handler);
     await page.goto(DASHBOARD + path, { waitUntil: 'domcontentloaded' });
     return { context, page };
@@ -231,6 +232,37 @@ export async function runScaleChecks({ browser, watchBrowser, diagnostics, failu
     await running.waitFor({ timeout: 3000 }).catch(() => {});
     check(await running.isVisible(), 'scale plugins: Start renders the final state even when the last poll already saw it');
     report.scale.plugins = { rows: plugins.length, attention: needing.length };
+    await context.close();
+  }
+
+  // The catalog can finish before the first successful, empty plugin list.
+  {
+    const { context, page } = await openPage('/plugins', {
+      initScript: () => {
+        const fetch = window.fetch.bind(window);
+        const gate = new Promise((resolve) => { window.releasePluginRead = resolve; });
+        window.fetch = async (url, options) => {
+          // Delay the request itself so network idle can settle catalog startup.
+          if (url === '/api/plugins') await gate;
+          return fetch(url, options);
+        };
+      },
+      routes: [
+        [`${DASHBOARD}/api/plugins`, (route) => route.fulfill({ json: { plugins: [] } })],
+        [`${DASHBOARD}/api/catalog/installed`, (route) => route.fulfill({ json: { packages: [] } })],
+        [`${DASHBOARD}/api/catalog/status`, (route) => route.fulfill({ json: { load_reports: [], pending_restart: [] } })],
+        [`${DASHBOARD}/api/catalog/entries`, (route) => route.fulfill({ json: { fetched: true, entries: [] } })],
+        [`${DASHBOARD}/api/catalog/sources`, (route) => route.fulfill({ json: { sources: [] } })],
+      ],
+    });
+    const status = page.locator('section.plugins > .tools-loading');
+    await status.waitFor({ timeout: 6000 });
+    await page.waitForLoadState('networkidle', { timeout: 6000 });
+    check(await status.textContent() === 'Reading plugins…', 'scale plugins: shows loading while the first plugin read is held');
+    await page.evaluate(() => window.releasePluginRead());
+    await page.locator('section.plugins:not([aria-busy])').waitFor({ timeout: 6000 });
+    const text = await status.textContent();
+    check(text.startsWith('No plugins installed.'), `scale plugins: the first empty list replaces the loading state, got ${JSON.stringify(text)}`);
     await context.close();
   }
 

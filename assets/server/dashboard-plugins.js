@@ -681,11 +681,12 @@ export function mountPlugins({
     window.clearTimeout(state.timer);
     try {
       const payload = await requestJson('/api/plugins');
+      const firstLoad = !state.loaded;
       state.plugins = list(payload.plugins);
       state.loaded = true;
       // Rows are keyed, so an unchanged poll touches nothing at all.
       const signature = JSON.stringify([state.plugins, state.catalog]);
-      if (signature !== state.lastPayload) {
+      if (firstLoad || signature !== state.lastPayload) {
         state.lastPayload = signature;
         render();
         window.dispatchEvent(new CustomEvent('vosu:plugins-changed'));
