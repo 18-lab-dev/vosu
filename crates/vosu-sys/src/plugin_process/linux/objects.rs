@@ -1,13 +1,12 @@
 //! `memfd` mapping and `eventfd` doorbell primitives.
 //!
-//! Doorbells start nonblocking so a peer draining a ready counter cannot
-//! stall a timed wait or channel shutdown. The peer shares the open file
-//! description and can change its flags. On kernels with `RWF_NOWAIT`,
-//! nonblocking reads ignore those flags; older kernels use `poll` followed
-//! by `read` and rely on `O_NONBLOCK` if another consumer races the read.
-//! Writes check readiness first because the peer can saturate the counter.
-//! The mapping's size is sealed so the peer cannot shrink it and turn an
-//! in-bounds access into `SIGBUS`.
+//! Blocking `eventfd` descriptors let indefinite waits park and consume a
+//! wake in one `read`. The peer can change the shared descriptor's flags,
+//! so timed waits and shutdown drain via `RWF_NOWAIT`, which is independent
+//! of `O_NONBLOCK`. We check that Linux supports this operation before
+//! handing the doorbell to a peer. Writes check readiness first because
+//! the peer can saturate the counter. The mapping's size is sealed so a
+//! peer cannot shrink it and turn an in-bounds access into `SIGBUS`.
 
 use std::ffi::CStr;
 use std::io;
@@ -19,6 +18,10 @@ const MEMFD_NAME: &CStr = c"vosu-plugin-ring";
 /// Seals that make the mapping's size immutable for every holder.
 const REQUIRED_SEALS: libc::c_int = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
 const EVENTFD_LINK: &[u8] = b"anon_inode:[eventfd]";
+
+#[derive(Debug, thiserror::Error)]
+#[error("process plugins need Linux 5.8 or newer: eventfd RWF_NOWAIT unsupported")]
+struct EventfdNowaitUnsupported(#[source] io::Error);
 
 /// A `MAP_SHARED` view of a sealed `memfd`, unmapped on drop.
 pub(in crate::plugin_process) struct Mapping {
@@ -144,16 +147,24 @@ pub struct Doorbell {
 }
 
 impl Doorbell {
-    /// A new nonblocking, close-on-exec `eventfd` with a zero counter.
+    /// A new blocking, close-on-exec `eventfd` with a zero counter.
     pub fn create() -> io::Result<Self> {
-        // SAFETY: plain `eventfd` call with valid flags.
-        let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        Self::create_checked(Self::consume)
+    }
+
+    fn create_checked(probe: impl FnOnce(&Self) -> io::Result<bool>) -> io::Result<Self> {
+        // SAFETY: plain `eventfd` call with a valid flag.
+        let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: `eventfd` returned a new descriptor this function owns.
         let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-        Ok(Self { fd })
+        let bell = Self { fd };
+        // Probe an empty counter before any peer can see it. A kernel
+        // without eventfd NOWAIT must fail plugin startup, not a later wait.
+        probe(&bell)?;
+        Ok(bell)
     }
 
     /// Adopts an inherited descriptor after checking it is an `eventfd`.
@@ -220,55 +231,12 @@ impl Doorbell {
         }
     }
 
-    /// Consumes a pending wake with one read; when the counter is empty,
-    /// parks in `poll` and retries. A peer that clears `O_NONBLOCK` can
-    /// make the read itself block, which is also fine without a deadline.
+    /// Normally parks and consumes in one `read`. If the peer sets
+    /// `O_NONBLOCK` on the shared descriptor, park in `poll` before retrying.
     fn wait_indefinite(&self) -> io::Result<bool> {
-        while !self.read_counter()? {
-            self.poll(libc::POLLIN, None)?;
-        }
-        Ok(true)
-    }
-
-    /// Consumes a pending ring without waiting. Also releases a local
-    /// writer the peer has made block on a saturated counter.
-    pub fn consume(&self) -> io::Result<bool> {
-        let mut counter = [0_u8; 8];
-        let iov = libc::iovec {
-            iov_base: counter.as_mut_ptr().cast(),
-            iov_len: counter.len(),
-        };
-        loop {
-            // SAFETY: one iovec over a live 8-byte local buffer; offset -1
-            // means the current position, as for a non-seekable fd.
-            let read = unsafe { libc::preadv2(self.fd.as_raw_fd(), &iov, 1, -1, libc::RWF_NOWAIT) };
-            if read == 8 {
-                return Ok(true);
-            }
-            let error = io::Error::last_os_error();
-            match error.raw_os_error() {
-                Some(libc::EINTR) => continue,
-                Some(libc::EAGAIN) => return Ok(false),
-                // Kernels before eventfd's `read_iter` lack `RWF_NOWAIT`
-                // there; fall back to a readiness check plus plain read.
-                Some(libc::EOPNOTSUPP | libc::EINVAL) => {
-                    return self.consume_fallback(|| self.poll(libc::POLLIN, Some(Duration::ZERO)));
-                }
-                _ => return Err(error),
-            }
-        }
-    }
-
-    fn consume_fallback(&self, ready: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
-        // Keep the readiness check for old kernels even if the peer cleared
-        // O_NONBLOCK. A racing drain after it is safe with the original flags.
-        Ok(ready()? && self.read_counter()?)
-    }
-
-    fn read_counter(&self) -> io::Result<bool> {
         let mut counter = [0_u8; 8];
         loop {
-            // SAFETY: reads at most 8 bytes into a live local buffer.
+            // SAFETY: reads 8 bytes into a live local buffer from a valid fd.
             let read = unsafe { libc::read(self.fd.as_raw_fd(), counter.as_mut_ptr().cast(), 8) };
             if read == 8 {
                 return Ok(true);
@@ -279,8 +247,49 @@ impl Doorbell {
             let error = io::Error::last_os_error();
             match error.kind() {
                 io::ErrorKind::Interrupted => continue,
-                io::ErrorKind::WouldBlock => return Ok(false),
+                io::ErrorKind::WouldBlock => {
+                    self.poll(libc::POLLIN, None)?;
+                }
                 _ => return Err(error),
+            }
+        }
+    }
+
+    /// Consumes a pending ring without waiting. Also releases a local
+    /// writer the peer has made block on a saturated counter.
+    pub fn consume(&self) -> io::Result<bool> {
+        self.consume_with(|fd, iov| {
+            // SAFETY: one iovec over a live 8-byte local buffer; offset -1
+            // means the current position, as for a non-seekable fd.
+            let read = unsafe { libc::preadv2(fd.as_raw_fd(), iov, 1, -1, libc::RWF_NOWAIT) };
+            usize::try_from(read).map_err(|_| io::Error::last_os_error())
+        })
+    }
+
+    fn consume_with(
+        &self,
+        mut read: impl FnMut(BorrowedFd<'_>, &libc::iovec) -> io::Result<usize>,
+    ) -> io::Result<bool> {
+        let mut counter = [0_u8; 8];
+        let iov = libc::iovec {
+            iov_base: counter.as_mut_ptr().cast(),
+            iov_len: counter.len(),
+        };
+        loop {
+            match read(self.fd.as_fd(), &iov) {
+                Ok(8) => return Ok(true),
+                Ok(_) => return Err(invalid("doorbell read returned unexpected byte count")),
+                Err(error) => match error.raw_os_error() {
+                    Some(libc::EINTR) => continue,
+                    Some(libc::EAGAIN) => return Ok(false),
+                    Some(libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            EventfdNowaitUnsupported(error),
+                        ));
+                    }
+                    _ => return Err(error),
+                },
             }
         }
     }
@@ -329,25 +338,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shutdown_drain_returns_when_peer_consumes_after_readiness() {
-        let bell = Doorbell::create().unwrap();
-        let peer = Doorbell::from_inherited(bell.as_fd().try_clone_to_owned().unwrap()).unwrap();
-        peer.ring().unwrap();
+    fn startup_fails_without_eventfd_nowait() {
         let (done, result) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            // Force the old-kernel path, ordering the competing consume
-            // between readiness and the read that channel shutdown relies on.
-            let consumed = bell.consume_fallback(|| {
-                assert!(bell.poll(libc::POLLIN, Some(Duration::ZERO))?);
-                assert!(peer.read_counter()?);
-                Ok(true)
-            });
-            done.send(consumed).unwrap();
+            let error = Doorbell::create_checked(|bell| {
+                bell.consume_with(|_, _| Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP)))
+            })
+            .unwrap_err();
+            done.send(error).unwrap();
         });
-        let consumed = result
+        let error = result
             .recv_timeout(Duration::from_secs(2))
-            .expect("doorbell drain blocked after the peer consumed the wake")
-            .unwrap();
-        assert!(!consumed);
+            .expect("unsupported NOWAIT stalled on an empty blocking eventfd");
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(
+            error
+                .get_ref()
+                .is_some_and(|source| source.is::<EventfdNowaitUnsupported>())
+        );
+        assert!(error.to_string().contains("Linux 5.8"));
     }
 }
