@@ -129,6 +129,11 @@ bundle-relative `path` and lowercase `sha256` digest. The broker verifies the
 paths and digests before spawning helpers; bundle mode never falls back to
 the shared Cargo target directory.
 
+Run latency without allocation counting (the default). For allocation
+diagnostics, run a separate invocation with `--allocation-census` and use
+only its allocation counts. `METRIC run_allocation_census=off` identifies
+latency runs, which report allocation fields as `unmeasured`.
+
 `plan_memory_bench` only starts its process fixture when a `_process` case
 matches. Those cases use the host and plugin entries, not the target
 executable. Outside bundle mode, the absolute helper overrides are optional;

@@ -183,6 +183,9 @@ fn spawn_helper(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
+    if os::allocation_census_enabled() {
+        command.arg("--allocation-census");
+    }
     let spawned_at = Instant::now();
     let child = command.spawn().expect("spawn plugin-side helper");
     (child, parent.into_core(), spawned_at, endpoint)
@@ -378,21 +381,9 @@ pub fn run_session(
         "plugin_wakeups",
         format_args!("{plugin_wakeups:.2}"),
     );
-    metric(
-        &prefix,
-        "allocations",
-        format_args!("{:.2}", core_allocations + plugin_allocations),
-    );
-    metric(
-        &prefix,
-        "core_allocations",
-        format_args!("{core_allocations:.2}"),
-    );
-    metric(
-        &prefix,
-        "plugin_allocations",
-        format_args!("{plugin_allocations:.2}"),
-    );
+    stats::allocation_metric(&prefix, "allocations", core_allocations + plugin_allocations);
+    stats::allocation_metric(&prefix, "core_allocations", core_allocations);
+    stats::allocation_metric(&prefix, "plugin_allocations", plugin_allocations);
     metric(
         &prefix,
         "copies",
@@ -565,6 +556,7 @@ struct ChildArgs {
     candidate: Candidate,
     endpoint: String,
     ready_only: bool,
+    allocation_census: bool,
     shape: String,
     warmup: usize,
     samples: usize,
@@ -577,6 +569,7 @@ fn parse_child(args: &[String]) -> ChildArgs {
         candidate: Candidate::Ring,
         endpoint: String::new(),
         ready_only: false,
+        allocation_census: false,
         shape: String::new(),
         warmup: 0,
         samples: 0,
@@ -590,6 +583,7 @@ fn parse_child(args: &[String]) -> ChildArgs {
             "--p1-child" => parsed.candidate = Candidate::from_name(&value()),
             "--endpoint" => parsed.endpoint = value(),
             "--ready-only" => parsed.ready_only = true,
+            "--allocation-census" => parsed.allocation_census = true,
             "--shape" => parsed.shape = value(),
             "--warmup" => parsed.warmup = value().parse().expect("warmup count"),
             "--samples" => parsed.samples = value().parse().expect("sample count"),
@@ -634,6 +628,7 @@ fn open_descriptors() -> Option<String> {
 pub fn child_main(args: &[String]) {
     let inherited = open_descriptors();
     let args = parse_child(args);
+    os::set_allocation_census(args.allocation_census);
     let mut io = args.candidate.attach_child(&args.endpoint);
     let session = Usage::begin();
     io.send(

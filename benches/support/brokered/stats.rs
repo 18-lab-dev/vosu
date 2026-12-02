@@ -64,6 +64,18 @@ pub fn metric(prefix: &str, name: &str, value: impl std::fmt::Display) {
     println!("METRIC {prefix}_{name}={value}");
 }
 
+pub fn allocation_metric(prefix: &str, name: &str, per_operation: f64) {
+    if super::os::allocation_census_enabled() {
+        metric(prefix, name, format_args!("{per_operation:.2}"));
+    } else {
+        assert_eq!(
+            per_operation, 0.0,
+            "{prefix}: {name} counted during the latency pass"
+        );
+        metric(prefix, name, "unmeasured");
+    }
+}
+
 pub fn print_percentiles(prefix: &str, timing: &Percentiles) {
     metric(prefix, "p50_ns", format_args!("{:.1}", timing.p50_ns));
     metric(prefix, "p99_ns", format_args!("{:.1}", timing.p99_ns));

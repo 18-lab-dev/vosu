@@ -24,7 +24,7 @@ use vosu_plugin_api::{
 use vosu_plugin_internal::{PlanMemory, SyncReadBuffers};
 
 use crate::census::{Census, Rings};
-use crate::os::Usage;
+use crate::os::{self, Usage};
 use crate::plans::{precise_plan, regular_plan};
 use crate::protocol::Fields;
 
@@ -222,6 +222,12 @@ impl P1 {
         command: &Fields,
         handle: u64,
     ) -> Result<Fields, String> {
+        let allocation_census = match command.text("allocation_census") {
+            "0" => false,
+            "1" => true,
+            other => return Err(format!("unknown allocation census mode {other}")),
+        };
+        os::set_allocation_census(allocation_census);
         let shape = command.text("shape");
         let mode = match command.text("mode") {
             "sync" => Mode::Sync,
@@ -248,6 +254,7 @@ impl P1 {
         samples.sort_unstable();
         let mean = samples.iter().sum::<u128>() as f64 / count as f64;
         let reply = Fields::new()
+            .with("allocation_census", u8::from(os::allocation_census_enabled()))
             .with("p50_ns", samples[count / 2])
             .with("p99_ns", samples[(count * 99 / 100).min(count - 1)])
             .with("mean_ns", format_args!("{mean:.1}"))

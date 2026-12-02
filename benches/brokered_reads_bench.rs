@@ -131,6 +131,9 @@
 //!   `0` disables Criterion).
 //! - `--round N`: a paired-round label; even rounds run the candidates and
 //!   the production variants in reverse order.
+//! - `--allocation-census`: a separate diagnostic pass. The default
+//!   latency pass performs no allocator-counter increments and reports
+//!   allocation fields as `unmeasured`.
 //!
 //! Anything else is an error. `--p1-child ...` is internal.
 //!
@@ -185,6 +188,7 @@ mod runner {
 
     struct Options {
         bench: bool,
+        allocation_census: bool,
         warmup: Option<usize>,
         samples: Option<usize>,
         startup_samples: Option<usize>,
@@ -195,6 +199,7 @@ mod runner {
     fn parse(args: &[String]) -> Options {
         let mut options = Options {
             bench: false,
+            allocation_census: false,
             warmup: None,
             samples: None,
             startup_samples: None,
@@ -210,6 +215,7 @@ mod runner {
             };
             match arg.as_str() {
                 "--bench" => options.bench = true,
+                "--allocation-census" => options.allocation_census = true,
                 "--warmup" => options.warmup = Some(number() as usize),
                 "--samples" => options.samples = Some(number() as usize),
                 "--startup-samples" => options.startup_samples = Some(number() as usize),
@@ -218,7 +224,7 @@ mod runner {
                 other => panic!(
                     "unsupported argument {other:?}; see benches/brokered_reads_bench.rs \
                      (`--bench`, `--warmup`, `--samples`, `--startup-samples`, \
-                     `--criterion-ms`, `--round`)"
+                     `--criterion-ms`, `--round`, `--allocation-census`)"
                 ),
             }
         }
@@ -276,11 +282,7 @@ mod runner {
             "wakeups",
             format_args!("{:.2}", per(usage.context_switches)),
         );
-        metric(
-            &prefix,
-            "allocations",
-            format_args!("{:.2}", per(usage.allocations)),
-        );
+        stats::allocation_metric(&prefix, "allocations", per(usage.allocations));
         metric(&prefix, "copies", 0);
         metric(&prefix, "clock_reads", 0);
         metric(&prefix, "result_sha256", &sha);
@@ -368,6 +370,7 @@ mod runner {
         use super::production::{ProductionArtifacts, ProductionHost, artifacts::Bundle};
 
         let options = parse(args);
+        os::set_allocation_census(options.allocation_census);
         let bundle = Bundle::from_env();
         let production = ProductionArtifacts::resolve(bundle.as_ref());
         let target_exe = Target::binary_path(bundle.as_ref());
@@ -399,6 +402,11 @@ mod runner {
             if options.bench { "bench" } else { "test" }
         );
         println!("METRIC run_round={}", options.round);
+        metric(
+            "run",
+            "allocation_census",
+            if options.allocation_census { "on" } else { "off" },
+        );
         println!("METRIC run_os={}", std::env::consts::OS);
         println!("METRIC run_affinity={}", os::cpu_list(&own_cpus));
         println!(

@@ -149,10 +149,16 @@ pub fn run_session(
             .with("pid", pid)
             .with("root", format_args!("{:x}", target.root))
             .with("warmup", settings.warmup)
+            .with("allocation_census", u8::from(os::allocation_census_enabled()))
             .with("samples", settings.samples),
     );
     let core = Usage::end().since(usage_before);
     let wall_ns = wall.elapsed().as_nanos() as u64;
+    assert_eq!(
+        samples.number("allocation_census"),
+        u64::from(os::allocation_census_enabled()),
+        "{prefix}: plugin allocator census mode differs from core"
+    );
     let host_busy = os::host_busy_ns(&own_cpus).saturating_sub(host_before);
     let after = info(&instance);
     let child_session_ns = after
@@ -311,21 +317,9 @@ pub fn run_session(
         "plugin_wakeups",
         format_args!("{plugin_wakeups:.2}"),
     );
-    metric(
-        &prefix,
-        "allocations",
-        format_args!("{:.2}", core_allocations + plugin_allocations),
-    );
-    metric(
-        &prefix,
-        "core_allocations",
-        format_args!("{core_allocations:.2}"),
-    );
-    metric(
-        &prefix,
-        "plugin_allocations",
-        format_args!("{plugin_allocations:.2}"),
-    );
+    stats::allocation_metric(&prefix, "allocations", core_allocations + plugin_allocations);
+    stats::allocation_metric(&prefix, "core_allocations", core_allocations);
+    stats::allocation_metric(&prefix, "plugin_allocations", plugin_allocations);
     // Production code has no copy or clock counters; the bench does not
     // patch them in (docs/v2/brokered-reads.md, "Production arm").
     metric(&prefix, "copies", "unmeasured");
@@ -435,11 +429,7 @@ pub fn run_executor(
         "core_cpu_ns",
         format_args!("{:.1}", per(usage.cpu_ns)),
     );
-    metric(
-        &prefix,
-        "allocations",
-        format_args!("{:.2}", per(usage.allocations)),
-    );
+    stats::allocation_metric(&prefix, "allocations", per(usage.allocations));
     metric(&prefix, "abi_stages", abi::stages(plan).len());
     metric(&prefix, "reads", plan.reads());
     metric(&prefix, "bytes", plan.bytes());

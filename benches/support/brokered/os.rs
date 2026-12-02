@@ -17,31 +17,46 @@
 //!   `GetSystemTimes`).
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// Counts every allocation (and reallocation) this process makes.
+/// Counts allocations and reallocations only in an explicit diagnostic pass.
 pub struct CountingAllocator;
 
+static ALLOCATION_CENSUS: AtomicBool = AtomicBool::new(false);
 static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_allocation_census(enabled: bool) {
+    ALLOCATION_CENSUS.store(enabled, Ordering::Relaxed);
+}
+
+pub fn allocation_census_enabled() -> bool {
+    ALLOCATION_CENSUS.load(Ordering::Relaxed)
+}
+
+fn record_allocation() {
+    if allocation_census_enabled() {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 // SAFETY: every method forwards to `System` with the caller's arguments
 // unchanged, so `System`'s `GlobalAlloc` contract carries over; the wrapper
 // only adds a relaxed counter increment, which neither allocates nor panics.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        record_allocation();
         // SAFETY: forwarded under the caller's `alloc` contract.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        record_allocation();
         // SAFETY: forwarded under the caller's `alloc_zeroed` contract.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        record_allocation();
         // SAFETY: forwarded under the caller's `realloc` contract.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
