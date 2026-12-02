@@ -336,12 +336,11 @@ fn corpus_bytes() -> Vec<u8> {
 }
 
 fn bench(c: &mut Criterion) {
-    opt_corpus::check(
+    let corpus = opt_corpus::select(
         "websocket_fanout_bench",
         &corpus_bytes(),
         "f09b76b7ac5da2174b47cfa28c10e33a33ec8c30be2967fa14773c9a03053515",
     );
-    let corpus = Corpus::selected();
     let mut group = c.benchmark_group("websocket_cpu");
     for (id, case) in CASES {
         group.bench_function(id, |b| {

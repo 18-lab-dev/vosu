@@ -11,7 +11,7 @@ pub enum Corpus {
 impl Corpus {
     pub const BOTH: [Self; 2] = [Self::Primary, Self::Secondary];
 
-    pub fn selected() -> Self {
+    fn selected() -> Self {
         match std::env::var("VOSU_BENCH_CORPUS") {
             Err(std::env::VarError::NotPresent) => Self::Primary,
             Ok(value) if value == "primary" => Self::Primary,
@@ -21,11 +21,18 @@ impl Corpus {
     }
 }
 
-pub fn check(bench: &str, fixture: &[u8], expected: &str) {
+pub fn select(bench: &str, fixture: &[u8], expected: &str) -> Corpus {
     let actual = digest(fixture);
     assert_eq!(
         actual, expected,
         "{bench} primary + secondary corpus SHA-256"
     );
     eprintln!("CORPUS {bench} sha256={actual}");
+    let selected = Corpus::selected();
+    let name = match selected {
+        Corpus::Primary => "primary",
+        Corpus::Secondary => "secondary",
+    };
+    eprintln!("CORPUS_SELECTED {bench} {name}");
+    selected
 }

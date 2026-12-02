@@ -404,12 +404,11 @@ fn corpus_bytes() -> Vec<u8> {
 }
 
 fn bench(c: &mut Criterion) {
-    opt_corpus::check(
+    let corpus = opt_corpus::select(
         "state_scale_bench",
         &corpus_bytes(),
         "231d000971f220639b70722dd1877d0bc9c62c6fbe0c8cc94907b31ee8b0cb7d",
     );
-    let corpus = Corpus::selected();
     let mut group = c.benchmark_group("state_scale");
     for (id, width, subscribers, case) in CASES {
         group.bench_function(id, |b| {

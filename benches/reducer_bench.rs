@@ -259,12 +259,11 @@ fn corpus_bytes() -> Vec<u8> {
 }
 
 fn bench(c: &mut Criterion) {
-    opt_corpus::check(
+    let corpus = opt_corpus::select(
         "reducer_bench",
         &corpus_bytes(),
         "b22862039171885bde2e3e98719940281fc38b2014fce6c7924c9cfacb4724dd",
     );
-    let corpus = Corpus::selected();
     let seed = Seed::new(corpus);
     let mut group = c.benchmark_group("reducer");
     for (id, case) in CASES {
