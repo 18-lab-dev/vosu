@@ -1,12 +1,13 @@
 //! `memfd` mapping and `eventfd` doorbell primitives.
 //!
 //! The peer holds the same open file descriptions, so it can change their
-//! status flags (for example clear `O_NONBLOCK`) or saturate an `eventfd`
-//! counter. Nothing here relies on those flags: reads use `RWF_NOWAIT`,
-//! waits use `poll`, and a doorbell is written only after `poll` reports it
-//! writable. The mapping's size is sealed, so the peer cannot shrink the
-//! file under this process's mapping and turn an in-bounds access into
-//! `SIGBUS`.
+//! status flags (for example clear or set `O_NONBLOCK`) or saturate an
+//! `eventfd` counter. Nothing here relies on those flags: nonblocking reads
+//! use `RWF_NOWAIT`, indefinite waits block in `read` and fall back to `poll`
+//! if the peer sets `O_NONBLOCK`, timed waits use `poll`, and a doorbell is
+//! written only after `poll` reports it writable. The mapping's size is
+//! sealed, so the peer cannot shrink the file under this process's mapping
+//! and turn an in-bounds access into `SIGBUS`.
 
 use std::ffi::CStr;
 use std::io;
@@ -143,10 +144,12 @@ pub struct Doorbell {
 }
 
 impl Doorbell {
-    /// A new close-on-exec, nonblocking `eventfd` with a zero counter.
+    /// A new close-on-exec `eventfd` with a zero counter. Created blocking so
+    /// indefinite [`Self::wait`] completes in a single `read` syscall;
+    /// nonblocking operations never rely on `O_NONBLOCK`.
     pub fn create() -> io::Result<Self> {
         // SAFETY: plain `eventfd` call with valid flags.
-        let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -194,8 +197,11 @@ impl Doorbell {
     /// Consumes a pending ring, waiting up to `timeout` (`None`: no limit)
     /// for one. Returns whether a ring was consumed.
     pub fn wait(&self, timeout: Option<Duration>) -> io::Result<bool> {
-        // `None` inside `Some` is a deadline too far away to represent.
-        let deadline = timeout.map(|timeout| Instant::now().checked_add(timeout));
+        let Some(timeout) = timeout else {
+            return self.wait_indefinite();
+        };
+        // `None` means a deadline too far away to represent.
+        let deadline = Instant::now().checked_add(timeout);
         loop {
             // Consumed before every check of the deadline, so a ring that
             // raced the timeout is taken rather than left behind.
@@ -203,8 +209,8 @@ impl Doorbell {
                 return Ok(true);
             }
             let remaining = match deadline {
-                None | Some(None) => None,
-                Some(Some(deadline)) => {
+                None => None,
+                Some(deadline) => {
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     if remaining.is_zero() {
                         return Ok(false);
@@ -213,6 +219,31 @@ impl Doorbell {
                 }
             };
             self.poll(libc::POLLIN, remaining)?;
+        }
+    }
+
+    /// Blocking single-syscall wait and consume on the eventfd. If a hostile
+    /// peer sets `O_NONBLOCK` on the shared open file description, `read`
+    /// returns `EAGAIN` and this falls back to `poll(POLLIN)` before retrying.
+    fn wait_indefinite(&self) -> io::Result<bool> {
+        let mut counter = [0_u8; 8];
+        loop {
+            // SAFETY: reads 8 bytes into a live local buffer from a valid fd.
+            let read = unsafe { libc::read(self.fd.as_raw_fd(), counter.as_mut_ptr().cast(), 8) };
+            if read == 8 {
+                return Ok(true);
+            }
+            if read >= 0 {
+                return Err(invalid("doorbell read returned unexpected byte count"));
+            }
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::Interrupted => continue,
+                io::ErrorKind::WouldBlock => {
+                    self.poll(libc::POLLIN, None)?;
+                }
+                _ => return Err(error),
+            }
         }
     }
 

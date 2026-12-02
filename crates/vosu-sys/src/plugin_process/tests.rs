@@ -191,6 +191,42 @@ mod native {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn indefinite_wait_consumes_wakes_and_handles_hostile_nonblock() {
+        use std::os::fd::AsRawFd;
+
+        let parent = RingObjects::create(LEN).unwrap();
+        let peer = adopt_copy(&parent, LEN).unwrap();
+
+        // Already-pending ring is consumed immediately without blocking.
+        peer.doorbell().ring().unwrap();
+        assert!(parent.doorbell().wait(None).unwrap());
+        assert!(!parent.doorbell().consume().unwrap());
+
+        // Blocking wait wakes on a peer ring.
+        let bell = std::sync::Arc::new(Doorbell::create().unwrap());
+        let waiter = {
+            let bell = std::sync::Arc::clone(&bell);
+            std::thread::spawn(move || bell.wait(None).unwrap())
+        };
+        bell.ring().unwrap();
+        assert!(waiter.join().unwrap());
+
+        // Hostile peer sets O_NONBLOCK on the shared open file description:
+        // indefinite wait falls back to poll and still wakes cleanly.
+        let fd = peer.doorbell_fd().as_raw_fd();
+        // SAFETY: plain fcntl on a live descriptor owned by this test.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            assert!(flags >= 0);
+            assert_eq!(libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK), 0);
+        }
+        let waiter = std::thread::spawn(move || parent.doorbell().wait(None).unwrap());
+        peer.doorbell().ring().unwrap();
+        assert!(bounded(move || waiter.join().unwrap()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn unsealed_memfd_and_non_eventfd_doorbell_are_refused() {
         use std::os::fd::{FromRawFd, OwnedFd};
 
