@@ -59,6 +59,10 @@ impl StateObject {
         Self(entries)
     }
 
+    pub(super) fn entries(&self) -> &[(Arc<str>, StateValue)] {
+        &self.0
+    }
+
     pub(super) fn entries_mut(&mut self) -> &mut Vec<(Arc<str>, StateValue)> {
         &mut self.0
     }

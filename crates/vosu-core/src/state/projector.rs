@@ -12,7 +12,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::document::SessionState;
-use super::pointer::{Pointer, tokens_prefix};
+use super::pointer::Pointer;
 use super::schema::SchemaRegistry;
 use super::value::{StateObject, StateValue, write_document_json};
 
@@ -79,19 +79,24 @@ impl InternalGrant {
     /// Whether every token of `subtree` is covered by a granted subtree
     /// (used by [`whole_namespace_requirement_does_not_grant_internal`]-
     /// style callers that already resolved a selector to tokens).
-    fn fully_grants(&self, path: &[Box<str>]) -> bool {
+    fn fully_grants<T: AsRef<str>>(&self, path: &[T]) -> bool {
         self.subtrees
             .iter()
-            .any(|g| tokens_prefix(g.tokens(), path))
+            .any(|g| slice_prefix(g.tokens(), path))
     }
 
     /// Whether some granted subtree is at or below `path` (so a deeper
     /// descendant may still be visible even though `path` itself isn't).
-    fn has_granted_descendant(&self, path: &[Box<str>]) -> bool {
+    fn has_granted_descendant<T: AsRef<str>>(&self, path: &[T]) -> bool {
         self.subtrees
             .iter()
-            .any(|g| tokens_prefix(path, g.tokens()))
+            .any(|g| slice_prefix(path, g.tokens()))
     }
+}
+
+#[inline]
+fn slice_prefix<A: AsRef<str>, B: AsRef<str>>(a: &[A], b: &[B]) -> bool {
+    a.len() <= b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.as_ref() == y.as_ref())
 }
 
 /// Resolves an [`Audience`] to the grant it reads `internal` through: `None`
@@ -121,10 +126,14 @@ enum Visibility {
     RecurseGranted,
 }
 
-fn visibility(path: &[Box<str>], hidden: &[Pointer], grant: Option<&InternalGrant>) -> Visibility {
-    let hidden_here = hidden.iter().any(|h| tokens_prefix(h.tokens(), path));
+fn visibility<T: AsRef<str>>(
+    path: &[T],
+    hidden: &[Pointer],
+    grant: Option<&InternalGrant>,
+) -> Visibility {
+    let hidden_here = hidden.iter().any(|h| slice_prefix(h.tokens(), path));
     if !hidden_here {
-        let ancestor_of_hidden = hidden.iter().any(|h| tokens_prefix(path, h.tokens()));
+        let ancestor_of_hidden = hidden.iter().any(|h| slice_prefix(path, h.tokens()));
         return if ancestor_of_hidden {
             Visibility::RecurseAncestor
         } else {
@@ -149,12 +158,15 @@ fn visibility(path: &[Box<str>], hidden: &[Pointer], grant: Option<&InternalGran
 /// token buffer) for `audience`. `None` means "omit entirely" (the caller
 /// drops the key, or reports the selector absent); `Some(Cow::Borrowed)`
 /// means no hidden subtree touched this value at all.
-fn redact<'a>(
+fn redact<'a, 'p>(
     value: &'a StateValue,
-    path: &mut Vec<Box<str>>,
+    path: &mut Vec<&'p str>,
     hidden: &[Pointer],
     grant: Option<&InternalGrant>,
-) -> Option<Cow<'a, StateValue>> {
+) -> Option<Cow<'a, StateValue>>
+where
+    'a: 'p,
+{
     match visibility(path, hidden, grant) {
         Visibility::Hidden => return None,
         Visibility::Visible => return Some(Cow::Borrowed(value)),
@@ -172,26 +184,91 @@ fn redact<'a>(
     let StateValue::Object(obj) = value else {
         unreachable!("both non-object Recurse cases returned above")
     };
-    let mut changed = false;
-    let mut kept = Vec::with_capacity(obj.len());
-    for (key, child) in obj.iter() {
-        path.push(Box::from(key));
-        match redact(child, path, hidden, grant) {
-            Some(Cow::Borrowed(b)) => kept.push((Arc::from(key), b.clone())),
-            Some(Cow::Owned(o)) => {
-                changed = true;
-                kept.push((Arc::from(key), o));
-            }
-            None => changed = true,
-        }
+    redact_object(obj, value, path, hidden, grant)
+}
+
+fn redact_object<'a, 'p>(
+    obj: &'a StateObject,
+    whole: &'a StateValue,
+    path: &mut Vec<&'p str>,
+    hidden: &[Pointer],
+    grant: Option<&InternalGrant>,
+) -> Option<Cow<'a, StateValue>>
+where
+    'a: 'p,
+{
+    let entries = obj.entries();
+    let mut kept: Option<Vec<(Arc<str>, StateValue)>> = None;
+    for (idx, (key, child)) in entries.iter().enumerate() {
+        path.push(key.as_ref());
+        let res = redact(child, path, hidden, grant);
         path.pop();
+        match res {
+            Some(Cow::Borrowed(b)) => {
+                if let Some(k) = &mut kept {
+                    k.push((Arc::clone(key), b.clone()));
+                }
+            }
+            Some(Cow::Owned(o)) => {
+                let k = kept.get_or_insert_with(|| {
+                    let mut v = Vec::with_capacity(entries.len());
+                    v.extend(
+                        entries[..idx]
+                            .iter()
+                            .map(|(ek, ev)| (Arc::clone(ek), ev.clone())),
+                    );
+                    v
+                });
+                k.push((Arc::clone(key), o));
+            }
+            None => {
+                let _ = kept.get_or_insert_with(|| {
+                    let mut v = Vec::with_capacity(entries.len().saturating_sub(1));
+                    v.extend(
+                        entries[..idx]
+                            .iter()
+                            .map(|(ek, ev)| (Arc::clone(ek), ev.clone())),
+                    );
+                    v
+                });
+            }
+        }
     }
-    if changed {
-        Some(Cow::Owned(StateValue::Object(Arc::new(StateObject::new(
+    match kept {
+        Some(kept) => Some(Cow::Owned(StateValue::Object(Arc::new(StateObject::new(
             kept,
-        )))))
-    } else {
-        Some(Cow::Borrowed(value))
+        ))))),
+        None => Some(Cow::Borrowed(whole)),
+    }
+}
+
+pub(super) fn project_value_at<'a>(
+    hidden: &[Pointer],
+    value: &'a StateValue,
+    tokens: &[Box<str>],
+    audience: Audience<'_>,
+) -> Option<Cow<'a, StateValue>> {
+    if hidden.is_empty() {
+        return Some(Cow::Borrowed(value));
+    }
+    let grant = audience_grant(&audience);
+    match visibility(tokens, hidden, grant) {
+        Visibility::Hidden => None,
+        Visibility::Visible => Some(Cow::Borrowed(value)),
+        Visibility::RecurseAncestor if !matches!(value, StateValue::Object(_)) => {
+            Some(Cow::Borrowed(value))
+        }
+        Visibility::RecurseGranted if !matches!(value, StateValue::Object(_)) => None,
+        Visibility::RecurseAncestor | Visibility::RecurseGranted => {
+            let StateValue::Object(obj) = value else {
+                unreachable!("both non-object Recurse cases returned above")
+            };
+            let mut path = Vec::with_capacity(tokens.len() + 4);
+            for token in tokens {
+                path.push(token.as_ref());
+            }
+            redact_object(obj, value, &mut path, hidden, grant)
+        }
     }
 }
 
@@ -205,6 +282,9 @@ pub fn project_namespace<'a>(
     audience: Audience<'_>,
 ) -> Cow<'a, StateValue> {
     let hidden = reg.hidden_subtrees(ns);
+    if hidden.is_empty() {
+        return Cow::Borrowed(v);
+    }
     let grant = audience_grant(&audience);
     let mut path = Vec::new();
     redact(v, &mut path, hidden, grant)
@@ -222,10 +302,7 @@ pub fn project_select<'a>(
     audience: Audience<'_>,
 ) -> Option<Cow<'a, StateValue>> {
     let value = s.get(ns, p)?;
-    let hidden = reg.hidden_subtrees(ns);
-    let grant = audience_grant(&audience);
-    let mut path: Vec<Box<str>> = p.tokens().to_vec();
-    redact(value, &mut path, hidden, grant)
+    project_value_at(reg.hidden_subtrees(ns), value, p.tokens(), audience)
 }
 
 /// Projects the whole session document (every namespace) for `audience`:
@@ -237,13 +314,18 @@ pub fn project_document(
     audience: Audience<'_>,
 ) -> Vec<(Arc<str>, StateValue)> {
     let grant = audience_grant(&audience);
-    s.namespaces()
-        .map(|(ns, v)| {
-            let hidden = reg.hidden_subtrees(ns);
-            let mut path = Vec::new();
-            let projected = redact(v, &mut path, hidden, grant)
+    let mut path = Vec::new();
+    s.namespace_entries()
+        .iter()
+        .map(|entry| {
+            let hidden = reg.hidden_subtrees(&entry.name);
+            if hidden.is_empty() {
+                return (Arc::clone(&entry.name), entry.value.clone());
+            }
+            path.clear();
+            let projected = redact(&entry.value, &mut path, hidden, grant)
                 .expect("a namespace root is never itself a hidden subtree (D2)");
-            (Arc::from(ns), projected.into_owned())
+            (Arc::clone(&entry.name), projected.into_owned())
         })
         .collect()
 }

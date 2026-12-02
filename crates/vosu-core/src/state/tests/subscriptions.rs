@@ -608,3 +608,130 @@ fn pending_preserves_values_that_fit_the_actual_session_envelope() {
         "value_too_large"
     );
 }
+
+#[test]
+fn trie_dispatch_handles_ancestors_descendants_dedup_and_order() {
+    let schemas = SchemaRegistry::with_core().unwrap();
+    let mut registry = SubscriptionRegistry::default();
+    let key = SessionKey(6101);
+    let sub_a = SubscriberId::Plugin(1);
+    let sub_b = SubscriberId::Plugin(2);
+    let sub_api = SubscriberId::Api(3);
+    let sub_c = SubscriberId::Surface(4);
+
+    // Register interleaved non-Api and Api subscribers; subscriber and selector order must hold.
+    registry
+        .replace(
+            &schemas,
+            sub_a,
+            key,
+            vec![
+                (Arc::from("vosu.play"), Pointer::parse("/g/b").unwrap()),
+                (Arc::from("vosu.play"), Pointer::parse("/g/a").unwrap()),
+            ],
+            InternalGrant::default(),
+        )
+        .unwrap();
+    registry
+        .replace(
+            &schemas,
+            sub_api,
+            key,
+            vec![(Arc::from("vosu.play"), Pointer::parse("/g").unwrap())],
+            InternalGrant::default(),
+        )
+        .unwrap();
+    registry
+        .replace(
+            &schemas,
+            sub_b,
+            key,
+            vec![(Arc::from("vosu.play"), Pointer::parse("/g").unwrap())],
+            InternalGrant::default(),
+        )
+        .unwrap();
+    registry
+        .replace(
+            &schemas,
+            sub_c,
+            key,
+            vec![(Arc::from("vosu.play"), Pointer::root())],
+            InternalGrant::default(),
+        )
+        .unwrap();
+
+    let make = |a: i64, b: i64| {
+        Arc::new(SessionState::new(
+            key,
+            1,
+            vec![(
+                Arc::from("vosu.play"),
+                StateValue::Object(Arc::new(StateObject::new(vec![(
+                    Arc::from("g"),
+                    StateValue::Object(Arc::new(StateObject::new(vec![
+                        (Arc::from("a"), StateValue::I64(a)),
+                        (Arc::from("b"), StateValue::I64(b)),
+                    ]))),
+                )]))),
+            )],
+        ))
+    };
+
+    // Touch both leaves in reverse selector order: sub_a must still see /g/b then /g/a,
+    // and ancestor watchers sub_b (/g) and sub_c ("") must each be notified exactly once.
+    let outcome = CommitOutcome {
+        previous: make(1, 2),
+        current: make(10, 20),
+        touched: vec![
+            (Arc::from("vosu.play"), Pointer::parse("/g/a").unwrap()),
+            (Arc::from("vosu.play"), Pointer::parse("/g/b").unwrap()),
+        ],
+    };
+    let changes = registry.changes(&schemas, &outcome);
+    assert_eq!(changes.len(), 3);
+    assert_eq!(changes[0].0, sub_a);
+    assert_eq!(changes[0].1.len(), 2);
+    assert_eq!(changes[0].1[0].pointer, "/g/b");
+    assert_eq!(changes[0].1[0].value, Some(CborValue::Integer(20.into())));
+    assert_eq!(changes[0].1[1].pointer, "/g/a");
+    assert_eq!(changes[0].1[1].value, Some(CborValue::Integer(10.into())));
+    assert_eq!(changes[1].0, sub_b);
+    assert_eq!(changes[1].1.len(), 1);
+    assert_eq!(changes[1].1[0].pointer, "/g");
+    assert_eq!(changes[2].0, sub_c);
+    assert_eq!(changes[2].1.len(), 1);
+    assert_eq!(changes[2].1[0].pointer, "");
+
+    // Touch ancestor /g when only /g/a changed: sub_a gets only /g/a (descendant match).
+    let ancestor_touch = CommitOutcome {
+        previous: make(1, 2),
+        current: make(99, 2),
+        touched: vec![(Arc::from("vosu.play"), Pointer::parse("/g").unwrap())],
+    };
+    let changes = registry.changes(&schemas, &ancestor_touch);
+    assert_eq!(changes.len(), 3);
+    assert_eq!(changes[0].0, sub_a);
+    assert_eq!(changes[0].1.len(), 1);
+    assert_eq!(changes[0].1[0].pointer, "/g/a");
+    assert_eq!(changes[0].1[0].value, Some(CborValue::Integer(99.into())));
+
+    // Replacing sub_a in place preserves registration order before sub_b and sub_c.
+    registry
+        .replace(
+            &schemas,
+            sub_a,
+            key,
+            vec![(Arc::from("vosu.play"), Pointer::parse("/g/a").unwrap())],
+            InternalGrant::default(),
+        )
+        .unwrap();
+    let changes = registry.changes(&schemas, &ancestor_touch);
+    assert_eq!(
+        changes.iter().map(|(who, _)| *who).collect::<Vec<_>>(),
+        vec![sub_a, sub_b, sub_c]
+    );
+    assert_eq!(
+        registry.remove_session(key),
+        vec![sub_a, sub_api, sub_b, sub_c]
+    );
+}

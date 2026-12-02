@@ -15,6 +15,7 @@ mod commit;
 mod demand;
 mod document;
 pub(crate) mod ecma_number;
+mod fast_hash;
 mod grant;
 mod pointer;
 mod projector;
