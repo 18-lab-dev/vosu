@@ -239,4 +239,35 @@ export async function runScaleChecks({ browser, watchBrowser, diagnostics, failu
     report.scale.overlays = { ...list, gridLoaded: grid };
     await context.close();
   }
+
+  // The community listing sends status classes, not catalog-v2 state attributes.
+  {
+    const { context, page } = await openPage('/available', {
+      routes: [
+        [`${DASHBOARD}/api/counters/search/?source=available`, (route) => route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <article class="counter-card is-updatable"><h2>Outdated overlay</h2></article>
+            <article class="counter-card is-installed"><h2>Up-to-date overlay</h2></article>
+            <article class="counter-card"><h2>New overlay</h2></article>
+          `,
+        })],
+        [`${DASHBOARD}/api/catalog/entries`, (route) => route.fulfill({ json: { fetched: true, entries: [] } })],
+        [`${DASHBOARD}/api/catalog/sources`, (route) => route.fulfill({ json: { sources: [] } })],
+      ],
+    });
+    const cards = page.locator('#counter-results > .counter-card');
+    await cards.last().waitFor({ timeout: 8000 });
+    for (const [filter, name] of [
+      ['update', 'Outdated overlay'], ['installed', 'Up-to-date overlay'], ['install', 'New overlay'],
+    ]) {
+      const chip = page.locator(`[data-list="available"] .list-chip[data-filter="${filter}"]`);
+      const count = await chip.locator('.list-chip__count').textContent();
+      await chip.click();
+      const shown = await page.locator('#counter-results > .counter-card:not([hidden]) h2').allTextContents();
+      check(count === '1' && shown.length === 1 && shown[0] === name,
+        `scale available: ${filter} counts and shows ${name}; got ${count}, ${JSON.stringify(shown)}`);
+    }
+    await context.close();
+  }
 }

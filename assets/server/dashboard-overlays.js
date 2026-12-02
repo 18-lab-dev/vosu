@@ -201,9 +201,8 @@ export function mountOverlayList({ results, searchInput, pinnedIds, announce, af
 }
 
 // Available page: chips by what each entry offers (Updates, Not installed,
-// Installed, Official), and Grid/List. Community cards carry no installed
-// state (that listing leaves installed overlays out), so they count as not
-// installed. The search itself stays server-side (homepage.js runSearch);
+// Installed, Official), and Grid/List. Community cards encode their status
+// in classes. The search itself stays server-side (homepage.js runSearch);
 // this re-filters whatever cards the listing currently holds.
 export function mountAvailableList({ results, announce, afterChange }) {
   const toolbar = createListToolbar({
@@ -224,7 +223,10 @@ export function mountAvailableList({ results, announce, afterChange }) {
     const counts = { all: all.length, update: 0, install: 0, installed: 0, official: 0 };
     let visible = 0;
     for (const card of all) {
-      const state = card.dataset.catalogState ?? 'install';
+      const state = card.dataset.catalogState ?? (
+        card.classList.contains('is-updatable') ? 'update' :
+          card.classList.contains('is-installed') ? 'installed' : 'install'
+      );
       const official = card.dataset.official === 'true';
       counts[state] += 1;
       if (official) counts.official += 1;
