@@ -17,6 +17,7 @@
 import { LINUX_USER_NAMESPACES, promote, uninstallFlow } from './dashboard-catalog-flow.js';
 import { mountCatalogBrowser } from './dashboard-catalog-browse.js';
 import { copyText, flashCopied } from './dashboard-pages.js';
+import { arrange, byName, createListToolbar, el, rowMenu, syncRows, tokensOf } from './dashboard-list.js';
 
 const POLL_MS = 3000;
 
@@ -42,6 +43,10 @@ const LOADS = {
   refused: { label: 'Not loaded', dot: 'warn' },
   failed: { label: 'Load failed', dot: 'error' },
 };
+
+// Row states that need the user: they sort first and fill the Needs
+// attention chip (the attention strip counts the same live states).
+const ATTENTION = new Set(['approval_required', 'failed', 'backoff', 'refused', 'pending_restart', 'unavailable']);
 
 // A6b.7: shown for a catalog plugin whose in-process code lost its trust or
 // approval while running. The code is still loaded; only a restart of vosu
@@ -69,18 +74,6 @@ const REASONS = {
   refused: 'vosu refused to start it',
   dashboard_disabled: 'the dashboard is turned off in vosu.toml',
 };
-
-function el(tag, { className, text, attrs } = {}, ...children) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  for (const [name, value] of Object.entries(attrs ?? {})) {
-    if (value === false || value === null || value === undefined) continue;
-    node.setAttribute(name, value === true ? '' : String(value));
-  }
-  node.append(...children.filter((child) => child !== null && child !== undefined && child !== false));
-  return node;
-}
 
 function list(values) {
   return Array.isArray(values) ? values : [];
@@ -141,10 +134,24 @@ export function mountPlugins({
   if (!root) return null;
   results?.removeAttribute('aria-live');
   ensureStyles();
-  const state = { plugins: [], catalog: [], signature: '', pending: new Set(), timer: 0, loaded: false, query: '', bundledOpen: false };
+  const state = {
+    plugins: [], catalog: [], pending: new Set(), timer: 0, loaded: false, query: '', bundledOpen: false,
+    // Keyed rows (dashboard-list.js syncRows) and the rows whose details are open.
+    rows: new Map(), expanded: new Set(), lastPayload: '',
+  };
   const status = el('p', { className: 'tools-loading', text: 'Reading plugins…', attrs: { role: 'status' } });
   const rows = el('ul', { className: 'plugin-list', attrs: { 'aria-labelledby': 'plugins-title' } });
-  const bundled = el('details', { className: 'plugins-bundled' });
+  const bundledList = el('ul', { className: 'plugin-list' });
+  const bundledSummary = el('summary');
+  const bundled = el('details', { className: 'plugins-bundled' }, bundledSummary, bundledList);
+  const toolbar = createListToolbar({
+    page: 'plugins',
+    noun: 'plugins',
+    filters: [{ key: 'all', label: 'All' }, { key: 'attention', label: 'Needs attention' }, { key: 'running', label: 'Running' }, { key: 'stopped', label: 'Not running' }],
+    sorts: [{ key: 'attention', label: 'Needs attention first' }, { key: 'name', label: 'Name' }],
+    onChange: () => render(),
+  });
+  window.addEventListener('vosu:show-attention', () => toolbar.setFilter('attention'));
   const openPluginsRootBtn = el('button', {
     className: 'button',
     text: 'Open local plugins folder',
@@ -166,13 +173,9 @@ export function mountPlugins({
       el('h2', { text: 'Installed plugins', attrs: { id: 'plugins-title' } }),
       el('div', { className: 'section-header__actions' }, openPluginsRootBtn)),
     el('p', { className: 'plugins__intro', text: 'Native code vosu loads to read games and provide data. Drop a plugin folder into the local plugins folder to load it on startup.' }),
-    status, rows, bundled);
+    toolbar.element, status, rows, bundled);
   root.replaceChildren(section);
   const context = { requestJson, notify, errorText };
-
-  function tokensOf(query) {
-    return String(query).toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  }
 
   function entryMatches(entry, tokens) {
     if (tokens.length === 0) return true;
@@ -188,7 +191,7 @@ export function mountPlugins({
   });
 
   bundled.addEventListener('toggle', () => {
-    if (tokensOf(state.query).length === 0) state.bundledOpen = bundled.open;
+    if (tokensOf(state.query).length === 0 && toolbar.state.filter === 'all') state.bundledOpen = bundled.open;
   });
 
   const api = (id, action) => `/api/plugins/${encodeURIComponent(id)}/${action}`;
@@ -288,14 +291,6 @@ export function mountPlugins({
     }
   }
 
-  function settingsButton(id, name) {
-    if (!openPluginSettings) return null;
-    const control = button('Settings', `Settings for ${name}`);
-    control.dataset.pluginAction = 'settings';
-    control.addEventListener('click', () => openPluginSettings(id, name));
-    return control;
-  }
-
   function openPluginLogs(id, name) {
     const { dialog, body } = createActionDialog(`${name} · Logs`);
     dialog.classList.add('plugin-logs');
@@ -371,75 +366,75 @@ export function mountPlugins({
     loadLogs();
   }
 
-  function logsButton(id, name) {
-    const control = button('Logs', `Logs for ${name}`);
-    control.dataset.pluginAction = 'logs';
-    control.addEventListener('click', () => openPluginLogs(id, name));
-    return control;
-  }
-
+  // The one action a plugin's state calls for, plus everything else for its
+  // ⋯ menu. A healthy plugin's visible action is its Settings, when it has
+  // any; Revoke and Uninstall live only in the menu.
   function actions(plugin, { catalog = false } = {}) {
     const name = nameOf(plugin);
-    const wrap = el('div', { className: 'plugin-row__actions' });
-    if (!plugin.id) return wrap;
+    const result = { primary: null, items: [] };
+    if (!plugin.id) return result;
     const hasSettings = catalog
       ? plugin.has_settings === true
       : (plugin.has_settings ?? (plugin.trust !== 'bundled'));
     const loaded = catalog
       ? !['approval_required', 'refused', 'failed', 'inactive'].includes(plugin.state)
       : plugin.state !== 'inactive';
-    const settings = hasSettings && loaded ? settingsButton(plugin.id, name) : null;
+    const settings = hasSettings && loaded && openPluginSettings
+      ? { label: 'Settings', describe: `Settings for ${name}`, attrs: { 'data-plugin-action': 'settings' }, run: () => openPluginSettings(plugin.id, name) }
+      : null;
+    const verb = (key, label, request, attrs = {}) => ({
+      key, label, describe: `${label} ${name}`, attrs, run: (control) => act(control, plugin, key, request),
+    });
+    const verbs = [];
     if (plugin.runtime !== 'process') {
+      // A supervised child runtime inside an in-process plugin.
       if (plugin.runtime_state) {
-        for (const [verb, label] of [['start', 'Start'], ['stop', 'Stop'], ['restart', 'Restart']]) {
-          const control = button(label, `${label} ${name}`, { primary: verb === 'start' && plugin.runtime_state !== 'running' });
-          control.dataset.pluginAction = `runtime-${verb}`;
-          control.addEventListener('click', () => act(control, plugin, verb, { url: api(plugin.id, `runtime/${verb}`), method: 'POST' }));
-          wrap.append(control);
+        for (const [key, label] of [['start', 'Start'], ['stop', 'Stop'], ['restart', 'Restart']]) {
+          if (key === 'start' && plugin.runtime_state === 'running') continue;
+          verbs.push(verb(key, label, { url: api(plugin.id, `runtime/${key}`), method: 'POST' }, { 'data-plugin-action': `runtime-${key}` }));
         }
+        // Stopped or failed: Start; restarting on its own: Restart now.
+        const lead = { stopped: 'start', failed: 'start', backoff: 'restart' }[plugin.runtime_state];
+        if (lead) result.primary = verbs.splice(verbs.findIndex((item) => item.key === lead), 1)[0];
       }
-      if (settings) wrap.append(settings);
-      return wrap;
-    }
-    const logs = logsButton(plugin.id, name);
-    const generation = { generation: plugin.generation };
-    function approvalButton(label, description, folderOnly = false) {
-      const approve = button(label, description, { primary: !folderOnly });
-      approve.addEventListener('click', async () => {
-        const body = await review(plugin, { folderOnly });
-        if (body) act(approve, plugin, 'approve', { url: api(plugin.id, 'approval'), method: 'POST', body });
-      });
-      return approve;
-    }
-    if (plugin.state === 'approval_required' && plugin.approval) {
-      wrap.append(approvalButton('Review…', `Review and approve ${name}`));
     } else {
-      if (['failed', 'stopped', 'running', 'backoff'].includes(plugin.state)) {
-        const restart = button(plugin.state === 'running' ? 'Restart' : 'Start', `${plugin.state === 'running' ? 'Restart' : 'Start'} ${name}`, { primary: plugin.state !== 'running' });
-        restart.addEventListener('click', () => act(restart, plugin, 'restart', { url: api(plugin.id, 'restart'), method: 'POST', body: generation }));
-        wrap.append(restart);
-      }
-      if (['running', 'backoff', 'starting'].includes(plugin.state)) {
-        const stop = button('Stop', `Stop ${name}`);
-        stop.addEventListener('click', () => act(stop, plugin, 'stop', { url: api(plugin.id, 'stop'), method: 'POST', body: generation }));
-        wrap.append(stop);
-      }
-      if (plugin.folder_review) {
-        wrap.append(approvalButton('Trust folder…', `Review folder trust for ${name}`, true));
-      }
-    }
-    if (settings) wrap.append(settings);
-    wrap.append(logs);
-    if (plugin.approval_revocable ?? (plugin.trust === 'user' && plugin.approved)) {
-      const label = plugin.folder_trust ? 'Revoke folder trust' : 'Revoke approval';
-      const revoke = button(label, `${label} for ${name}`, { danger: true });
-      revoke.addEventListener('click', async () => {
-        if (!await confirmAction(`${label} for ${name}?`, `${name} runs as its own process: revoking stops it now, and it stays unloaded until you approve it again.`, 'Revoke', { danger: true })) return;
-        act(revoke, plugin, 'revoke', { url: api(plugin.id, 'approval'), method: 'DELETE' });
+      const generation = { generation: plugin.generation };
+      const approval = (label, description, folderOnly) => ({
+        label, describe: description,
+        run: async (control) => {
+          const body = await review(plugin, { folderOnly });
+          if (body) act(control, plugin, 'approve', { url: api(plugin.id, 'approval'), method: 'POST', body });
+        },
       });
-      wrap.append(revoke);
+      if (plugin.state === 'approval_required' && plugin.approval) {
+        result.primary = approval('Review…', `Review and approve ${name}`, false);
+      } else {
+        if (['failed', 'stopped'].includes(plugin.state)) {
+          result.primary = verb('restart', 'Start', { url: api(plugin.id, 'restart'), method: 'POST', body: generation });
+        } else if (['running', 'backoff'].includes(plugin.state)) {
+          verbs.push(verb('restart', 'Restart', { url: api(plugin.id, 'restart'), method: 'POST', body: generation }));
+        }
+        if (['running', 'backoff', 'starting'].includes(plugin.state)) {
+          verbs.push(verb('stop', 'Stop', { url: api(plugin.id, 'stop'), method: 'POST', body: generation }));
+        }
+        if (plugin.folder_review) verbs.push(approval('Trust folder…', `Review folder trust for ${name}`, true));
+      }
+      verbs.push({ label: 'Logs', describe: `Logs for ${name}`, attrs: { 'data-plugin-action': 'logs' }, run: () => openPluginLogs(plugin.id, name) });
+      if (plugin.approval_revocable ?? (plugin.trust === 'user' && plugin.approved)) {
+        const label = plugin.folder_trust ? 'Revoke folder trust' : 'Revoke approval';
+        verbs.push({ separator: true }, {
+          label: `${label}…`, describe: `${label} for ${name}`, danger: true,
+          run: async (control) => {
+            if (!await confirmAction(`${label} for ${name}?`, `${name} runs as its own process: revoking stops it now, and it stays unloaded until you approve it again.`, 'Revoke', { danger: true })) return;
+            act(control, plugin, 'revoke', { url: api(plugin.id, 'approval'), method: 'DELETE' });
+          },
+        });
+      }
     }
-    return wrap;
+    if (!result.primary && settings) result.primary = settings;
+    else if (settings) verbs.unshift(settings);
+    result.items = verbs;
+    return result;
   }
 
   function stateBadge(state, shown) {
@@ -447,141 +442,232 @@ export function mountPlugins({
       el('span', { className: 'v-dot', attrs: { 'data-state': shown.dot, 'aria-hidden': 'true' } }), shown.label);
   }
 
-  function row(plugin) {
-    const key = shownState(plugin);
-    const shown = STATES[key] ?? { label: key, dot: 'idle' };
+  function primaryButton(action) {
+    if (!action) return null;
+    const control = button(action.label, action.describe, { primary: action.label !== 'Settings' });
+    for (const [name, value] of Object.entries(action.attrs ?? {})) control.setAttribute(name, value);
+    control.dataset.rowControl = 'primary';
+    control.addEventListener('click', () => action.run(control));
+    return control;
+  }
+
+  // One line: status, name, id, version and source; a one-line reason when
+  // something is wrong; the primary action, ⋯ and a Details disclosure for
+  // runtime, trust, provenance and the full state text.
+  function assemble({ key, attrs, name, rawId, version, source, stateKey, shown, reason, details, plan, searchText }) {
+    const detailsId = `plugin-details-${key.replace(/[^A-Za-z0-9_-]/g, '-')}`;
+    const open = state.expanded.has(key);
+    const panel = el('div', { className: 'plugin-row__details', attrs: { id: detailsId, hidden: !open } }, ...details);
+    const expand = el('button', {
+      className: 'icon-button plugin-row__expand',
+      attrs: { type: 'button', 'aria-expanded': String(open), 'aria-controls': detailsId, 'aria-label': `Details for ${name}`, title: 'Details', 'data-row-control': 'expand' },
+    }, el('span', { attrs: { 'aria-hidden': 'true' }, text: '›' }));
+    expand.addEventListener('click', () => {
+      const next = panel.hidden;
+      panel.hidden = !next;
+      expand.setAttribute('aria-expanded', String(next));
+      if (next) state.expanded.add(key); else state.expanded.delete(key);
+    });
+    const menu = rowMenu(`More actions for ${name}`, plan.items);
+    return el('li', { className: 'plugin-row', attrs: { ...attrs, 'data-state': stateKey, 'data-search-text': searchText.toLocaleLowerCase(), 'data-attention': String(ATTENTION.has(stateKey)) } },
+      el('div', { className: 'plugin-row__main' },
+        el('p', { className: 'plugin-row__title' },
+          stateBadge(stateKey, shown),
+          el('span', { className: 'plugin-row__name', text: name }),
+          rawId ? el('code', { className: 'plugin-row__id', text: rawId }) : null,
+          version ? el('span', { className: 'tool-card__version', text: `v${version}` }) : null,
+          source ? el('span', { className: 'badge plugin-row__source', text: source }) : null),
+        reason,
+        panel),
+      el('div', { className: 'plugin-row__actions' }, primaryButton(plan.primary), menu, expand));
+  }
+
+  function row(plugin, key) {
+    const stateKey = shownState(plugin);
+    const shown = STATES[stateKey] ?? { label: stateKey, dot: 'idle' };
     const meta = [plugin.id, RUNTIME[plugin.runtime], TRUST[plugin.trust],
       plugin.folder_trust && plugin.approved ? 'Folder trusted across rebuilds' : null].filter(Boolean).join(' · ');
     const line = stateLine(plugin);
     const detail = failureDetail(plugin);
-    const searchText = [
-      nameOf(plugin), plugin.id, plugin.runtime, RUNTIME[plugin.runtime],
-      plugin.trust, TRUST[plugin.trust], key, shown.label, plugin.reason, detail,
-    ].filter(Boolean).join(' ').toLocaleLowerCase();
-    return el('li', { className: 'plugin-row', attrs: { 'data-plugin-id': plugin.id ?? '', 'data-state': key, 'data-search-text': searchText } },
-      el('div', { className: 'plugin-row__main' },
-        el('p', { className: 'plugin-row__title' },
-          el('span', { className: 'plugin-row__name', text: nameOf(plugin) }),
-          plugin.version ? el('span', { className: 'tool-card__version', text: `v${plugin.version}` }) : null,
-          stateBadge(key, shown)),
+    const path = plugin.provenance?.path;
+    // The one-line reason is only for rows that need the user. Approval's own
+    // sentence beats the host's raw "approval_required" detail, which (like
+    // a stopped plugin's last failure) stays in Details.
+    const attention = ATTENTION.has(stateKey);
+    const reasonText = !attention ? null : stateKey === 'approval_required' ? line || detail : detail || line;
+    return assemble({
+      key,
+      attrs: { 'data-plugin-id': plugin.id ?? '' },
+      name: nameOf(plugin),
+      version: plugin.version,
+      source: plugin.trust === 'bundled' ? null : ({ development: 'Developer', user: 'Local' }[plugin.trust] ?? null),
+      stateKey,
+      shown,
+      reason: reasonText ? el('p', {
+        className: reasonText === detail ? 'tool-detail plugin-row__reason' : 'plugin-row__line plugin-row__reason',
+        text: reasonText,
+        attrs: { title: reasonText },
+      }) : null,
+      details: [
         meta ? el('p', { className: 'plugin-row__meta', text: meta }) : null,
-        line ? el('p', { className: 'plugin-row__line', text: line }) : null,
-        detail ? el('p', { className: 'tool-detail', text: detail }) : null),
-      actions(plugin));
+        path ? el('p', { className: 'plugin-row__line' }, 'From ', el('code', { text: path })) : null,
+        line && line !== reasonText ? el('p', { className: 'plugin-row__line', text: line }) : null,
+        detail && detail !== reasonText ? el('p', { className: 'tool-detail', text: detail }) : null,
+      ],
+      plan: actions(plugin),
+      searchText: [
+        nameOf(plugin), plugin.id, plugin.runtime, RUNTIME[plugin.runtime],
+        plugin.trust, TRUST[plugin.trust], stateKey, shown.label, plugin.reason, detail,
+      ].filter(Boolean).join(' '),
+    });
   }
 
   // A catalog-installed plugin: what core recorded at install (exact
   // source, runtime, approval presence), the source's current trust, the
   // last operation's load outcome and the A6b.7 pending-restart marker.
-  function catalogRow({ record, source, load, pending }, process) {
+  function catalogRow({ record, source, load, pending }, process, key) {
     const displayName = process?.name || record.name || record.id;
     const showRawId = displayName !== record.id;
     const runtime = process?.runtime ?? record.runtime;
     const version = process?.version || record.version;
-    const state = process && shownState(process);
-    const key = pending ? 'pending_restart' : (state ?? load?.status ?? 'installed');
+    const processState = process && shownState(process);
+    const stateKey = pending ? 'pending_restart' : (processState ?? load?.status ?? 'installed');
     const shown = pending
       ? { label: 'Revocation pending restart', dot: 'warn' }
-      : (STATES[state] ?? LOADS[load?.status] ?? { label: 'Installed', dot: 'idle' });
+      : (STATES[processState] ?? LOADS[load?.status] ?? { label: 'Installed', dot: 'idle' });
     const trust = record.fixture ? 'Official fixture' : record.official ? 'Official source'
       : !source ? 'Source removed'
         : source.trusted ? 'Trusted source' : 'Untrusted source';
     const approval = !process && runtime === 'process' ? (record.approved ? 'Approved' : 'Not approved') : null;
     const meta = [showRawId ? null : record.id, RUNTIME[runtime], trust, approval,
       record.installed_for === 'dependency' ? 'Dependency' : null].filter(Boolean).join(' · ');
-    const from = el('p', { className: 'plugin-row__line' }, 'From ', el('code', { text: record.source }));
-    const wrap = process ? actions(process, { catalog: true }) : el('div', { className: 'plugin-row__actions' });
+    const plan = process ? actions(process, { catalog: true }) : { primary: null, items: [] };
     // When `/api/plugins` omits a loaded in-process catalog plugin (pre-v2
     // handoff), fall back only when `load_reports` confirms it loaded and
     // `has_settings` was not explicitly false.
-    if (!process && load?.status === 'loaded' && runtime === 'in-process' && record.has_settings !== false) {
-      const settings = settingsButton(record.id, displayName);
-      if (settings) wrap.append(settings);
+    if (!process && load?.status === 'loaded' && runtime === 'in-process' && record.has_settings !== false && openPluginSettings) {
+      plan.primary = { label: 'Settings', describe: `Settings for ${displayName}`, attrs: { 'data-plugin-action': 'settings' }, run: () => openPluginSettings(record.id, displayName) };
     }
     if (!process && runtime === 'process') {
-      wrap.append(logsButton(record.id, displayName));
+      plan.items.push({ label: 'Logs', describe: `Logs for ${displayName}`, attrs: { 'data-plugin-action': 'logs' }, run: () => openPluginLogs(record.id, displayName) });
     }
     if (record.installed_for === 'dependency') {
-      const keep = button('Keep', `Keep ${displayName} even when nothing needs it`);
-      keep.addEventListener('click', () => promote({ target: record, name: displayName, ...context }));
-      wrap.append(keep);
+      plan.items.push({ label: 'Keep', describe: `Keep ${displayName} even when nothing needs it`, run: () => promote({ target: record, name: displayName, ...context }) });
     }
-    const remove = button('Uninstall…', `Uninstall ${displayName}`, { danger: true });
-    remove.addEventListener('click', () => uninstallFlow({ target: record, name: displayName, ...context }));
-    wrap.append(remove);
+    if (!plan.items.some((item) => item.separator)) plan.items.push({ separator: true });
+    plan.items.push({ label: 'Uninstall…', describe: `Uninstall ${displayName}`, danger: true, run: () => uninstallFlow({ target: record, name: displayName, ...context }) });
     const detail = (process && failureDetail(process)) ?? (process?.state !== 'running' ? load?.detail : null);
-    const searchText = [
-      displayName, record.id, record.source, runtime, RUNTIME[runtime], trust, approval,
-      key, shown.label, process?.name, detail,
-    ].filter(Boolean).join(' ').toLocaleLowerCase();
-    return el('li', { className: 'plugin-row', attrs: { 'data-plugin-id': record.id, 'data-catalog-plugin': record.id, 'data-state': key, 'data-search-text': searchText } },
-      el('div', { className: 'plugin-row__main' },
-        el('p', { className: 'plugin-row__title' },
-          el('span', { className: 'plugin-row__name', text: displayName }),
-          showRawId ? el('code', { className: 'plugin-row__id', text: record.id }) : null,
-          version ? el('span', { className: 'tool-card__version', text: `v${version}` }) : null,
-          stateBadge(key, shown)),
+    const line = process && stateLine(process);
+    return assemble({
+      key,
+      attrs: { 'data-plugin-id': record.id, 'data-catalog-plugin': record.id },
+      name: displayName,
+      rawId: showRawId ? record.id : null,
+      version,
+      source: 'Catalog',
+      stateKey,
+      shown,
+      reason: pending ? el('p', { className: 'plugin-row__line plugin-row__pending plugin-row__reason', text: PENDING_RESTART_TEXT })
+        : detail && ATTENTION.has(stateKey) ? el('p', { className: 'tool-detail plugin-row__reason', text: detail, attrs: { title: detail } }) : null,
+      details: [
         el('p', { className: 'plugin-row__meta', text: meta }),
-        from,
-        pending ? el('p', { className: 'plugin-row__line plugin-row__pending', text: PENDING_RESTART_TEXT }) : null,
-        process && stateLine(process) ? el('p', { className: 'plugin-row__line', text: stateLine(process) }) : null,
-        !pending && detail ? el('p', { className: 'tool-detail', text: detail }) : null),
-      wrap);
+        el('p', { className: 'plugin-row__line' }, 'From ', el('code', { text: record.source })),
+        line ? el('p', { className: 'plugin-row__line', text: line }) : null,
+        detail && !pending && !ATTENTION.has(stateKey) ? el('p', { className: 'tool-detail', text: detail }) : null,
+      ],
+      plan,
+      searchText: [
+        displayName, record.id, record.source, runtime, RUNTIME[runtime], trust, approval,
+        stateKey, shown.label, process?.name, detail,
+      ].filter(Boolean).join(' '),
+    });
   }
 
+  function chipOf(item) {
+    const key = item.dataset.state;
+    if (ATTENTION.has(key)) return 'attention';
+    return ['running', 'loaded'].includes(key) ? 'running' : 'stopped';
+  }
+
+  // Search and the chip hide rows; the bundled group opens while a narrowed
+  // view has a match inside it, and returns to the user's choice after.
   function applyFilter() {
     const tokens = tokensOf(state.query);
-    let visibleRows = 0;
-    const externalItems = [...rows.querySelectorAll(':scope > .plugin-row')];
-    for (const item of externalItems) {
-      const match = tokens.every((token) => (item.dataset.searchText ?? '').includes(token));
-      item.hidden = !match;
-      if (match) visibleRows += 1;
-    }
-    const bundledItems = [...bundled.querySelectorAll('.plugin-list > .plugin-row')];
-    let visibleBundled = 0;
-    for (const item of bundledItems) {
-      const match = tokens.every((token) => (item.dataset.searchText ?? '').includes(token));
-      item.hidden = !match;
-      if (match) visibleBundled += 1;
-    }
-    if (tokens.length > 0) {
+    const { filter } = toolbar.state;
+    const counts = { all: 0, attention: 0, running: 0, stopped: 0 };
+    const show = (item) => {
+      const chip = chipOf(item);
+      counts.all += 1;
+      counts[chip] += 1;
+      const match = tokens.every((token) => (item.dataset.searchText ?? '').includes(token))
+        && (filter === 'all' || chip === filter);
+      if (item.hidden === match) item.hidden = !match;
+      return match;
+    };
+    const visibleRows = [...rows.children].filter(show).length;
+    const bundledItems = [...bundledList.children];
+    const visibleBundled = bundledItems.filter(show).length;
+    const narrowed = tokens.length > 0 || filter !== 'all';
+    if (narrowed) {
       bundled.hidden = visibleBundled === 0;
       if (visibleBundled > 0) bundled.open = true;
     } else {
       bundled.hidden = bundledItems.length === 0;
       bundled.open = state.bundledOpen;
     }
-    const total = externalItems.length + bundledItems.length;
-    const showEmpty = tokens.length > 0 && total > 0 && visibleRows === 0 && visibleBundled === 0;
+    toolbar.setCounts(counts);
+    toolbar.setSummary(visibleRows + visibleBundled, counts.all);
+    const showEmpty = narrowed && counts.all > 0 && visibleRows === 0 && visibleBundled === 0;
     let empty = section.querySelector(':scope > .no-results');
     if (showEmpty && !empty) {
       empty = el('div', { className: 'no-results' },
         el('h2', { text: 'No matching plugins' }),
-        el('p', { text: 'Try fewer words, a plugin ID, or a status such as running.' }));
+        el('p', { text: tokens.length ? 'Try fewer words, a plugin ID, or a status such as running.' : 'Nothing in this view. Choose All to see every plugin.' }));
       section.append(empty);
     } else if (!showEmpty) {
       empty?.remove();
     }
   }
 
+  function sorted(entries) {
+    const compare = (a, b) => byName(a.name, b.name) || byName(a.key, b.key);
+    if (toolbar.state.sort === 'name') return entries.sort(compare);
+    return entries.sort((a, b) => Number(ATTENTION.has(b.state)) - Number(ATTENTION.has(a.state)) || compare(a, b));
+  }
+
+  // Keyed: a row is rebuilt only when its own data changed (and never while
+  // an action on it is pending); the rest stay, focus and menus included.
   function render() {
+    if (!state.loaded) return;
     const isCatalogView = (plugin) => plugin.provenance?.kind === 'installed' || plugin.source === 'catalog';
-    const matches = new Map(state.plugins.filter(isCatalogView)
-      .map((plugin) => [plugin.id, plugin]));
+    const matches = new Map(state.plugins.filter(isCatalogView).map((plugin) => [plugin.id, plugin]));
     const ids = new Set(state.catalog.map(({ record }) => record.id));
     const external = state.plugins.filter((plugin) => plugin.trust !== 'bundled'
       && !(isCatalogView(plugin) && ids.has(plugin.id)));
     const builtIn = state.plugins.filter((plugin) => plugin.trust === 'bundled');
     setCount?.(external.length + state.catalog.length + builtIn.length);
-    rows.replaceChildren(...external.map(row), ...state.catalog.map((entry) => catalogRow(entry, matches.get(entry.record.id))));
+    const entry = (key, view, build, name) => ({ key, name, state: view ? shownState(view) : null, signature: JSON.stringify(view), render: () => build(key) });
+    const installed = sorted([
+      ...external.map((plugin, index) => entry(plugin.id ? `plugin:${plugin.id}` : `unnamed:${index}`, plugin, (key) => row(plugin, key), nameOf(plugin))),
+      ...state.catalog.map((item) => {
+        const process = matches.get(item.record.id);
+        const view = { ...item, process };
+        const built = entry(`catalog:${item.record.id}`, view, (key) => catalogRow(item, process, key), process?.name || item.record.name || item.record.id);
+        built.state = item.pending ? 'pending_restart' : (process ? shownState(process) : item.load?.status);
+        return built;
+      }),
+    ]);
+    const builtInEntries = sorted(builtIn.map((plugin) => entry(`bundled:${plugin.id}`, plugin, (key) => row(plugin, key), nameOf(plugin))));
+    const nodes = syncRows(state.rows, [...installed, ...builtInEntries], {
+      keep: (key) => state.pending.has(key.slice(key.indexOf(':') + 1)),
+    });
+    arrange(rows, nodes.slice(0, installed.length));
+    arrange(bundledList, nodes.slice(installed.length));
     status.textContent = external.length || state.catalog.length
       ? ''
       : `${builtIn.length ? 'No additional plugins installed.' : 'No plugins installed.'} Install one from Available below, or start vosu with --plugin <folder>.`;
     const failing = builtIn.filter((plugin) => shownState(plugin) !== 'running');
-    bundled.replaceChildren(
-      el('summary', { text: `${builtIn.length} bundled plugin${builtIn.length === 1 ? '' : 's'} · ${failing.length ? `${failing.length} not running` : 'all running'}` }),
-      el('ul', { className: 'plugin-list' }, ...builtIn.map(row)));
+    bundledSummary.textContent = `${builtIn.length} bundled plugin${builtIn.length === 1 ? '' : 's'} · ${failing.length ? `${failing.length} not running` : 'all running'}`;
     applyFilter();
   }
 
@@ -590,14 +676,14 @@ export function mountPlugins({
     try {
       const payload = await requestJson('/api/plugins');
       state.plugins = list(payload.plugins);
-      // Re-render only on change, so focus and open menus survive polling.
+      state.loaded = true;
+      // Rows are keyed, so an unchanged poll touches nothing at all.
       const signature = JSON.stringify([state.plugins, state.catalog]);
-      if (signature !== state.signature || !state.loaded) {
-        state.signature = signature;
+      if (signature !== state.lastPayload) {
+        state.lastPayload = signature;
         render();
         window.dispatchEvent(new CustomEvent('vosu:plugins-changed'));
       }
-      state.loaded = true;
       section.removeAttribute('aria-busy');
     } catch (error) {
       if (!state.loaded) {
@@ -629,7 +715,7 @@ export function mountPlugins({
       // A disabled catalog is named by the page's catalog status notice.
       state.catalog = [];
     }
-    state.signature = JSON.stringify([state.plugins, state.catalog]);
+    state.lastPayload = JSON.stringify([state.plugins, state.catalog]);
     if (state.loaded) render();
   }
 

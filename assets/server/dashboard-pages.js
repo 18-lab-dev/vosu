@@ -4,6 +4,8 @@
 // `DashboardStatus.update`. Every value is written through the DOM, never
 // spliced into markup.
 
+import { deferPreviews } from './dashboard-overlays.js';
+
 const copiedTimers = new WeakMap();
 const copiedIdleLabels = new WeakMap();
 
@@ -149,6 +151,7 @@ export async function loadOverlayList({ results, source, csrf, overlayOrigin, em
     template.innerHTML = html;
     const count = [...template.content.children].filter((element) => element.matches('.counter-card')).length;
     absolutizeOverlayUrls(template.content, overlayOrigin);
+    if (source !== 'available') deferPreviews(template.content);
     if (count > 0) {
       place(template.content);
     } else if (source === 'available') {

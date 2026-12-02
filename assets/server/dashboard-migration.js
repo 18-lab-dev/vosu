@@ -117,6 +117,8 @@ export function intentDetail(intent) {
 export function mountMigrationBanner({ element, requestJson, notify, setBusy, formatError }) {
   let lastKey = '';
   let dismissedKey = '';
+  // The user's Details choice outlives re-renders; null follows the default.
+  let expandedChoice = null;
   const busy = new Set();
 
   async function install(intent, control) {
@@ -194,17 +196,22 @@ export function mountMigrationBanner({ element, requestJson, notify, setBusy, fo
     const title = document.createElement('strong');
     title.textContent = 'Imported from vosu 1.x: ';
     line.append(title, document.createTextNode(migrationSummaryText(summary)));
-    const children = [line];
+    // One line in the attention strip; the per-item rows and links sit
+    // behind Details, open by default only when a replacement is ready to
+    // install (the one thing here the user can act on right away).
+    const details = document.createElement('div');
+    details.className = 'migration-summary__details';
+    details.id = 'migration-summary-details';
     if (summary.intents.length) {
       const list = document.createElement('ul');
       list.className = 'migration-summary__intents';
       list.append(...summary.intents.map(intentRow));
-      children.push(list);
+      details.append(list);
     }
-    const actions = document.createElement('div');
-    actions.className = 'migration-summary__actions';
+    const links = document.createElement('div');
+    links.className = 'migration-summary__links';
     if (summary.intents.some((intent) => intent.state === 'pending' || intent.state === 'retryable_error')) {
-      actions.append(button('Check catalogs', 'refresh-migration-catalogs', checkCatalogs));
+      links.append(button('Check catalogs', 'refresh-migration-catalogs', checkCatalogs));
     }
     const toolsLink = document.createElement('a');
     toolsLink.className = 'button button--sm';
@@ -214,6 +221,21 @@ export function mountMigrationBanner({ element, requestJson, notify, setBusy, fo
     pluginsLink.className = 'button button--sm';
     pluginsLink.href = '/plugins';
     pluginsLink.textContent = 'Open Plugins';
+    links.append(toolsLink, pluginsLink);
+    details.append(links);
+    const expanded = expandedChoice ?? summary.intents.some((intent) => intent.state === 'resolved');
+    details.hidden = !expanded;
+    const toggle = button(expanded ? 'Hide details' : 'Details', 'toggle-migration-details', () => {
+      expandedChoice = details.hidden;
+      details.hidden = !expandedChoice;
+      toggle.textContent = expandedChoice ? 'Hide details' : 'Details';
+      toggle.setAttribute('aria-expanded', String(expandedChoice));
+    });
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.setAttribute('aria-controls', details.id);
+    const actions = document.createElement('div');
+    actions.className = 'migration-summary__actions';
+    actions.append(toggle);
     let dismissing = false;
     const dismiss = button('Dismiss', 'dismiss-migration-summary', async (control) => {
       if (dismissing) return;
@@ -233,15 +255,13 @@ export function mountMigrationBanner({ element, requestJson, notify, setBusy, fo
         dismissing = false;
       }
     });
-    actions.append(toolsLink, pluginsLink);
     // Dismissal hides only the import receipt and unmanaged rows; the daemon
     // keeps returning rows that still need the user, so offering Dismiss for
     // those alone would be a button that changes nothing.
     const dismissable = summary.migratedSources > 0 || summary.disabledLegacyTools.length > 0
       || summary.pendingReplacements.length > 0 || summary.intents.some((intent) => intent.state === 'unmanaged');
     if (dismissable) actions.append(dismiss);
-    children.push(actions);
-    element.replaceChildren(...children);
+    element.replaceChildren(line, actions, details);
     element.hidden = false;
   };
 }

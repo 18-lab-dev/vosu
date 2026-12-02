@@ -6,6 +6,7 @@
 // cross-origin read without credentials, cookies or the CSRF header.
 import { copyText, flashCopied } from './dashboard-pages.js';
 import { mountMigrationBanner } from './dashboard-migration.js';
+import { attentionRow } from './dashboard-attention.js';
 
 const POLL_MS = 2000;
 
@@ -84,7 +85,7 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
   migrationBanner.className = 'migration-summary';
   migrationBanner.setAttribute('role', 'status');
   migrationBanner.hidden = true;
-  document.querySelector('#update-notice')?.after(warningBanner, updaterBanner, migrationBanner);
+  [warningBanner, updaterBanner, migrationBanner].forEach(attentionRow);
   let lastWarning = '';
   let lastUpdaterWarning = '';
   let dismissedUpdaterWarning = '';

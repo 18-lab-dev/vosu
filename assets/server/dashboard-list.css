@@ -1,0 +1,494 @@
+/* Dashboard at scale (docs/architecture/dashboard-ux.md): the attention
+   strip, list toolbars (chips, sort, Grid/List), row menus and the List
+   layouts of overlays, tools and catalog entries. Tokens only; no new
+   colours. Rows sit on hairline rules rather than in boxes, and the accent
+   fill is reserved for one action per row. */
+
+/* ------------------------------------------------------------ attention */
+
+.attention {
+  width: calc(100% - 2 * var(--gutter));
+  max-width: calc(var(--max) - 2 * var(--gutter));
+  margin: var(--space-3) auto 0;
+  color: var(--fg);
+  font-size: var(--step--1);
+  background: var(--bg-raised);
+  border: var(--hair) solid var(--rule-strong);
+  border-left: 3px solid var(--caution);
+  border-radius: var(--radius);
+}
+
+.attention__head {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2rem;
+  padding: 0 var(--space-3);
+}
+
+.attention__title {
+  display: flex;
+  gap: 0.6em;
+  align-items: baseline;
+  margin: 0;
+  color: var(--caution);
+  font: 500 var(--step--2) / 1 var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.attention__count {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.attention__toggle {
+  color: var(--fg-dim);
+  font-size: var(--step--1);
+  text-decoration: none;
+}
+
+.attention__toggle:hover {
+  color: var(--fg);
+  text-decoration: underline;
+}
+
+/* One line per item: a tone dot, the message (its lead in the body colour)
+   and at most two controls. Long content folds behind its own Details. */
+.attention-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  min-height: 2.5rem;
+  padding: var(--space-1) var(--space-3);
+  border-top: var(--hair) solid var(--rule);
+}
+
+.attention-row::before {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  background: var(--caution);
+  border-radius: 50%;
+  content: "";
+}
+
+.attention-row.migration-summary::before {
+  background: var(--note);
+}
+
+.attention-row.catalog-restart {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.attention-row.catalog-restart > p {
+  grid-column: 2;
+}
+
+.attention-row > p {
+  flex: 1 1 24rem;
+  min-width: 0;
+  margin: 0;
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
+.attention-row strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.attention-row .button {
+  min-height: var(--control-h-sm);
+}
+
+.attention-row__link {
+  flex: none;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.migration-summary__actions,
+.migration-summary__links {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.migration-summary__details {
+  display: grid;
+  flex: 1 0 100%;
+  gap: var(--space-2);
+  padding: 0 0 var(--space-2) calc(0.5rem + var(--space-3));
+}
+
+.migration-summary__intents {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  color: var(--fg-dim);
+  list-style: none;
+}
+
+.migration-summary__intent {
+  overflow-wrap: anywhere;
+}
+
+.migration-summary__intent strong {
+  color: var(--note);
+}
+
+.migration-summary__intent:is([data-state="conflict"], [data-state="collision"], [data-state="retryable_error"]) strong {
+  color: var(--caution);
+}
+
+.migration-summary__intent .button {
+  margin-left: var(--space-2);
+}
+
+/* -------------------------------------------------------------- toolbar */
+
+.list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+  margin-bottom: var(--space-3);
+}
+
+.list-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.list-chip {
+  display: inline-flex;
+  gap: 0.5em;
+  align-items: center;
+  min-height: var(--control-h-sm);
+  padding: 0 0.65rem;
+  color: var(--fg-dim);
+  font: 500 var(--step--1) / 1 var(--font-body);
+  background: transparent;
+  border: var(--hair) solid var(--rule-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.list-chip:hover {
+  color: var(--fg);
+  border-color: var(--muted);
+}
+
+.list-chip[aria-pressed="true"] {
+  color: var(--fg);
+  background: var(--selected);
+  border-color: var(--accent);
+}
+
+.list-chip__count {
+  color: var(--muted);
+  font: 500 var(--step--2) / 1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.list-chip[data-filter="attention"][data-empty="false"] .list-chip__count {
+  color: var(--caution);
+}
+
+.list-summary {
+  flex: 1 1 auto;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--step--1);
+}
+
+.list-controls {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  margin-left: auto;
+}
+
+.list-sort {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+  color: var(--muted);
+  font-size: var(--step--1);
+}
+
+.list-sort__select {
+  min-height: var(--control-h-sm);
+  padding: 0 0.5rem;
+  color: var(--fg);
+  font: 500 var(--step--1) var(--font-body);
+  background: var(--bg-sunken);
+  border: var(--hair) solid var(--rule-strong);
+  border-radius: var(--radius);
+}
+
+.list-view > button {
+  height: calc(var(--control-h-sm) - 6px);
+}
+
+.list-view > button:focus-visible {
+  outline-offset: 0;
+}
+
+/* ------------------------------------------------------------ row menu */
+
+.row-menu {
+  display: inline-flex;
+  flex: none;
+}
+
+.row-menu .card-menu-toggle {
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+}
+
+/* --------------------------------------------------- tools: List view */
+
+.tool-card__title {
+  display: flex;
+  gap: 0 var(--space-2);
+  align-items: baseline;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  background: none;
+  cursor: pointer;
+}
+
+.tool-card__title:hover .tool-card__name {
+  text-decoration: underline;
+  text-decoration-color: var(--muted);
+  text-underline-offset: 0.2em;
+}
+
+.tools-root[data-view="list"] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  border-top: var(--hair) solid var(--rule);
+}
+
+.tools-root[data-view="list"] > .tool-card {
+  display: grid;
+  grid-template-columns: minmax(16rem, 1.1fr) minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-4);
+  align-items: center;
+  min-height: 3.25rem;
+  padding: var(--space-2) var(--space-3) var(--space-2) calc(var(--space-3) - 2px);
+  background: transparent;
+  border: 0;
+  border-bottom: var(--hair) solid var(--rule);
+  border-left: 2px solid transparent;
+  border-radius: 0;
+}
+
+.tools-root[data-view="list"] > .tool-card:hover {
+  background: var(--hover);
+}
+
+.tools-root[data-view="list"] > .tool-card[data-attention="true"] {
+  border-left-color: var(--caution);
+}
+
+.tools-root[data-view="list"] > .tool-card[data-status="invalid"] {
+  border-left-color: var(--danger);
+}
+
+.tools-root[data-view="list"] .tool-card__banner {
+  display: none;
+}
+
+.tools-root[data-view="list"] .tool-card__top {
+  grid-row: 1;
+  grid-column: 1;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.tools-root[data-view="list"] .tool-card__icon {
+  width: 2rem;
+  height: 2rem;
+  font-size: 0.8rem;
+}
+
+.tools-root[data-view="list"] .tool-card__head {
+  gap: 0.1rem;
+}
+
+.tools-root[data-view="list"] .tool-card h2 {
+  font-size: 1rem;
+}
+
+.tools-root[data-view="list"] :is(.tool-card__blocker, .tool-card__error, .tool-card__description) {
+  display: block;
+  grid-row: 1;
+  grid-column: 2;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tools-root[data-view="list"] .tool-card__actions {
+  grid-row: 1;
+  grid-column: 3;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  margin: 0;
+}
+
+.tools-root[data-view="list"] .tool-card__actions :is(.button, .field-help) {
+  min-height: var(--control-h-sm);
+}
+
+.tool-card__actions .row-menu {
+  margin-left: auto;
+}
+
+.tools-root[data-view="list"] .tool-card__actions .row-menu {
+  margin-left: 0;
+}
+
+/* ------------------------------------------------ overlays: List view */
+
+.results[data-view="list"] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  border-top: var(--hair) solid var(--rule);
+}
+
+.results[data-view="list"] > .counter-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(12rem, 20rem);
+  gap: 0;
+  align-items: stretch;
+  min-height: 3.25rem;
+  background: transparent;
+  border: 0;
+  border-bottom: var(--hair) solid var(--rule);
+  border-left: 2px solid transparent;
+  border-radius: 0;
+}
+
+.results[data-view="list"] > .counter-card:hover {
+  background: var(--hover);
+}
+
+.results[data-view="list"] > .counter-card.is-pinned {
+  border-left-color: var(--accent);
+  box-shadow: none;
+}
+
+.results[data-view="list"] > .counter-card.is-updatable {
+  border-left-color: var(--caution);
+}
+
+.results[data-view="list"] > .counter-card > .counter-card__preview {
+  display: none;
+}
+
+.results[data-view="list"] .counter-card__body {
+  align-items: center;
+  padding: var(--space-1) var(--space-3);
+}
+
+.results[data-view="list"] .counter-card__identity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  align-items: center;
+}
+
+.results[data-view="list"] .counter-card h2 {
+  flex: 0 1 auto;
+  font-size: 1rem;
+}
+
+.results[data-view="list"] :is(.counter-card__meta, .counter-card__folder) {
+  margin: 0;
+}
+
+.results[data-view="list"] .counter-card__chips {
+  min-height: 0;
+  margin: 0;
+}
+
+.results[data-view="list"] .counter-card__chips:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+.results[data-view="list"] .counter-card__url {
+  height: 100%;
+  background: transparent;
+  border-top: 0;
+  border-left: var(--hair) solid var(--rule);
+}
+
+.results[data-view="list"] .counter-card__url:is(:hover, :focus-visible) {
+  background: var(--accent);
+}
+
+.results[data-view="list"] > .counter-card.is-broken {
+  border-left-color: var(--danger);
+}
+
+.results[data-view="list"] .counter-card__broken {
+  grid-column: 1 / -1;
+  height: auto;
+  padding: var(--space-2) var(--space-3) 0;
+  background: transparent;
+  border: 0;
+}
+
+@media (max-width: 48rem) {
+  .list-controls {
+    margin-left: 0;
+  }
+
+  .tools-root[data-view="list"] > .tool-card,
+  .results[data-view="list"] > .counter-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tools-root[data-view="list"] :is(.tool-card__blocker, .tool-card__error, .tool-card__description, .tool-card__actions) {
+    grid-row: auto;
+    grid-column: 1;
+  }
+
+  .tools-root[data-view="list"] .tool-card__actions {
+    justify-content: flex-start;
+  }
+
+  .results[data-view="list"] .counter-card__url {
+    border-top: var(--hair) solid var(--rule);
+    border-left: 0;
+  }
+}
+
+/* ------------------------------------------------ catalog listing rows */
+
+/* A catalog entry without preview art gives its details the whole row
+   instead of an empty preview well. */
+.catalog-card:has(> .gallery--empty) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.catalog-card > .gallery--empty {
+  display: none;
+}

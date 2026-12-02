@@ -239,7 +239,7 @@ fn registrations_are_exact_dashboard_gets_for_pages_and_the_dashboard_set() {
         assert!(!paths.contains(&foreign), "{foreign}");
         assert!(routes.response(foreign, &[]).is_none(), "{foreign}");
     }
-    assert_eq!(paths.len(), 5 + 19);
+    assert_eq!(paths.len(), 5 + 23);
 
     let (content_type, script) = body(&routes, "/assets/homepage.js", &[]);
     assert_eq!(content_type, "text/javascript; charset=utf-8");

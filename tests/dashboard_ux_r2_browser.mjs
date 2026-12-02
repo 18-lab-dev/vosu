@@ -23,6 +23,14 @@ async function installClipboardSpy(page) {
   });
 }
 
+// A row control is either the row's visible primary action or an item in
+// its ⋯ menu (dashboard-list.js rowMenu); open the menu only when needed.
+export async function rowAction(row, selector) {
+  const control = row.locator(selector);
+  if (!await control.isVisible()) await row.locator('[aria-haspopup="menu"]').click();
+  await control.click();
+}
+
 export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD }) {
   async function openSpyRouted(path, routes = []) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -232,7 +240,7 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
       'ux-r2 plugins: in-process plugins must not show a Logs button');
 
     // Process plugin Logs modal: empty -> refresh -> captured lines + Copy.
-    await procRow.locator('[data-plugin-action="logs"]').click();
+    await rowAction(procRow, '[data-plugin-action="logs"]');
     const logsDialog = page.locator('dialog.plugin-logs[open]');
     await logsDialog.waitFor({ timeout: 6000 });
     await page.waitForFunction(
@@ -319,7 +327,7 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
       }
       return route.fulfill({ json: { id: 'acme.proc', lines: ['fresh refreshed line'] } });
     });
-    await procRow.locator('[data-plugin-action="logs"]').click();
+    await rowAction(procRow, '[data-plugin-action="logs"]');
     const raceDialog = page.locator('dialog.plugin-logs[open]');
     await raceDialog.waitFor({ timeout: 6000 });
     await raceDialog.locator('[data-plugin-logs-action="refresh"]').click();
@@ -760,12 +768,14 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
         error: card.querySelector('.tool-card__error')?.textContent ?? null,
       }));
     });
+    // Rows sort by attention first, so look each one up by its key.
+    const byKey = Object.fromEntries(firstRender.map((card) => [card.key, card]));
     check(
       firstRender.length === 3
-      && firstRender[0].key === 'dup-tool' && firstRender[0].status === 'running' && firstRender[0].hasSettings
-      && firstRender[1].key === 'dup-tool#1' && firstRender[1].status === 'invalid' && !firstRender[1].hasSettings
-      && firstRender[1].error?.includes('duplicate tool id dup-tool')
-      && firstRender[2].id === 'dup-tool#1' && firstRender[2].key === 'dup-tool#1#1' && firstRender[2].status === 'invalid',
+      && byKey['dup-tool']?.id === 'dup-tool' && byKey['dup-tool'].status === 'running' && byKey['dup-tool'].hasSettings
+      && byKey['dup-tool#1']?.status === 'invalid' && !byKey['dup-tool#1'].hasSettings
+      && byKey['dup-tool#1'].error?.includes('duplicate tool id dup-tool')
+      && byKey['dup-tool#1#1']?.id === 'dup-tool#1' && byKey['dup-tool#1#1'].status === 'invalid',
       `ux-r3 duplicate-tools: valid, duplicate, and literal #1 folder cards must render with unique keys and no duplicate Settings ${JSON.stringify(firstRender)}`,
     );
 
@@ -878,7 +888,7 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     check(await row.locator('.tool-detail').textContent() === message && await row.locator('img').count() === 0,
       'runtime failure must appear as text, not HTML');
     for (const [verb, state] of [['stop', 'stopped'], ['start', 'running'], ['restart', 'failed']]) {
-      await row.locator(`[data-plugin-action="runtime-${verb}"]`).click();
+      await rowAction(row, `[data-plugin-action="runtime-${verb}"]`);
       await row.and(page.locator(`[data-state="${state}"]`)).waitFor();
     }
     check(JSON.stringify(calls) === JSON.stringify(['stop', 'start', 'restart'].map((verb) => [verb, 'POST', true])),

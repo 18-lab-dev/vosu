@@ -19,8 +19,9 @@
 //    service-era tool route from any page.
 import fs from 'node:fs';
 import {browserReceipt, watchBrowser} from './browser_diagnostics.mjs';
-import {runUxR2Checks} from './dashboard_ux_r2_browser.mjs';
+import {rowAction, runUxR2Checks} from './dashboard_ux_r2_browser.mjs';
 import {runImportChecks} from './dashboard_import_browser.mjs';
+import {runScaleChecks} from './dashboard_scale_browser.mjs';
 
 const [modulePath, evidence, importFixtures] = process.argv.slice(2);
 if (!modulePath || !evidence || !importFixtures) throw new Error('Usage: node dashboard_browser.mjs <playwright index.mjs> <evidence directory> <ZIP fixture directory>');
@@ -826,7 +827,7 @@ async function openRouted(path, routes) {
     'B4: Settings button must be gated on has_settings === true');
   check(await page.locator('[data-catalog-entry="acme.huge"] a[href="/settings"]').count() === 1,
     'H5: oversized catalog entry must link Settings to /settings');
-  await alphaRow.getByRole('button', { name: 'Uninstall Alpha Helper' }).click();
+  await rowAction(alphaRow, '[role="menuitem"][aria-label="Uninstall Alpha Helper"]');
   const depText = await page.locator('dialog.catalog-uninstall .catalog-dependents').textContent();
   check(depText.includes('demo.tool') && depText.includes('field:acme.alpha'),
     `H5: 409 uninstall must list structured dependents, got ${JSON.stringify(depText)}`);
@@ -956,6 +957,7 @@ async function openRouted(path, routes) {
 }
 
 await runUxR2Checks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD });
+await runScaleChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD });
 await runImportChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD, importFixtures });
 
 await browser.close();

@@ -1,6 +1,6 @@
-1465 assets/server/homepage-controls.css
+1371 assets/server/homepage-controls.css
 1559 assets/server/homepage.css
-2131 assets/server/homepage.js
+2001 assets/server/homepage.js
 1114 crates/vosu-core/src/server/websocket/tests.rs
 1018 crates/vosu-osu-reader/src/memory/lazer/reader.rs
 1027 crates/vosu-osu-reader/src/memory/lazer/tests_behavior.rs
@@ -8,8 +8,8 @@
 1021 crates/vosu-osu-reader/src/memory/stable/batched.rs
 1680 crates/vosu-osu-reader/src/memory/stable/tests.rs
 1364 crates/vosu-osu-state/src/bundle/gameplay.rs
-1046 crates/vosu-osu-state/src/bundle/reducer.rs
+1036 crates/vosu-osu-state/src/bundle/reducer.rs
 1100 crates/vosu-osu-state/src/bundle/tests/epochs.rs
 1045 crates/vosu-sys/src/platform/linux/capabilities.rs
-1161 crates/vosu-sys/src/process/linux.rs
-1201 crates/vosu-sys/src/process/linux/tests/mod.rs
+1148 crates/vosu-sys/src/process/linux.rs
+1179 crates/vosu-sys/src/process/linux/tests/mod.rs

@@ -1,125 +1,7 @@
 /* Catalog v2: source flags, trust warning, install-plan review, job outcome,
-   uninstall preview, game offers, catalog-installed packages and the
-   pending-restart notice. Tokens only; no new colours. */
-
-.catalog-restart {
-  display: grid;
-  gap: var(--space-1);
-  margin: 0 var(--space-5) var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  color: var(--fg);
-  font-size: var(--step--1);
-  background: var(--bg-raised);
-  border: var(--hair) solid var(--caution);
-  border-left-width: 3px;
-  border-radius: var(--radius);
-}
-
-.catalog-restart[hidden] {
-  display: none;
-}
-
-.catalog-restart p {
-  margin: 0;
-}
-
-.catalog-restart strong {
-  color: var(--caution);
-}
-
-/* Global plugin attention strip, capability notice, updater quarantine, and 1.x migration summary. */
-.plugin-attention,
-.capability-warning,
-.updater-warning,
-.migration-summary {
-  width: calc(100% - 2 * var(--gutter));
-  max-width: calc(var(--max) - 2 * var(--gutter));
-  margin: var(--space-3) auto 0;
-  padding: var(--space-2) var(--space-3);
-  color: var(--fg);
-  font-size: var(--step--1);
-  background: var(--bg-raised);
-  border: var(--hair) solid var(--rule-strong);
-  border-left: 3px solid var(--caution);
-  border-radius: var(--radius);
-}
-
-.capability-warning,
-.updater-warning,
-.migration-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-3);
-  align-items: center;
-  justify-content: space-between;
-}
-
-.migration-summary {
-  border-left-color: var(--note);
-}
-
-.capability-warning__copy,
-.updater-warning__action {
-  flex: none;
-}
-
-.migration-summary__actions {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  align-items: center;
-}
-
-.migration-summary__intents {
-  display: grid;
-  flex: 1 0 100%;
-  gap: var(--space-1);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.migration-summary__intent {
-  overflow-wrap: anywhere;
-}
-
-.migration-summary__intent[data-state="conflict"] strong,
-.migration-summary__intent[data-state="collision"] strong,
-.migration-summary__intent[data-state="retryable_error"] strong {
-  color: var(--caution);
-}
-
-.plugin-attention[hidden],
-.capability-warning[hidden],
-.updater-warning[hidden],
-.migration-summary[hidden] {
-  display: none;
-}
-
-.plugin-attention p,
-.capability-warning p,
-.updater-warning p,
-.migration-summary p {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.plugin-attention strong,
-.capability-warning strong,
-.updater-warning strong {
-  color: var(--caution);
-}
-
-.migration-summary strong {
-  color: var(--note);
-}
-
-.plugin-attention__link {
-  font-weight: 500;
-  white-space: nowrap;
-}
+   uninstall preview, game offers and catalog-installed packages. The
+   pending-restart and other notices are attention-strip rows
+   (dashboard-list.css). Tokens only; no new colours. */
 
 .nav-attention {
   display: inline-flex;
@@ -344,12 +226,32 @@
   display: none;
 }
 
-.catalog-offers h2,
-.catalog-installed h2 {
+.catalog-offers h2 {
   margin: 0;
   font-family: var(--font-display);
   font-size: var(--step-2);
   font-weight: 600;
+}
+
+/* Folded record list: a summary line with its count, like the bundled
+   plugins group. */
+.catalog-installed > summary {
+  display: list-item;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+
+.catalog-installed h2 {
+  display: inline;
+  margin: 0;
+  font-size: var(--step--1);
+  font-weight: 500;
+}
+
+.catalog-installed__count {
+  color: var(--muted);
+  margin-left: var(--space-2);
+  font: 500 var(--step--2) var(--font-mono);
 }
 
 .catalog-offers__list,

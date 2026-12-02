@@ -209,7 +209,8 @@ try {
   await confirmPlan(page, dialog, 'Ready', null);
   const card = page.locator('#tools-root .tool-card[data-tool-id="catalog-tool"]');
   await card.waitFor({ timeout: 15000 });
-  await page.locator('.catalog-installed [data-installed="catalog-tool"]').waitFor({ timeout: 15000 });
+  // The catalog record list starts folded; its rows exist either way.
+  await page.locator('.catalog-installed [data-installed="catalog-tool"]').waitFor({ state: 'attached', timeout: 15000 });
   await card.getByRole('button', { name: 'Details for Catalog tool fixture', exact: true }).click();
   const details = page.locator('dialog.tool-details[data-tool-id="catalog-tool"]');
   await details.getByRole('button', { name: 'Uninstall Catalog tool fixture', exact: true }).click({ timeout: 15000 });

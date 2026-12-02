@@ -131,11 +131,16 @@ export function mountCatalogBrowser({
   available.append(header, status, cards);
 
   // Installed plugins are managed on the Plugins page (dashboard-plugins.js).
+  // Each installed web tool's own ⋯ menu offers Uninstall…, so this record
+  // list (which also covers catalog overlays, and Keep) starts folded.
   const installedTitle = node('h2', 'Web tools and overlays from catalogs'); installedTitle.id = 'catalog-installed-title';
+  const installedCount = node('span', '', 'catalog-installed__count');
+  const installedSummary = node('summary');
+  installedSummary.append(installedTitle, installedCount);
   const installedList = node('ul', undefined, 'catalog-installed__list');
-  const installed = node('section', undefined, 'catalog-installed');
+  const installed = node('details', undefined, 'catalog-installed');
   installed.setAttribute('aria-labelledby', 'catalog-installed-title');
-  installed.append(installedTitle, installedList);
+  installed.append(installedSummary, installedList);
   const sections = [];
   if (includeOffers) sections.push(offers);
   sections.push(available);
@@ -148,9 +153,11 @@ export function mountCatalogBrowser({
   let entries = [];
   let records = [];
   let query = '';
+  // Updates first, then what can be installed, then what already is.
+  const rank = (entry) => ({ update: 0, install: 1 }[offer(entry)] ?? 2);
   function render() {
     const scoped = entries.filter((entry) => (kind ? entry.kind === kind : entry.kind !== 'overlay'));
-    const shown = scoped.filter((entry) => matches(entry, query));
+    const shown = scoped.filter((entry) => matches(entry, query)).sort((a, b) => rank(a) - rank(b));
     cards.replaceChildren(...shown.map((entry) => entryCard(entry, context)));
     if (!shown.length) cards.append(node('p', scoped.length ? `No matching catalog ${noun}.` : `No catalog ${noun} are available from the enabled sources.`, 'tools-loading'));
     grid?.refresh();
@@ -158,6 +165,7 @@ export function mountCatalogBrowser({
   function renderInstalled() {
     const web = records.filter((record) => record.kind !== 'plugin');
     installed.hidden = !web.length;
+    installedCount.textContent = String(web.length);
     installedList.replaceChildren(...web.map((record) => {
       const item = node('li', undefined, 'catalog-installed__item');
       item.dataset.installed = record.id;

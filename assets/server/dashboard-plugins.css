@@ -20,20 +20,26 @@
   display: none;
 }
 
+/* One line per plugin: a fixed status column so states scan down the page,
+   then name, id, version and source; a one-line reason only when something
+   is wrong; details fold open under the row. */
 .plugin-row {
+  --status-column: 9.5rem;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-2) var(--space-4);
+  gap: var(--space-1) var(--space-4);
   align-items: center;
-  padding: var(--space-3) var(--space-3) var(--space-3) calc(var(--space-3) - 2px);
+  min-height: 3rem;
+  padding: var(--space-2) var(--space-3) var(--space-2) calc(var(--space-3) - 2px);
   border-bottom: var(--hair) solid var(--rule);
   border-left: 2px solid transparent;
 }
 
-.plugin-row[data-state="approval_required"],
-.plugin-row[data-state="backoff"],
-.plugin-row[data-state="pending_restart"],
-.plugin-row[data-state="refused"] {
+.plugin-row:hover {
+  background: var(--hover);
+}
+
+.plugin-row[data-attention="true"] {
   border-left-color: var(--caution);
 }
 
@@ -53,8 +59,11 @@
 }
 
 .plugin-row__pending {
-  max-width: 60ch;
   color: var(--fg);
+}
+
+.plugin-row__reason.plugin-row__pending {
+  white-space: normal;
 }
 
 .plugin-row__main {
@@ -65,17 +74,60 @@
 
 .plugin-row__title {
   display: flex;
-  flex-wrap: wrap;
   gap: var(--space-1) var(--space-3);
   align-items: baseline;
+  min-width: 0;
   margin: 0;
   font-size: 1rem;
   font-weight: 600;
 }
 
+.plugin-row__title > .tool-status {
+  flex: 0 0 var(--status-column);
+  font-family: var(--font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.plugin-row__source {
+  min-height: 1.15rem;
+  padding: 0 0.3rem;
+  font-size: 0.625rem;
+  font-weight: 500;
+  align-self: center;
+}
+
+.plugin-row__reason,
+.plugin-row__details {
+  margin-left: calc(var(--status-column) + var(--space-3));
+}
+
+.plugin-row__reason {
+  margin-top: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.plugin-row__reason.tool-detail {
+  color: var(--fg-dim);
+}
+
+.plugin-row__details {
+  display: grid;
+  gap: 0.2rem;
+  padding: var(--space-1) 0 var(--space-1);
+}
+
+.plugin-row__details .plugin-row__line {
+  overflow-wrap: anywhere;
+}
+
 .plugin-row__name {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .plugin-row__id {
@@ -111,9 +163,47 @@
 
 .plugin-row__actions {
   display: flex;
-  flex-wrap: wrap;
   gap: var(--space-2);
+  align-items: center;
   justify-content: flex-end;
+}
+
+.plugin-row__actions .button {
+  min-height: var(--control-h-sm);
+}
+
+.plugin-row__expand {
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+}
+
+.plugin-row__expand > span {
+  display: inline-block;
+  font-size: 1.1rem;
+  transition: transform 0.15s var(--ease-draft);
+}
+
+.plugin-row__expand[aria-expanded="true"] > span {
+  transform: rotate(90deg);
+}
+
+@media (max-width: 48rem) {
+  .plugin-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .plugin-row__title {
+    flex-wrap: wrap;
+  }
+
+  .plugin-row__reason,
+  .plugin-row__details {
+    margin-left: 0;
+  }
+
+  .plugin-row__actions {
+    justify-content: flex-start;
+  }
 }
 
 .plugins-bundled summary {

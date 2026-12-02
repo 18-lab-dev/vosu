@@ -1,5 +1,9 @@
 import { createSettingsEditor, createActionDialog, createOverflow, showModal } from './homepage-settings.js';
-import { createDashboardRequest, mountCatalogSources, mountCatalogOverlays, mountCatalogStatus, mountPackageImport, mountPluginAttention } from './dashboard-catalog.js';
+import { createDashboardRequest, mountCatalogSources, mountCatalogOverlays, mountPackageImport } from './dashboard-catalog.js';
+import { mountCatalogStatus, mountPluginAttention, mountToolAttention } from './dashboard-attention.js';
+import {
+  fitPreview, frameSource, mountOverlayList, normalizeSearchText, previewObserver, queryTokens,
+} from './dashboard-overlays.js';
 import { createAppUpdater, createUpdateChecker } from './dashboard-update.js';
 import { mountDashboardStatus } from './dashboard-status.js';
 import { mountRemovedRouteNotices } from './dashboard-notices.js';
@@ -253,19 +257,6 @@ import {
     }
   }
 
-  // The Tools page keeps its own count current; elsewhere one lookup keeps
-  // the badge honest. A vosu without the tool host answers 404, which leaves
-  // the badge empty.
-  async function refreshToolCount() {
-    if (pageKey() === 'tools') return;
-    try {
-      const { tools } = await requestJson('/api/tools');
-      if (Array.isArray(tools)) setCount('tools', tools.length);
-    } catch (_error) {
-      // The badge is informational; the Tools page reports real failures.
-    }
-  }
-
   // The Plugins page keeps its own count current; elsewhere one lookup keeps
   // the badge honest and matches dashboard-plugins.js's deduplicated count.
   async function refreshPluginCount() {
@@ -285,52 +276,6 @@ import {
     } catch (_error) {
       // The badge is informational; the Plugins page reports real failures.
     }
-  }
-
-  function fitPreview(stage) {
-    const width = Number(stage.dataset.previewWidth);
-    const height = Number(stage.dataset.previewHeight);
-    const iframe = stage.querySelector('iframe');
-    const container = stage.parentElement;
-    if (!iframe || !container || !(width > 0) || !(height > 0)) return;
-    const style = window.getComputedStyle(container);
-    const availableWidth = container.clientWidth
-      - Number.parseFloat(style.paddingLeft)
-      - Number.parseFloat(style.paddingRight);
-    const availableHeight = container.clientHeight
-      - Number.parseFloat(style.paddingTop)
-      - Number.parseFloat(style.paddingBottom);
-    if (!(availableWidth > 0) || !(availableHeight > 0)) return;
-    // Cards never magnify a preview (its declared pixel size stays
-    // meaningful); the enlarged view may, up to its stage's maxScale.
-    const scale = Math.min(Number(stage.dataset.maxScale) || 1, availableWidth / width, availableHeight / height);
-    let chip = container.querySelector('.preview-scale');
-    if (!chip) {
-      chip = document.createElement('span');
-      chip.className = 'preview-scale';
-      container.append(chip);
-    }
-    chip.hidden = scale >= 1;
-    chip.textContent = `${Math.round(scale * 100)}%`;
-    stage.style.width = `${width * scale}px`;
-    stage.style.height = `${height * scale}px`;
-    iframe.style.transform = `scale(${scale})`;
-  }
-
-  const previewObserver = typeof ResizeObserver === 'function'
-    ? new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const stage = entry.target.querySelector('.preview-stage[data-preview-width]');
-        if (stage) fitPreview(stage);
-      }
-    })
-    : null;
-
-  function observePreviews() {
-    document.querySelectorAll('.preview-stage[data-preview-width]').forEach((stage) => {
-      fitPreview(stage);
-      if (stage.parentElement) previewObserver?.observe(stage.parentElement);
-    });
   }
 
   function readPinnedIds() {
@@ -357,25 +302,6 @@ import {
     return Array.from(results?.querySelectorAll(':scope > .counter-card[data-overlay-id]') ?? []);
   }
 
-  // Moving a card re-parents its iframe, which restarts the live overlay.
-  // Only out-of-place cards move, and moveBefore() keeps the iframe running
-  // where the browser supports it.
-  function arrangeCards(ordered) {
-    ordered.forEach((card, index) => {
-      const current = installedCards()[index];
-      if (current === card) return;
-      try {
-        if (typeof results.moveBefore === 'function') {
-          results.moveBefore(card, current);
-          return;
-        }
-      } catch (_error) {
-        // Fall through to the reloading insertion.
-      }
-      results.insertBefore(card, current);
-    });
-  }
-
   function initializePins({ sanitize = false } = {}) {
     if (pageKey() !== 'installed' || !results) return;
     readPinnedIds();
@@ -390,12 +316,8 @@ import {
   function renderPins() {
     if (pageKey() !== 'installed' || !results) return;
     const cards = installedCards();
-    const byId = new Map(cards.map((card) => [card.dataset.overlayId, card]));
     const pinnedSet = new Set(state.pinnedIds);
-    arrangeCards([
-      ...state.pinnedIds.map((id) => byId.get(id)).filter(Boolean),
-      ...cards.filter((card) => !pinnedSet.has(card.dataset.overlayId)),
-    ]);
+    state.overlayList?.order();
 
     cards.forEach((card) => {
       const id = card.dataset.overlayId;
@@ -492,65 +414,10 @@ import {
     storePinnedIds();
   }
 
-  function normalizeSearchText(value) {
-    return String(value ?? '').replace(/[^\p{Alphabetic}\p{N}\s]/gu, '').toLowerCase();
-  }
-
-  // Mirrors the server's catalog query rules in src/runtime/render.rs.
-  function queryTokens(query) {
-    const tokens = [];
-    for (const word of normalizeSearchText(query).split(/\s+/)) {
-      if (!word) continue;
-      const token = word === 'sc' ? 'streamcompanion' : word;
-      if (!tokens.includes(token)) tokens.push(token);
-    }
-    return tokens;
-  }
-
-  // Every word must match (name and nickname, author, or a client), like
-  // the server's catalog search and the Tools and Settings filters.
-  function cardMatches(card, tokens) {
-    if (tokens.length === 0) return true;
-    const name = normalizeSearchText(`${card.dataset.counterName ?? ''} ${card.dataset.counterNickname ?? ''}`);
-    const author = normalizeSearchText(card.dataset.counterAuthor);
-    const compatible = (card.dataset.counterCompatible ?? '')
-      .split(',')
-      .filter(Boolean)
-      .map(normalizeSearchText);
-    return tokens.every((token) => name.includes(token)
-      || author.includes(token)
-      || (token !== 'vosu' && compatible.some((value) => value.includes(token))));
-  }
-
-  // Installed cards are filtered in place: replacing them would restart every
-  // live preview iframe on each keystroke.
+  // Installed cards are filtered in place (dashboard-overlays.js): replacing
+  // them would restart every live preview on each keystroke.
   function filterInstalled() {
-    if (!results) return;
-    const query = searchInput?.value ?? '';
-    const tokens = queryTokens(query);
-    const cards = installedCards();
-    let visible = 0;
-    cards.forEach((card) => {
-      const match = cardMatches(card, tokens);
-      card.hidden = !match;
-      if (match) visible += 1;
-    });
-    const showEmpty = cards.length > 0 && visible === 0;
-    let empty = results.querySelector(':scope > .no-results');
-    if (showEmpty && !empty) {
-      empty = document.createElement('div');
-      empty.className = 'no-results';
-      const heading = document.createElement('h2');
-      heading.textContent = 'No matching overlays';
-      const hint = document.createElement('p');
-      hint.textContent = 'Try fewer words, an author, or a client such as tosu.';
-      empty.append(heading, hint);
-      results.append(empty);
-    } else if (!showEmpty) {
-      empty?.remove();
-    }
-    state.roving?.refresh();
-    if (tokens.length) announceSoon(`${visible} of ${cards.length} overlays match`);
+    state.overlayList?.filter();
   }
 
   // `danger` marks irreversible actions with the danger button; Cancel keeps
@@ -693,7 +560,7 @@ import {
     error.id = `${hint.id}-error`;
     error.setAttribute('role', 'alert');
     alias.setAttribute('aria-describedby', `${hint.id} ${error.id}`);
-    const overlayOrigin = new URL(card.querySelector('.preview-stage iframe')?.src ?? window.location.origin).origin;
+    const overlayOrigin = new URL(frameSource(card.querySelector('.preview-stage iframe')) || window.location.origin).origin;
     const aliasValue = () => alias.value.trim().replace(/^\/+|\/+$/g, '').toLowerCase();
     const describeAlias = () => {
       const value = aliasValue();
@@ -771,7 +638,7 @@ import {
     if (url && frame) {
       // The preview frame's address carries the preview marker; browser
       // sources use the plain folder URL.
-      const base = new URL(frame.src);
+      const base = new URL(frameSource(frame));
       base.search = '';
       const value = saved.alias ? `${base.origin}/${saved.alias}/` : base.href;
       url.dataset.copyValue = value;
@@ -804,9 +671,7 @@ import {
     if (count !== null) {
       setCount('installed', count);
       initializePins({ sanitize: !window.location.search });
-      if (searchInput?.value) filterInstalled();
-      observePreviews();
-      state.roving?.refresh();
+      state.overlayList?.refresh();
       refreshCounterUpdates();
     }
     return count;
@@ -1303,7 +1168,8 @@ import {
         update.textContent = 'Update';
         card.querySelector('.counter-card__chips')?.prepend(update);
       }
-      state.roving?.refresh();
+      // Updates feed the Needs attention chip (filter() also refreshes the grid).
+      if (state.overlayList) state.overlayList.filter(); else state.roving?.refresh();
     } catch (_error) {
       // The catalog host is optional: installed overlays keep working.
     }
@@ -1813,7 +1679,7 @@ import {
     stage.removeAttribute('style');
     stage.dataset.maxScale = '4';
     const frame = document.createElement('iframe');
-    frame.src = sourceFrame.getAttribute('src');
+    frame.src = frameSource(sourceFrame);
     frame.width = sourceFrame.getAttribute('width');
     frame.height = sourceFrame.getAttribute('height');
     frame.title = sourceFrame.title;
@@ -2020,8 +1886,14 @@ import {
       renderRemovedRoutes(status.removed_routes);
     },
   });
-  refreshToolCount(); refreshPluginCount(); mountCatalogStatus({ requestJson }); mountPluginAttention({ requestJson });
-  window.addEventListener('vosu:catalog-changed', () => { refreshToolCount(); refreshPluginCount(); });
+  refreshPluginCount(); mountCatalogStatus({ requestJson }); mountPluginAttention({ requestJson });
+  mountToolAttention({ requestJson, setCount: (value) => setCount('tools', value) });
+  window.addEventListener('vosu:catalog-changed', refreshPluginCount);
+  if (pageKey() === 'installed' && !requestedOverlay && results) {
+    state.overlayList = mountOverlayList({
+      results, searchInput, pinnedIds: () => state.pinnedIds, announce: announceSoon, afterChange: () => state.roving?.refresh(),
+    });
+  }
   const listed = (pageKey() === 'installed' || pageKey() === 'available') && !requestedOverlay;
   // On Available, mount catalog-v2 overlays concurrently with the community
   // listing and track their counts independently so a failed community fetch
@@ -2057,8 +1929,7 @@ import {
   }
   content.then(() => {
     initializePins({ sanitize: pageKey() === 'installed' && !window.location.search });
-    if (pageKey() === 'installed' && searchInput?.value) filterInstalled();
-    observePreviews();
+    state.overlayList?.refresh();
     initializeRuntimeSettings();
     const extras = !requestedOverlay && !requestedTool ? document.querySelector('#settings-extras') : null;
     if (extras) {

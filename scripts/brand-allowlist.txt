@@ -44,7 +44,7 @@ crates/vosu-sys/src/platform.rs 2 migration one-time migration of the legacy per
 crates/vosu-sys/src/platform/channel/tests.rs 1 fixture prerelease initialization must not migrate legacy tosu config roots
 crates/vosu-sys/src/platform/windows_storage.rs 1 migration retain a legacy portable config as the input to the existing one-time migration
 assets/branding/vosu-social-preview.svg 2 upstream social-preview copy describing tosu-compatible APIs as the product's upstream compatibility target
-assets/server/homepage.js 1 upstream dashboard search-empty-state copy names tosu as an example compatible client
+assets/server/dashboard-overlays.js 1 upstream dashboard search-empty-state copy names tosu as an example compatible client
 crates/vosu-osu-calc/src/lib.rs 2 upstream doc comment mapping calculation helpers to their upstream tosu source paths
 crates/vosu-core/src/config/migration.rs 11 migration one-time legacy tosu.env migration implementation
 crates/vosu-core/src/config/tests.rs 27 migration tests covering the one-time legacy tosu.env migration precedence

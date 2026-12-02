@@ -5,6 +5,8 @@
 
 import { cardBanner, cardIcon, mountPackageImport } from './dashboard-catalog.js';
 import { mountCatalogBrowser } from './dashboard-catalog-browse.js';
+import { toolAttention } from './dashboard-attention.js';
+import { arrange, byName, createListToolbar, el, rowMenu, syncRows, tokensOf } from './dashboard-list.js';
 
 // `running` means servable: valid, enabled, trusted and every `requires`
 // entry resolved.
@@ -51,18 +53,6 @@ function formatCapability(id) {
   return value;
 }
 
-function el(tag, { className, text, attrs } = {}, ...children) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  for (const [name, value] of Object.entries(attrs ?? {})) {
-    if (value === false || value === null || value === undefined) continue;
-    node.setAttribute(name, value === true ? '' : String(value));
-  }
-  node.append(...children.filter((child) => child !== null && child !== undefined && child !== false));
-  return node;
-}
-
 function list(values) {
   return Array.isArray(values) ? values : [];
 }
@@ -100,8 +90,8 @@ export function mountTools({
 
   const state = {
     tools: [],
-    cards: new Map(),
-    signatures: new Map(),
+    // Keyed rows (dashboard-list.js syncRows): key -> { node, signature }.
+    rows: new Map(),
     pending: new Set(),
     loaded: false,
     query: '',
@@ -160,8 +150,22 @@ export function mountTools({
     el('h2', { text: 'Web tools', attrs: { id: 'tools-installed-title' } }),
     actions,
     el('p', { className: 'plugins__intro', text: 'Pages vosu serves to your browser. They run in the browser tab you open, not inside vosu.' }));
-  root.before(installedHeader);
+  // Chips, sort and view; the view also lays out the Available catalog list.
+  const toolbar = createListToolbar({
+    page: 'tools',
+    noun: 'tools',
+    filters: [{ key: 'all', label: 'All' }, { key: 'attention', label: 'Needs attention' }, { key: 'ready', label: 'Ready' }, { key: 'disabled', label: 'Disabled' }],
+    sorts: [{ key: 'attention', label: 'Needs attention first' }, { key: 'name', label: 'Name' }],
+    views: ['list', 'grid'],
+    defaultView: 'list',
+    onChange: () => { applyView(); render(); },
+  });
+  root.before(installedHeader, toolbar.element);
   root.setAttribute('aria-labelledby', 'tools-installed-title');
+  window.addEventListener('vosu:show-attention', () => toolbar.setFilter('attention'));
+  function applyView() {
+    document.querySelectorAll('.tools-root').forEach((list) => { list.dataset.view = toolbar.state.view; });
+  }
 
   const api = (id, suffix = '') => `/api/tools/${encodeURIComponent(id)}${suffix}`;
   // Catalog v2: web tools to install through a reviewed plan and
@@ -176,9 +180,16 @@ export function mountTools({
   window.addEventListener('vosu:catalog-changed', async () => { await refresh(); refreshOpenDetails(); });
   // One Tab stop per card grid; arrows move between cards.
   rovingGrid(root, '.tool-card');
+  applyView();
 
-  function tokensOf(query) {
-    return String(query).toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  // Sorted for the chosen order: attention first (then name) or by name.
+  function needsAttention(view) {
+    return toolAttention(view) !== null || statusOf(view) === 'blocked';
+  }
+
+  function chipOf(view) {
+    const status = statusOf(view);
+    return { running: 'ready', disabled: 'disabled' }[status] ?? null;
   }
 
   function matches(view, tokens) {
@@ -252,8 +263,9 @@ export function mountTools({
     });
   }
 
-  // Cards carry identity, status and the primary actions; everything else
-  // (description, facts, maintenance actions) lives in Details.
+  // A row (List) or card (Grid) carries identity, status, a one-line reason
+  // when something is wrong, the one action the tool's state calls for, and
+  // a ⋯ menu; the name opens Details (description, facts, maintenance).
   function renderCard(view, key = view.id, isCanonical = true) {
     const name = view.name || view.id;
     const status = statusOf(view);
@@ -261,11 +273,17 @@ export function mountTools({
     const titleId = `tool-title-${key}`;
     const card = el('article', {
       className: 'tool-card',
-      attrs: { 'data-tool-id': view.id, 'data-tool-key': key, 'data-status': status, 'aria-labelledby': titleId },
+      attrs: {
+        'data-tool-id': view.id, 'data-tool-key': key, 'data-status': status, 'aria-labelledby': titleId,
+        'data-attention': String(needsAttention(view)),
+      },
     });
     // The name truncates on its own, so the version always stays visible.
-    const title = el('h2', { attrs: { id: titleId, title: name } }, el('span', { className: 'tool-card__name', text: name }),
-      view.version ? el('span', { className: 'tool-card__version', text: `v${view.version}` }) : null);
+    const title = el('h2', { attrs: { id: titleId, title: name } }, el('button', {
+      className: 'tool-card__title',
+      attrs: { type: 'button', 'data-tool-action': 'details', 'aria-label': `Details for ${name}` },
+    }, el('span', { className: 'tool-card__name', text: name }),
+    view.version ? el('span', { className: 'tool-card__version', text: `v${view.version}` }) : null));
     const line = el('p', { className: 'tool-card__status' },
       el('span', { className: 'v-dot', attrs: { 'data-state': displayStatus.dot } }),
       el('span', { text: displayStatus.label }));
@@ -296,12 +314,12 @@ export function mountTools({
     }
 
     const actions = el('div', { className: 'tool-card__actions' });
-    // A 1.x package can only be updated to 2.0; vosu refuses every action.
+    // At most one of these holds: a 1.x package can only be updated to 2.0
+    // (vosu refuses every action), an untrusted tool needs Trust…, a trusted
+    // disabled one Enable, a servable one Open, a blocked one its plugins.
     if (!view.trusted && !view.fixture && status !== 'invalid' && !legacy) {
       actions.append(actionButton('Trust…', 'trust', { primary: true, describe: `Trust ${name}` }));
     }
-    // A disabled tool's next step is Enable. Open appears once the tool is
-    // servable; a blocked tool's card and Details link directly to Plugins.
     const enable = !view.enabled && view.trusted && status !== 'invalid' && !legacy;
     if (enable) actions.append(actionButton('Enable', 'enable', { primary: true, describe: `Enable ${name}` }));
     if (view.ui_url && status === 'running') {
@@ -314,10 +332,15 @@ export function mountTools({
         attrs: { href: '/plugins', 'data-tool-action': 'review-plugins', 'aria-label': `Review plugins for ${name}` },
       }));
     }
-    if (view.has_settings && status !== 'invalid' && isCanonical) {
-      actions.append(actionButton('Settings', 'settings', { describe: `Settings for ${name}` }));
-    }
-    actions.append(actionButton('Details', 'details', { describe: `Details for ${name}` }));
+    const menu = rowMenu(`More actions for ${name}`, [
+      view.has_settings && status !== 'invalid' && isCanonical
+        ? { label: 'Settings', describe: `Settings for ${name}`, attrs: { 'data-tool-action': 'settings' } } : null,
+      status !== 'invalid' && view.trusted && view.enabled
+        ? { label: 'Disable', describe: `Disable ${name}`, attrs: { 'data-tool-action': 'disable' } } : null,
+      isCanonical && catalog.record('tool', view.id)
+        ? { label: 'Uninstall…', describe: `Uninstall ${name}`, danger: true, attrs: { 'data-tool-action': 'catalog-uninstall' } } : null,
+    ]);
+    if (menu) actions.append(menu);
     card.append(actions);
     return card;
   }
@@ -364,7 +387,7 @@ export function mountTools({
     const open = state.details;
     const current = open && keyedTools().find((entry) => entry.key === open.key);
     if (current && open.dialog.open) {
-      open.signature = state.signatures.get(open.key);
+      open.signature = state.rows.get(open.key)?.signature;
       open.body.replaceChildren(...detailsContent(current.view, current.isCanonical));
     }
   }
@@ -387,7 +410,7 @@ export function mountTools({
       if (state.details?.dialog === dialog) state.details = null;
     }, { once: true });
     document.body.append(dialog);
-    state.details = { dialog, body, id: view.id, key, signature: state.signatures.get(key) };
+    state.details = { dialog, body, id: view.id, key, signature: state.rows.get(key)?.signature };
     showModal(dialog);
     close.focus();
   }
@@ -424,21 +447,32 @@ export function mountTools({
       retry);
   }
 
+  // Search and the chip both narrow by hiding rows; nothing is rebuilt.
   function applyFilter() {
     const tokens = tokensOf(state.query);
+    const counts = { all: state.tools.length, attention: 0, ready: 0, disabled: 0 };
     let visible = 0;
     for (const { key, view } of keyedTools()) {
-      const card = state.cards.get(key);
+      const attention = needsAttention(view);
+      const chip = chipOf(view);
+      if (attention) counts.attention += 1;
+      if (chip) counts[chip] += 1;
+      const card = state.rows.get(key)?.node;
       if (!card) continue;
-      card.hidden = !matches(view, tokens);
-      if (!card.hidden) visible += 1;
+      const { filter } = toolbar.state;
+      const show = matches(view, tokens) && (filter === 'all' || (filter === 'attention' ? attention : chip === filter));
+      if (card.hidden === show) card.hidden = !show;
+      if (show) visible += 1;
     }
+    toolbar.setCounts(counts);
+    toolbar.setSummary(visible, state.tools.length);
+    toolbar.element.hidden = state.tools.length === 0;
     let empty = root.querySelector(':scope > .no-results');
     const showEmpty = state.tools.length > 0 && visible === 0;
     if (showEmpty && !empty) {
       empty = el('div', { className: 'no-results' },
         el('h2', { text: 'No matching tools' }),
-        el('p', { text: 'Try fewer words, an author, or a status such as ready.' }));
+        el('p', { text: tokens.length ? 'Try fewer words, an author, or a status such as ready.' : 'Nothing in this view. Choose All to see every tool.' }));
       root.append(empty);
     } else if (!showEmpty) {
       empty?.remove();
@@ -446,55 +480,40 @@ export function mountTools({
     if (tokens.length) announce(`${visible} of ${state.tools.length} tools match`);
   }
 
-  // Replaces only cards whose view changed, keeping keyboard focus on the
-  // same control when its card is rebuilt.
+  function sorted(entries) {
+    const name = (entry) => entry.view.name || entry.view.id;
+    const compare = (a, b) => byName(name(a), name(b)) || byName(a.key, b.key);
+    if (toolbar.state.sort === 'name') return [...entries].sort(compare);
+    return [...entries].sort((a, b) => Number(needsAttention(b.view)) - Number(needsAttention(a.view)) || compare(a, b));
+  }
+
+  // Rebuilds only rows whose view changed (focus stays on the same control),
+  // then moves rows into the chosen order.
   function render() {
+    if (!state.loaded) return;
     if (state.tools.length === 0) {
-      state.cards.clear();
-      state.signatures.clear();
+      for (const { node } of state.rows.values()) node.remove();
+      state.rows.clear();
       state.details?.dialog.close();
+      toolbar.element.hidden = true;
       if (!root.querySelector(':scope > .empty-state')) root.replaceChildren(emptyState());
       return;
     }
     root.querySelector(':scope > .empty-state')?.remove();
     banner.remove();
-    const entries = keyedTools();
-    const seen = new Set();
-    let previous = null;
-    for (const { key, view, isCanonical } of entries) {
-      seen.add(key);
-      const signature = JSON.stringify([view, isCanonical && Boolean(catalog.record('tool', view.id))]);
-      let card = state.cards.get(key);
-      if (!card || (state.signatures.get(key) !== signature && !state.pending.has(view.id))) {
-        const next = renderCard(view, key, isCanonical);
-        if (card) {
-          const focused = card.contains(document.activeElement)
-            ? (document.activeElement.dataset.toolAction ?? document.activeElement.getAttribute('href'))
-            : null;
-          card.replaceWith(next);
-          if (focused) {
-            next.querySelector(`[data-tool-action="${CSS.escape(focused)}"], [href="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
-          }
-        }
-        card = next;
-        state.cards.set(key, card);
-        state.signatures.set(key, signature);
-      }
-      const expected = previous ? previous.nextElementSibling : root.firstElementChild;
-      if (expected !== card) root.insertBefore(card, expected);
-      previous = card;
-    }
-    for (const [key, card] of state.cards) {
-      if (seen.has(key)) continue;
-      card.remove();
-      state.cards.delete(key);
-      state.signatures.delete(key);
-    }
+    const entries = sorted(keyedTools());
+    const nodes = syncRows(state.rows, entries.map(({ key, view, isCanonical }) => ({
+      key,
+      signature: JSON.stringify([view, isCanonical && Boolean(catalog.record('tool', view.id))]),
+      render: () => renderCard(view, key, isCanonical),
+    })), { keep: (key) => state.pending.has(entries.find((entry) => entry.key === key)?.view.id) });
+    arrange(root, nodes);
     applyFilter();
     const open = state.details;
     const current = open && entries.find((entry) => entry.key === open.key);
-    if (current && open.dialog.open && state.signatures.get(open.key) !== open.signature) {
-      open.signature = state.signatures.get(open.key);
+    const signature = current && state.rows.get(open.key)?.signature;
+    if (current && open.dialog.open && signature !== open.signature) {
+      open.signature = signature;
       open.body.replaceChildren(...detailsContent(current.view, current.isCanonical));
     } else if (open && !current) open.dialog.close();
   }
@@ -507,6 +526,7 @@ export function mountTools({
       state.loaded = true;
       setCount(state.tools.length);
       render();
+      window.dispatchEvent(new CustomEvent('vosu:tools-changed', { detail: state.tools }));
     } catch (error) {
       if (!state.loaded) {
         root.replaceChildren(errorState(error));
@@ -515,7 +535,7 @@ export function mountTools({
       }
       // Keep the last known cards; the next poll retries.
       banner.textContent = `Lost contact with vosu · retrying (${errorText(error)})`;
-      if (!banner.isConnected) root.prepend(banner);
+      if (root.firstElementChild !== banner) root.prepend(banner);
     } finally {
       if (state.loaded) root.setAttribute('aria-busy', 'false');
     }
