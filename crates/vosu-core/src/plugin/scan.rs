@@ -22,7 +22,7 @@
 //! that resolves a module root/scope ("resolved by the host at read time",
 //! `docs/v2/plugin-abi.md` §6.3) rather than caching one across requests.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
@@ -458,25 +458,60 @@ pub struct ScanWorkerPool {
 /// every job (the usual one-plan-at-a-time plugin) allocates none per job.
 const SPARE_QUEUES: usize = 8;
 
+enum PoolTask {
+    Closure(Job),
+    #[cfg(any(target_os = "linux", windows))]
+    BrokerSync(super::host_services::BrokerSyncTask),
+}
+
+impl PoolTask {
+    fn run(self) {
+        match self {
+            Self::Closure(job) => job(),
+            #[cfg(any(target_os = "linux", windows))]
+            Self::BrokerSync(task) => task.run(),
+        }
+    }
+}
+
+struct KeyQueue {
+    key: u64,
+    first: (u64, PoolTask),
+    rest: VecDeque<(u64, PoolTask)>,
+}
+
 #[derive(Default)]
 struct PoolState {
-    queues: HashMap<u64, VecDeque<(u64, Job)>>,
-    /// Keys with at least one queued job, in round-robin service order.
-    /// A key appears at most once: pushed back onto the end when its
-    /// sub-queue is still non-empty after a worker takes one job from it.
-    ready: VecDeque<u64>,
-    /// At most [`SPARE_QUEUES`] empty sub-queues with their capacity.
-    spare: Vec<VecDeque<(u64, Job)>>,
+    /// Non-empty per-key sub-queues in round-robin service order. Each active
+    /// key appears at most once: moved to the back while its `rest` is
+    /// non-empty, or retired immediately when drained.
+    ready: VecDeque<KeyQueue>,
+    /// At most [`SPARE_QUEUES`] empty `rest` buffers kept with their capacity.
+    spare: Vec<VecDeque<(u64, PoolTask)>>,
     closed: bool,
 }
 
 impl PoolState {
-    /// Drops `key`'s now-empty sub-queue, keeping its buffer as a spare.
-    fn retire_queue(&mut self, key: u64) {
-        if let Some(queue) = self.queues.remove(&key)
-            && self.spare.len() < SPARE_QUEUES
-        {
-            self.spare.push(queue);
+    fn enqueue(&mut self, key: u64, id: u64, task: PoolTask) {
+        if let Some(entry) = self.ready.iter_mut().find(|entry| entry.key == key) {
+            if entry.rest.capacity() == 0
+                && let Some(spare) = self.spare.pop()
+            {
+                entry.rest = spare;
+            }
+            entry.rest.push_back((id, task));
+        } else {
+            self.ready.push_back(KeyQueue {
+                key,
+                first: (id, task),
+                rest: VecDeque::new(),
+            });
+        }
+    }
+
+    fn recycle_rest(&mut self, rest: VecDeque<(u64, PoolTask)>) {
+        if rest.capacity() > 0 && self.spare.len() < SPARE_QUEUES {
+            self.spare.push(rest);
         }
     }
 }
@@ -487,27 +522,25 @@ struct PoolInner {
     /// F1: assigns each queued job its own [`Self::submit`]-returned
     /// ticket, unique for the pool's whole lifetime (never reused, so a
     /// stale ticket from an already-run or already-cancelled job can
-    /// never collide with, and wrongly cancel, a later one).
+    /// never collide with, and wrongly cancel, a later one). Starts at 1 so
+    /// ticket 0 is reserved for non-cancellable broker SYNC tasks.
     next_job_id: AtomicU64,
 }
 
 fn worker_loop(inner: Arc<PoolInner>) {
     loop {
-        let job = {
+        let task = {
             let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
             loop {
-                if let Some(key) = state.ready.pop_front() {
-                    let queue = state
-                        .queues
-                        .get_mut(&key)
-                        .expect("a ready key always has a non-empty queue");
-                    let (_id, job) = queue.pop_front().expect("ready implies a queued job");
-                    if queue.is_empty() {
-                        state.retire_queue(key);
+                if let Some(mut entry) = state.ready.pop_front() {
+                    let (_id, task) = entry.first;
+                    if let Some(next) = entry.rest.pop_front() {
+                        entry.first = next;
+                        state.ready.push_back(entry);
                     } else {
-                        state.ready.push_back(key);
+                        state.recycle_rest(entry.rest);
                     }
-                    break Some(job);
+                    break Some(task);
                 }
                 if state.closed {
                     break None;
@@ -518,8 +551,8 @@ fn worker_loop(inner: Arc<PoolInner>) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        match job {
-            Some(job) => job(),
+        match task {
+            Some(task) => task.run(),
             None => break,
         }
     }
@@ -531,7 +564,7 @@ impl ScanWorkerPool {
         let inner = Arc::new(PoolInner {
             state: Mutex::new(PoolState::default()),
             not_empty: Condvar::new(),
-            next_job_id: AtomicU64::new(0),
+            next_job_id: AtomicU64::new(1),
         });
         let workers = (0..worker_count.max(1))
             .map(|_| {
@@ -554,28 +587,30 @@ impl ScanWorkerPool {
     /// [`Self::submit`] for a job that is already boxed, without boxing it
     /// again.
     pub fn submit_boxed(&self, key: u64, job: Job) -> u64 {
+        let id = self.inner.next_job_id.fetch_add(1, Ordering::Relaxed);
         let mut state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let id = self.inner.next_job_id.fetch_add(1, Ordering::Relaxed);
-        let PoolState {
-            queues,
-            ready,
-            spare,
-            ..
-        } = &mut *state;
-        let queue = queues
-            .entry(key)
-            .or_insert_with(|| spare.pop().unwrap_or_default());
-        queue.push_back((id, job));
-        if queue.len() == 1 {
-            ready.push_back(key);
-        }
+        state.enqueue(key, id, PoolTask::Closure(job));
         drop(state);
         self.inner.not_empty.notify_one();
         id
+    }
+
+    /// Queues an inline broker `SYNC` task without boxing or allocating a
+    /// cancellation ticket.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn submit_broker_sync(&self, key: u64, task: super::host_services::BrokerSyncTask) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.enqueue(key, 0, PoolTask::BrokerSync(task));
+        drop(state);
+        self.inner.not_empty.notify_one();
     }
 
     /// F1: removes `ticket`'s job from `key`'s own sub-queue if a worker
@@ -585,26 +620,30 @@ impl ScanWorkerPool {
     /// remove, and the job's own `is_cancelled`/gate-take check (the
     /// caller's own admission bookkeeping) still skips its real work.
     pub fn cancel(&self, key: u64, ticket: u64) -> bool {
+        if ticket == 0 {
+            return false;
+        }
         let mut state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Some(queue) = state.queues.get_mut(&key) else {
+        let Some(pos) = state.ready.iter().position(|entry| entry.key == key) else {
             return false;
         };
-        let before = queue.len();
-        queue.retain(|(id, _)| *id != ticket);
-        let removed = queue.len() != before;
-        if removed && queue.is_empty() {
-            // Mirrors `worker_loop`'s own bookkeeping: an empty sub-queue
-            // is never left in `queues`, and its key is never left in
-            // `ready` either, or a later worker's `expect` above would
-            // panic finding a `ready` key with no queue behind it.
-            state.retire_queue(key);
-            state.ready.retain(|&ready_key| ready_key != key);
+        let entry = &mut state.ready[pos];
+        if entry.first.0 == ticket {
+            if let Some(next) = entry.rest.pop_front() {
+                entry.first = next;
+            } else {
+                let removed = state.ready.remove(pos).expect("pos is in bounds");
+                state.recycle_rest(removed.rest);
+            }
+            return true;
         }
-        removed
+        let before = entry.rest.len();
+        entry.rest.retain(|(id, _)| *id != ticket);
+        entry.rest.len() != before
     }
 }
 
@@ -617,9 +656,10 @@ impl ScanWorkerPool {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .queues
-            .get(&key)
-            .map_or(0, VecDeque::len)
+            .ready
+            .iter()
+            .find(|entry| entry.key == key)
+            .map_or(0, |entry| 1 + entry.rest.len())
     }
 }
 

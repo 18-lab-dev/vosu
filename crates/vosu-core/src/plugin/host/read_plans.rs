@@ -71,7 +71,7 @@ use std::time::{Duration, Instant};
 use vosu_plugin_api::memory::{MemoryError, ProcessBitness, ProcessMemory};
 use vosu_plugin_api::{Message, ReadPlanCancel, ReadPlanSubmit, vosu_opcode, vosu_status};
 
-use super::super::dispatch::OwnedMessage;
+use super::super::dispatch::{DispatchTarget, OwnedMessage};
 use super::super::outbox::SlotClass;
 use super::super::read_plan::{
     self, DispatchThreadScope, ModuleResolver, OutstandingPlans, SyncReadPlanError,
@@ -623,12 +623,13 @@ impl PluginHost {
 
     /// Thread-local successful ownership/memory resolution, revoked by the
     /// registry's epoch on detach/decline and bypassed during instance teardown.
+    #[cfg(test)]
     fn sync_session_memory(
         &self,
         instance: PluginInstanceId,
         handle: SessionHandle,
     ) -> Result<Arc<SessionMemory>, vosu_status> {
-        sync_cache::resolve(self, instance, handle)
+        sync_cache::resolve(self, instance, handle).map(|resolved| resolved.memory)
     }
 
     /// `VOSU_OP_READ_PLAN_SUBMIT` without `VOSU_READ_PLAN_SYNC` set (an
@@ -727,10 +728,12 @@ impl PluginHost {
             vosu_plugin_internal::read_plan_profile::Phase::SessionMemory,
         );
         let handle = SessionHandle(plan.handle());
-        let memory = match self.sync_session_memory(instance, handle) {
-            Ok(memory) => memory,
+        let resolved = match sync_cache::resolve(self, instance, handle) {
+            Ok(resolved) => resolved,
             Err(status) => return status,
         };
+        let memory = resolved.memory;
+        let cached_target = resolved.target;
         drop(session_profile);
         let modules = CachingModuleResolver { memory: &memory };
         let budget = self.read_plan_deadline();
@@ -748,7 +751,7 @@ impl PluginHost {
             let _delivery_profile = vosu_plugin_internal::read_plan_profile::Span::new(
                 vosu_plugin_internal::read_plan_profile::Phase::ResultDelivery,
             );
-            self.deliver_sync_result_raw(instance, &buf)
+            self.deliver_sync_result_raw(instance, cached_target, &buf)
         })
     }
 
@@ -774,16 +777,29 @@ impl PluginHost {
     /// instead of the on-dispatch-thread refusal
     /// (`include/vosu_plugin.h:396-399`) firing first, and the root
     /// `panic = "abort"` profile would abort the whole process.
-    fn deliver_sync_result_raw(&self, instance: PluginInstanceId, payload: &[u8]) -> vosu_status {
-        let target = self
-            .instances
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .get(&instance)
-            .and_then(|slot| match slot {
-                InstanceSlot::Live(entry) => Some(entry.instance.dispatch_target()),
-                InstanceSlot::Creating { .. } | InstanceSlot::Destroying { .. } => None,
-            });
+    fn deliver_sync_result_raw(
+        &self,
+        instance: PluginInstanceId,
+        cached_target: Option<(DispatchTarget, u64)>,
+        payload: &[u8],
+    ) -> vosu_status {
+        let target = match cached_target {
+            Some((target, topo_gen))
+                if !self.shutting_down.load(Ordering::Acquire)
+                    && self.topology_generation.load(Ordering::Acquire) == topo_gen =>
+            {
+                Some(target)
+            }
+            _ => self
+                .instances
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .get(&instance)
+                .and_then(|slot| match slot {
+                    InstanceSlot::Live(entry) => Some(entry.instance.dispatch_target()),
+                    InstanceSlot::Creating { .. } | InstanceSlot::Destroying { .. } => None,
+                }),
+        };
         let Some(target) = target else {
             // P3: the instance tore down between this submission
             // arriving and its result finishing executing. The

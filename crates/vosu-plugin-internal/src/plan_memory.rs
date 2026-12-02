@@ -27,28 +27,50 @@ use vosu_plugin_api::{
     vosu_read_result_flat, vosu_read_result_kind, vosu_session_id, vosu_status,
 };
 
-thread_local! {
+/// Combined per-thread dispatch and synchronous-plan state in one `Cell` so
+/// `read_flat` and `intercept_raw` touch a single TLS slot.
+#[derive(Clone, Copy)]
+struct SyncState {
     /// Set for the duration of an ordinary (non-synchronous) dispatch call
     /// on this thread, by this crate's dispatch glue (`crate::glue`).
-    pub(crate) static ON_DISPATCH_THREAD: Cell<bool> = const { Cell::new(false) };
+    on_dispatch_thread: bool,
     /// The plan this thread is waiting on a synchronous result for, if any.
-    /// Shared by [`PlanMemory::read`] and [`PlanMemory::read_flat`]: both
-    /// expect at most one outstanding synchronous plan per thread at a
-    /// time, and [`intercept_raw`] checks it for both.
-    static EXPECTING_PLAN: Cell<Option<u64>> = const { Cell::new(None) };
-    /// Where the dispatch glue stashes that result once it arrives,
-    /// instead of forwarding it to the plugin's own `on_message`.
-    /// [`PlanMemory::read`]'s own (allocating) slot.
+    expecting_plan: Option<u64>,
+    /// [`PlanMemory::read_flat`]'s raw target buffer pointer (`null` when not
+    /// in `read_flat`), valid only for the duration of one `send_flat` call.
+    raw_target: *mut Vec<u8>,
+    /// Whether [`intercept_raw`] matched and filled `raw_target`.
+    raw_present: bool,
+    /// Validated result header fields recorded by [`intercept_raw`] so
+    /// `read_flat` does not re-parse the header after `send_flat` returns.
+    results_offset: u32,
+    result_count: u32,
+}
+
+impl SyncState {
+    const EMPTY: Self = Self {
+        on_dispatch_thread: false,
+        expecting_plan: None,
+        raw_target: std::ptr::null_mut(),
+        raw_present: false,
+        results_offset: 0,
+        result_count: 0,
+    };
+}
+
+thread_local! {
+    static SYNC_STATE: Cell<SyncState> = const { Cell::new(SyncState::EMPTY) };
+    /// Where the dispatch glue stashes a [`PlanMemory::read`] (allocating)
+    /// result once it arrives, instead of forwarding it to `on_message`.
     static SYNC_SLOT: Cell<Option<ReadPlanResult>> = const { Cell::new(None) };
-    /// [`PlanMemory::read_flat`]'s own zero-allocation counterpart of
-    /// `SYNC_SLOT`: a raw pointer at the caller's own
-    /// `SyncReadBuffers::result`, valid only for the duration of one
-    /// `read_flat` call on this thread (set just before, cleared again
-    /// just after, the reentrant `send_flat` call it wraps).
-    static SYNC_RAW_TARGET: Cell<Option<*mut Vec<u8>>> = const { Cell::new(None) };
-    /// Whether [`intercept_raw`] found a match and filled `SYNC_RAW_TARGET`
-    /// during the current `read_flat` call.
-    static SYNC_RAW_PRESENT: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn set_on_dispatch_thread(on: bool) {
+    SYNC_STATE.with(|cell| {
+        let mut state = cell.get();
+        state.on_dispatch_thread = on;
+        cell.set(state);
+    });
 }
 
 /// Called by this crate's dispatch glue (`crate::glue`) for every
@@ -57,32 +79,29 @@ thread_local! {
 /// `vosu_read_plan_result_header` (a `Copy` struct read, no allocation)
 /// and reports "not mine" (`None`, so the ordinary decode-and-forward path
 /// runs and the plugin's own `on_message` sees it) unless it matches this
-/// thread's outstanding synchronous plan (`EXPECTING_PLAN`).
+/// thread's outstanding synchronous plan.
 ///
-/// A match for [`PlanMemory::read_flat`] (a target buffer is waiting in
-/// `SYNC_RAW_TARGET`) is validated exactly as `Message::decode` would
-/// (`validate_flags`, `validate_read_plan_result` — both allocation-free)
-/// before anything is copied into that target: a `HostServices`
-/// implementation is a public, safe trait a test double (or a misbehaving
-/// external host) can feed anything to, and `FlatReadResults::get`'s own
-/// unchecked pointer arithmetic depends on this buffer already being
-/// well-formed. A match for an ordinary [`PlanMemory::read`] call (no
-/// target buffer) is decoded with `Message::decode`, the same validation
-/// the ordinary dispatch path applies, and stashed in `SYNC_SLOT`; only
-/// that call's own result is ever decoded here, never an unrelated one.
+/// A match for [`PlanMemory::read_flat`] (non-null `raw_target`) is validated
+/// exactly as `Message::decode` would (`validate_flags`,
+/// `validate_read_plan_result` — both allocation-free) before anything is
+/// copied into that target: a `HostServices` implementation is a public, safe
+/// trait a test double (or a misbehaving external host) can feed anything to,
+/// and `FlatReadResults::get`'s own unchecked pointer arithmetic depends on
+/// this buffer already being well-formed. A match for an ordinary
+/// [`PlanMemory::read`] call (null `raw_target`) is decoded with
+/// `Message::decode` and stashed in `SYNC_SLOT`; only that call's own result
+/// is ever decoded here, never an unrelated one.
 ///
 /// Returns `None` ("not mine"), `Some(VOSU_OK)` (matched and stored), or
-/// `Some(VOSU_ERR_INVALID_ARGUMENT)` (matched this plan but failed
-/// validation — never stored, so [`SYNC_RAW_TARGET`]/[`SYNC_RAW_PRESENT`]/
-/// `SYNC_SLOT` are left exactly as both read paths already handle for "no
-/// result").
+/// `Some(VOSU_ERR_INVALID_ARGUMENT)` (matched this plan but failed validation).
 pub(crate) fn intercept_raw(payload: &[u8], flags: u32) -> Option<vosu_status> {
-    let expected = EXPECTING_PLAN.with(Cell::get)?;
+    let mut state = SYNC_STATE.with(Cell::get);
+    let expected = state.expecting_plan?;
     let header: vosu_read_plan_result_header = read_flat_header(payload).ok()?;
     if header.plan != expected {
         return None;
     }
-    let Some(target) = SYNC_RAW_TARGET.with(Cell::get) else {
+    if state.raw_target.is_null() {
         return Some(
             match Message::decode(vosu_opcode::VOSU_OP_READ_PLAN_RESULT, flags, payload) {
                 Ok(Message::ReadPlanResult(result)) => {
@@ -92,7 +111,7 @@ pub(crate) fn intercept_raw(payload: &[u8], flags: u32) -> Option<vosu_status> {
                 _ => vosu_status::VOSU_ERR_INVALID_ARGUMENT,
             },
         );
-    };
+    }
     // This message is unambiguously meant for this thread's `read_flat`
     // call now (the plan id matched); validate it before trusting
     // anything past the header.
@@ -101,15 +120,17 @@ pub(crate) fn intercept_raw(payload: &[u8], flags: u32) -> Option<vosu_status> {
     {
         return Some(vosu_status::VOSU_ERR_INVALID_ARGUMENT);
     }
-    // SAFETY: `target` was set by this same thread's own `read_flat` stack
-    // frame (`SYNC_RAW_TARGET`'s own doc comment), for the duration of
-    // this reentrant call only, and cleared again before that frame
-    // returns — this function only ever runs reentrant inside that one
-    // window, on this very thread.
-    let buf = unsafe { &mut *target };
+    // SAFETY: `raw_target` was set by this same thread's own `read_flat` stack
+    // frame for the duration of this reentrant call only, and cleared again
+    // before that frame returns — this function only ever runs reentrant
+    // inside that one window, on this very thread.
+    let buf = unsafe { &mut *state.raw_target };
     buf.clear();
     buf.extend_from_slice(payload);
-    SYNC_RAW_PRESENT.with(|present| present.set(true));
+    state.raw_present = true;
+    state.results_offset = header.results_offset;
+    state.result_count = header.result_count;
+    SYNC_STATE.with(|cell| cell.set(state));
     Some(vosu_status::VOSU_OK)
 }
 
@@ -152,24 +173,16 @@ impl PlanMemory {
         root: PlanBase,
         stages: Vec<Stage>,
     ) -> Result<ReadPlanResult, PlanMemoryError> {
-        if ON_DISPATCH_THREAD.with(Cell::get) {
+        let mut state = SYNC_STATE.with(Cell::get);
+        if state.on_dispatch_thread {
             return Err(PlanMemoryError::OnDispatchThread);
         }
-        EXPECTING_PLAN.with(|cell| cell.set(Some(plan)));
+        // P2 (F4 review): defensively clear `raw_target` as well as setting
+        // `expecting_plan` so a stale raw target can never capture this call.
+        state.expecting_plan = Some(plan);
+        state.raw_target = std::ptr::null_mut();
+        SYNC_STATE.with(|cell| cell.set(state));
         SYNC_SLOT.with(|slot| slot.set(None));
-        // P2 (F4 review): a prior `read_flat` call on this thread whose
-        // `host.send_flat` panicked, caught elsewhere, could otherwise
-        // leave `SYNC_RAW_TARGET` pointing at a `SyncReadBuffers::result`
-        // that may since have been dropped or reused. The generated
-        // dispatch glue always tries the raw path first for every
-        // `VOSU_OP_READ_PLAN_RESULT` (`crate::glue`), whichever
-        // of `read`/`read_flat` this thread is actually running, so a
-        // stale `Some` here would make `intercept_raw` treat this call's
-        // own result as "mine" too and write through that dangling
-        // pointer. `read_flat`'s own `SyncRawGuard` now keeps this clear
-        // on its own exit paths, including unwind; this reset is this
-        // function's own defense regardless of whether that guard ran.
-        SYNC_RAW_TARGET.with(|cell| cell.set(None));
         // The one sanctioned synchronous submission (M5): a `sync` plan sent
         // any other way would reach `on_message` like any other message,
         // which §6.3 says never happens.
@@ -183,7 +196,11 @@ impl PlanMemory {
             }),
             0,
         );
-        EXPECTING_PLAN.with(|cell| cell.set(None));
+        SYNC_STATE.with(|cell| {
+            let mut state = cell.get();
+            state.expecting_plan = None;
+            cell.set(state);
+        });
         if status != vosu_status::VOSU_OK {
             return Err(PlanMemoryError::Rejected(status));
         }
@@ -213,7 +230,8 @@ impl PlanMemory {
         stages: &[StageRef<'_>],
         buffers: &'b mut SyncReadBuffers,
     ) -> Result<FlatReadResults<'b>, PlanMemoryError> {
-        if ON_DISPATCH_THREAD.with(Cell::get) {
+        let mut state = SYNC_STATE.with(Cell::get);
+        if state.on_dispatch_thread {
             return Err(PlanMemoryError::OnDispatchThread);
         }
         {
@@ -222,63 +240,67 @@ impl PlanMemory {
             encode_read_plan_submit_into(&mut buffers.submit, plan, handle, &root, stages);
         }
 
-        EXPECTING_PLAN.with(|cell| cell.set(Some(plan)));
-        SYNC_RAW_PRESENT.with(|present| present.set(false));
+        state.expecting_plan = Some(plan);
+        state.raw_present = false;
         // SAFETY: this raw pointer is used only by `intercept_raw`,
         // reentrant on this very thread inside the `send_flat` call right
         // below, and is cleared again before this function returns, on
         // every exit path including an unwind caught elsewhere
-        // (`SyncRawGuard`, constructed right after this) —
-        // `SYNC_RAW_TARGET`'s own doc comment.
-        SYNC_RAW_TARGET.with(|cell| cell.set(Some(&raw mut buffers.result)));
-        // P2 (F4 review): `host` is a public, safe trait; if
-        // `send_flat` panics and the unwind is caught elsewhere instead of
-        // propagating out of this process, this guard's `Drop` still
-        // clears `EXPECTING_PLAN`/`SYNC_RAW_TARGET` before this stack
-        // frame is gone — without it, `SYNC_RAW_TARGET` would keep
-        // pointing at this call's own `buffers.result` after `buffers`
-        // may since have been dropped or reused, and the next matching
-        // `VOSU_OP_READ_PLAN_RESULT` on this thread would write through
-        // that dangling pointer from `intercept_raw` (UB from safe code).
-        let _guard = SyncRawGuard;
+        // (`SyncRawGuard`, constructed right after this).
+        state.raw_target = &raw mut buffers.result;
+        SYNC_STATE.with(|cell| cell.set(state));
+        let guard = SyncRawGuard;
         let status = host.send_flat(
             vosu_opcode::VOSU_OP_READ_PLAN_SUBMIT,
             vosu_plugin_api::VOSU_READ_PLAN_SYNC,
             0,
             &buffers.submit,
         );
-        drop(_guard);
+        let after = guard.finish();
 
         if status != vosu_status::VOSU_OK {
             return Err(PlanMemoryError::Rejected(status));
         }
-        if !SYNC_RAW_PRESENT.with(Cell::get) {
+        if !after.raw_present {
             return Err(PlanMemoryError::NoResult);
         }
-        let header: vosu_read_plan_result_header =
-            read_flat_header(&buffers.result).map_err(|_| PlanMemoryError::NoResult)?;
         Ok(FlatReadResults {
             buffer: &buffers.result,
-            results_offset: header.results_offset,
-            count: header.result_count as usize,
+            results_offset: after.results_offset,
+            count: after.result_count as usize,
         })
     }
 }
 
-/// Clears [`EXPECTING_PLAN`]/[`SYNC_RAW_TARGET`] when dropped, including
-/// on unwind (F4 review, P2): `host.send_flat` is a call into a public,
-/// safe, overridable trait method, so [`PlanMemory::read_flat`] cannot
-/// assume it never panics. Without this, a panic caught above
-/// `read_flat`'s own stack frame would leave `SYNC_RAW_TARGET` holding a
-/// raw pointer at a `SyncReadBuffers::result` that may since have been
-/// dropped or reused — the next matching `VOSU_OP_READ_PLAN_RESULT` on
-/// this thread would then make `intercept_raw` write through it.
+/// Clears `expecting_plan` and `raw_target` when dropped, including on unwind
+/// (F4 review, P2): `host.send_flat` is a call into a public, safe, overridable
+/// trait method, so [`PlanMemory::read_flat`] cannot assume it never panics.
 struct SyncRawGuard;
+
+impl SyncRawGuard {
+    /// Normal exit path: clears `expecting_plan`/`raw_target` and returns the
+    /// post-call state in a single TLS access without running `Drop`.
+    fn finish(self) -> SyncState {
+        std::mem::forget(self);
+        SYNC_STATE.with(|cell| {
+            let mut state = cell.get();
+            let snapshot = state;
+            state.expecting_plan = None;
+            state.raw_target = std::ptr::null_mut();
+            cell.set(state);
+            snapshot
+        })
+    }
+}
 
 impl Drop for SyncRawGuard {
     fn drop(&mut self) {
-        EXPECTING_PLAN.with(|cell| cell.set(None));
-        SYNC_RAW_TARGET.with(|cell| cell.set(None));
+        SYNC_STATE.with(|cell| {
+            let mut state = cell.get();
+            state.expecting_plan = None;
+            state.raw_target = std::ptr::null_mut();
+            cell.set(state);
+        });
     }
 }
 

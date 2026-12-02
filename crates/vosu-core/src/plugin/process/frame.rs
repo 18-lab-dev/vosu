@@ -8,7 +8,6 @@
 //! a bounded local snapshot, and every length in it is checked against the
 //! universal 1 MiB cap before anything is allocated or indexed.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use vosu_plugin_api::{
@@ -191,40 +190,67 @@ pub enum RequestKind {
 /// - The child opens an entry when it reserves a waiter, before writing,
 ///   and closes it on the reply or a release; its policy reads the kind to
 ///   pair `STATUS` and `REPLY_NEXT` with the request they answer.
+#[derive(Debug)]
+struct LedgerTable {
+    len: usize,
+    entries: [(u64, RequestKind); MAX_REQUESTS],
+}
+
+impl Default for LedgerTable {
+    fn default() -> Self {
+        Self {
+            len: 0,
+            entries: [(0, RequestKind::Status); MAX_REQUESTS],
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Ledger {
-    live: Mutex<HashMap<u64, RequestKind>>,
+    live: Mutex<LedgerTable>,
 }
 
 impl Ledger {
-    fn lock(&self) -> MutexGuard<'_, HashMap<u64, RequestKind>> {
-        // Every critical section is one map operation: a panicking holder
-        // cannot leave it half-updated.
+    fn lock(&self) -> MutexGuard<'_, LedgerTable> {
+        // Every critical section is one bounded table update: a panicking
+        // holder cannot leave it half-updated.
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Opens `id`. False when [`MAX_REQUESTS`] are already live or `id` is.
     pub fn open(&self, id: u64, kind: RequestKind) -> bool {
         let mut live = self.lock();
-        if live.len() >= MAX_REQUESTS || live.contains_key(&id) {
+        let len = live.len;
+        if len >= MAX_REQUESTS || live.entries[..len].iter().any(|&(k, _)| k == id) {
             return false;
         }
-        live.insert(id, kind);
+        live.entries[len] = (id, kind);
+        live.len = len + 1;
         true
     }
 
     /// The live request `id`'s kind; `None` for an unknown or closed id.
     pub fn kind(&self, id: u64) -> Option<RequestKind> {
-        self.lock().get(&id).copied()
+        let live = self.lock();
+        live.entries[..live.len]
+            .iter()
+            .find_map(|&(k, kind)| (k == id).then_some(kind))
     }
 
     /// Closes `id`, returning its kind if it was live.
     pub fn close(&self, id: u64) -> Option<RequestKind> {
-        self.lock().remove(&id)
+        let mut live = self.lock();
+        let len = live.len;
+        let pos = live.entries[..len].iter().position(|&(k, _)| k == id)?;
+        let kind = live.entries[pos].1;
+        let last = len - 1;
+        live.entries[pos] = live.entries[last];
+        live.len = last;
+        Some(kind)
     }
 
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().len
     }
 
     pub fn is_empty(&self) -> bool {

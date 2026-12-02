@@ -55,6 +55,7 @@ use crate::plugin::error::HostError;
 use crate::plugin::execution::ProcessLauncher;
 use crate::plugin::execution::{ProcessEndpoint, ProcessLaunch};
 
+pub(crate) use ingress::SyncTask;
 pub use platform::LaunchTarget;
 
 /// From spawn (Linux) or resume (Windows) to `READY` (A5.8), for a library

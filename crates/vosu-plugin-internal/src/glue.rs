@@ -19,7 +19,7 @@ use vosu_plugin_api::{
     ConcurrentPlugin, Plugin, vosu_message, vosu_opcode, vosu_plugin_vtable, vosu_status,
 };
 
-use crate::plan_memory::{ON_DISPATCH_THREAD, intercept_raw};
+use crate::plan_memory::{intercept_raw, set_on_dispatch_thread};
 
 type DispatchFn = unsafe extern "C" fn(*mut c_void, *const vosu_message) -> u32;
 
@@ -70,13 +70,13 @@ fn dispatch_intercepting(
     let Some(inner) = inner else {
         return vosu_status::VOSU_ERR_UNSUPPORTED as u32;
     };
-    ON_DISPATCH_THREAD.with(|cell| cell.set(true));
+    set_on_dispatch_thread(true);
     // SAFETY: `inner` is the SDK glue's `dispatch` for the very plugin type
     // whose `create` produced `plugin_ctx` (both come from the same
     // `__vtable_for_*::<T>()`), and `plugin_ctx`/`message` are forwarded
     // unchanged under the host's own `dispatch` contract.
     let status = unsafe { inner(plugin_ctx, message) };
-    ON_DISPATCH_THREAD.with(|cell| cell.set(false));
+    set_on_dispatch_thread(false);
     status
 }
 

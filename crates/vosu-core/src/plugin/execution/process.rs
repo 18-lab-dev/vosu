@@ -165,14 +165,12 @@ impl PluginIngress {
         host_services::route_message(self.handler.as_ref(), self.instance, message)
     }
 
-    /// Queues `job` on the host's bounded broker workers under this
-    /// instance ([`PluginHostHandler::submit_broker_work`]); `Err` returns
-    /// it unrun when the host has none.
-    pub(crate) fn submit_broker_work(
-        &self,
-        job: host_services::BrokerJob,
-    ) -> Result<(), host_services::BrokerJob> {
-        self.handler.submit_broker_work(self.instance, job)
+    /// Queues an inline `SYNC` read-plan task on the host's bounded broker
+    /// workers under this instance ([`PluginHostHandler::submit_broker_sync`]);
+    /// returns `false` when the host has none.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn submit_broker_sync(&self, task: host_services::BrokerSyncTask) -> bool {
+        self.handler.submit_broker_sync(self.instance, task)
     }
 }
 

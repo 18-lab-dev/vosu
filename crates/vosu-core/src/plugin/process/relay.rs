@@ -34,10 +34,14 @@
 //! drains the delivery queue independently of the reader, each call under
 //! the dispatch-thread scope that refuses a reentrant `SYNC` submission.
 
+use std::cell::Cell;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use vosu_plugin_api::{Message, VOSU_READ_PLAN_SYNC, validate_flags, vosu_opcode, vosu_status};
+use vosu_plugin_api::{
+    Message, VOSU_READ_PLAN_MAX_BYTES, VOSU_READ_PLAN_SYNC, validate_flags, vosu_opcode,
+    vosu_status,
+};
 
 use super::admission::{Admission, Route, Settle, route};
 use super::channel::{AcknowledgedSendError, Closer, Receiver, Sender};
@@ -53,6 +57,13 @@ use crate::plugin::read_plan::{DispatchThreadScope, ValidatedPlan, on_dispatch_t
 pub(crate) const STATUS_BACKSTOP: Duration = Duration::from_secs(2);
 /// Dispatch workers under `concurrent_dispatch`.
 pub(crate) const CONCURRENT_WORKERS: usize = 4;
+
+thread_local! {
+    /// One bounded (<=64 KiB) recycled `SYNC` result buffer per submitting
+    /// thread, handed back to [`Waiters`] on the next reservation under its
+    /// existing lock hold so `dispatch_sync` needs no extra mutex round trip.
+    static SYNC_SPARE_BUF: Cell<Option<PayloadBuffer>> = const { Cell::new(None) };
+}
 
 /// What ends the plugin host when its channel is unusable: closes nothing
 /// itself (the relay already closed the channel) and, in production, never
@@ -171,7 +182,7 @@ impl Relay {
         if known == vosu_opcode::VOSU_OP_READ_PLAN_SUBMIT && flags & VOSU_READ_PLAN_SYNC != 0 {
             // The SDK check the in-process host applies to a SYNC plan:
             // structural validation, never an owned copy of its stages.
-            if !ValidatedPlan::new(payload, flags).is_ok_and(|plan| plan.root_name_is_utf8()) {
+            if !ValidatedPlan::validate_sync_prechecked(payload) {
                 return vosu_status::VOSU_ERR_INVALID_ARGUMENT;
             }
             // §6.3: a dispatch thread may never block on its own SYNC read.
@@ -216,10 +227,14 @@ impl Relay {
         settle: Settle,
         backstop: Duration,
     ) -> vosu_status {
+        let spare = SYNC_SPARE_BUF.with(Cell::take);
         let id = match self
             .sender
-            .reserve_and_send_acknowledged(header, payload, || self.waiters.reserve(kind, settle))
-        {
+            .reserve_and_send_acknowledged(header, payload, || {
+                self.waiters
+                    .reserve_with_spare(kind, settle, spare)
+                    .map_err(|(settle, _)| settle)
+            }) {
             Ok(id) => id,
             Err(AcknowledgedSendError::Refused(settle)) => {
                 // The documented overload status, before any write.
@@ -232,8 +247,7 @@ impl Relay {
                 return self.fail(EXIT_CHANNEL_LOST);
             }
         };
-        let deadline = Instant::now() + backstop;
-        match self.waiters.wait(id, deadline) {
+        match self.waiters.wait_for(id, backstop) {
             Ok(Reply::Status(status)) => status,
             Ok(Reply::Result { header, payload }) => self.dispatch_sync(header, payload),
             Err(code) => {
@@ -245,7 +259,7 @@ impl Relay {
 
     /// Dispatches an accepted `SYNC` plan's result on the submitting
     /// thread, as the in-process host does.
-    fn dispatch_sync(&self, header: FrameHeader, payload: PayloadBuffer) -> vosu_status {
+    fn dispatch_sync(&self, header: FrameHeader, mut payload: PayloadBuffer) -> vosu_status {
         let status = match self.target.get() {
             Some(target) => {
                 let _dispatch_thread = DispatchThreadScope::enter();
@@ -261,7 +275,12 @@ impl Relay {
             // `create` returned has no plugin to reach, as in-process.
             None => vosu_status::VOSU_ERR_NOT_READY,
         };
-        self.waiters.recycle(payload);
+        if payload.capacity_bytes() <= VOSU_READ_PLAN_MAX_BYTES as usize {
+            payload.fill(&[]);
+            if let Some(previous) = SYNC_SPARE_BUF.with(|cell| cell.replace(Some(payload))) {
+                self.waiters.recycle(previous);
+            }
+        }
         status
     }
 

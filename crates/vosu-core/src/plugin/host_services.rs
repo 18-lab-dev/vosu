@@ -79,10 +79,37 @@ pub trait PluginHostHandler: Send + Sync {
         let _ = instance;
         Err(job)
     }
+
+    /// Allocation-free `SYNC` submission hook for hosts backed directly by
+    /// [`super::scan::ScanWorkerPool`]; default forwards through
+    /// [`Self::submit_broker_work`] so test doubles only implementing that
+    /// method behave identically.
+    #[cfg(any(target_os = "linux", windows))]
+    #[doc(hidden)]
+    fn submit_broker_sync(&self, instance: PluginInstanceId, task: BrokerSyncTask) -> bool {
+        self.submit_broker_work(instance, Box::new(move || task.run()))
+            .is_ok()
+    }
 }
 
 /// One unit of work [`PluginHostHandler::submit_broker_work`] runs.
 pub type BrokerJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// One inline `SYNC` read-plan task queued without boxing.
+#[cfg(any(target_os = "linux", windows))]
+#[doc(hidden)]
+pub struct BrokerSyncTask(super::process::launcher::SyncTask);
+
+#[cfg(any(target_os = "linux", windows))]
+impl BrokerSyncTask {
+    pub(crate) fn new(task: super::process::launcher::SyncTask) -> Self {
+        Self(task)
+    }
+
+    pub(crate) fn run(self) {
+        self.0.run();
+    }
+}
 
 /// `host_ctx` passed to `create`: outlives the instance exactly as
 /// `vosu_plugin_vtable::create`'s doc comment requires, so

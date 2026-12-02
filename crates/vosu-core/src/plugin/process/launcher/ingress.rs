@@ -17,7 +17,7 @@
 //!   counted (§6.10 already drops records past its rate limit).
 //! - **broker** — each `VOSU_READ_PLAN_SYNC` submission is queued on the
 //!   host's bounded broker workers (M5 B0,
-//!   [`PluginIngress::submit_broker_work`]: the same fair pool asynchronous
+//!   [`PluginIngress::submit_broker_sync`]: the same fair pool asynchronous
 //!   plans and scans run on, this instance's own sub-queue), so a slow plan
 //!   delays neither ordinary traffic nor this reader. The worker runs the
 //!   host's own synchronous read-plan path, standing in for the child's
@@ -48,16 +48,20 @@
 
 use std::cell::Cell;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
-use vosu_plugin_api::vosu_status;
+use vosu_plugin_api::{VOSU_READ_PLAN_SYNC, vosu_opcode, vosu_status};
 
 use super::super::channel::Sender;
-use super::super::frame::{FrameHeader, Ledger, MAX_REQUESTS, RequestKind, control};
+#[cfg(test)]
+use super::super::frame::RequestKind;
+use super::super::frame::{FrameHeader, Ledger, MAX_REQUESTS, control};
 use super::super::ring::PayloadBuffer;
 use crate::plugin::execution::{MessageRef, PluginIngress};
+use crate::plugin::host_services::BrokerSyncTask;
 
 /// Queued bytes of unacknowledged `VOSU_OP_LOG_RECORD`s (A5 left this open;
 /// recorded in `plugin-abi.md` §7.6).
@@ -191,9 +195,35 @@ impl Deadlines {
     }
 
     fn remove(&mut self, entry: (Instant, u64)) {
-        if let Ok(index) = self.pending.binary_search(&entry) {
+        if self.pending.last() == Some(&entry) {
+            self.pending.pop();
+        } else if let Ok(index) = self.pending.binary_search(&entry) {
             self.pending.remove(index);
         }
+    }
+}
+
+/// One `SYNC` submission queued on the host's broker worker pool without
+/// heap-boxing a closure (`docs/v2/plugin-abi.md` §7.6).
+pub struct SyncTask {
+    shared: Weak<Shared>,
+    request: u64,
+    header: FrameHeader,
+    payload: PayloadBuffer,
+    deadline: Instant,
+    expired_gen: u64,
+}
+
+impl SyncTask {
+    pub(crate) fn run(self) {
+        run_sync(
+            &self.shared,
+            self.request,
+            self.header,
+            self.payload,
+            self.deadline,
+            self.expired_gen,
+        );
     }
 }
 
@@ -219,6 +249,13 @@ struct Shared {
     ordinary_ready: Condvar,
     deadlines: Mutex<Deadlines>,
     deadline_ready: Condvar,
+    /// Set once by [`Ingress::shutdown`] before locking `deadlines`, so broker
+    /// workers check shutdown without taking the `deadlines` mutex.
+    closed: AtomicBool,
+    /// Bumped by [`sync_timer`] right before closing an expired request in the
+    /// ledger; unchanged across a `SYNC` handoff means the timer has not closed
+    /// this request and the broker worker can skip a redundant ledger lookup.
+    expired_gen: AtomicU64,
     spare: Mutex<Vec<PayloadBuffer>>,
 }
 
@@ -250,6 +287,8 @@ impl Ingress {
             ordinary_ready: Condvar::new(),
             deadlines: Mutex::new(Deadlines::new()),
             deadline_ready: Condvar::new(),
+            closed: AtomicBool::new(false),
+            expired_gen: AtomicU64::new(0),
             spare: Mutex::new(Vec::new()),
         });
         let ingress = Self {
@@ -286,7 +325,8 @@ impl Ingress {
     ) {
         let shared = &*self.shared;
         if let Some(request) = request
-            && shared.ledger.kind(request) == Some(RequestKind::Sync)
+            && header.opcode == vosu_opcode::VOSU_OP_READ_PLAN_SUBMIT as u32
+            && header.flags & VOSU_READ_PLAN_SYNC != 0
         {
             self.submit_sync(request, header, buffer);
             return;
@@ -319,16 +359,21 @@ impl Ingress {
     fn submit_sync(&self, request: u64, header: FrameHeader, buffer: &mut PayloadBuffer) {
         let shared = &*self.shared;
         let deadline = Instant::now() + shared.sync_budget;
+        let expired_gen = shared.expired_gen.load(Ordering::Acquire);
         let wake_timer = {
             let mut deadlines = lock(&shared.deadlines);
             if deadlines.closed {
                 return;
             }
             let entry = (deadline, request);
-            let index = deadlines
-                .pending
-                .partition_point(|pending| *pending < entry);
-            deadlines.pending.insert(index, entry);
+            if deadlines.pending.last().is_none_or(|last| *last <= entry) {
+                deadlines.pending.push(entry);
+            } else {
+                let index = deadlines
+                    .pending
+                    .partition_point(|pending| *pending < entry);
+                deadlines.pending.insert(index, entry);
+            }
             // Budgets are equal, so a parked timer normally already wakes
             // no later than this deadline: one wake per budget, not per
             // request.
@@ -341,11 +386,17 @@ impl Ingress {
         if wake_timer {
             shared.deadline_ready.notify_one();
         }
-        let item = shared.item(Some(request), header, buffer);
+        let payload = shared.take_payload(buffer);
         // Weak: a queued job must not keep a lost channel's ingress alive.
-        let weak = Arc::downgrade(&self.shared);
-        let job = Box::new(move || run_sync(&weak, item, deadline));
-        if shared.ingress.submit_broker_work(job).is_err() {
+        let task = SyncTask {
+            shared: Arc::downgrade(&self.shared),
+            request,
+            header,
+            payload,
+            deadline,
+            expired_gen,
+        };
+        if !shared.ingress.submit_broker_sync(BrokerSyncTask::new(task)) {
             // No broker workers: refused by the ordinary worker, which
             // already writes `STATUS` (the reader never does).
             let mut lane = lock(&shared.ordinary);
@@ -366,6 +417,7 @@ impl Ingress {
     /// hold (the child is gone), and joins both except the calling thread.
     /// A broker job still queued finds the ingress closed and does nothing.
     pub(super) fn shutdown(&self) {
+        self.shared.closed.store(true, Ordering::Release);
         let items = {
             let mut lane = lock(&self.shared.ordinary);
             lane.closed = true;
@@ -397,13 +449,17 @@ impl Ingress {
 }
 
 impl Shared {
-    fn item(&self, request: Option<u64>, header: FrameHeader, buffer: &mut PayloadBuffer) -> Item {
+    fn take_payload(&self, buffer: &mut PayloadBuffer) -> PayloadBuffer {
         let mut payload = lock(&self.spare).pop().unwrap_or_default();
         std::mem::swap(&mut payload, buffer);
+        payload
+    }
+
+    fn item(&self, request: Option<u64>, header: FrameHeader, buffer: &mut PayloadBuffer) -> Item {
         Item {
             request,
             header,
-            payload,
+            payload: self.take_payload(buffer),
             refuse: None,
         }
     }
@@ -416,11 +472,15 @@ impl Shared {
     }
 
     fn deliver(&self, item: &Item) -> vosu_status {
+        self.deliver_raw(item.header, item.payload.bytes())
+    }
+
+    fn deliver_raw(&self, header: FrameHeader, payload: &[u8]) -> vosu_status {
         self.ingress.deliver(MessageRef {
-            opcode: item.header.opcode,
-            flags: item.header.flags,
-            correlation_id: item.header.correlation,
-            payload: item.payload.bytes(),
+            opcode: header.opcode,
+            flags: header.flags,
+            correlation_id: header.correlation,
+            payload,
         })
     }
 
@@ -484,14 +544,20 @@ fn ordinary_worker(shared: &Shared) {
 }
 
 /// One `SYNC` submission on a broker worker (module docs).
-fn run_sync(shared: &Weak<Shared>, item: Item, deadline: Instant) {
+fn run_sync(
+    shared: &Weak<Shared>,
+    request: u64,
+    header: FrameHeader,
+    payload: PayloadBuffer,
+    deadline: Instant,
+    expired_gen: u64,
+) {
     let Some(shared) = shared.upgrade() else {
         return;
     };
-    let request = item
-        .request
-        .expect("only acknowledged SYNC submissions reach the broker");
-    let live = !lock(&shared.deadlines).closed && shared.ledger.kind(request).is_some();
+    let live = !shared.closed.load(Ordering::Acquire)
+        && (shared.expired_gen.load(Ordering::Acquire) == expired_gen
+            || shared.ledger.kind(request).is_some());
     if live {
         SYNC_REPLY.with(|cell| {
             cell.set(Some(SyncReply {
@@ -500,7 +566,7 @@ fn run_sync(shared: &Weak<Shared>, item: Item, deadline: Instant) {
                 replied: false,
             }));
         });
-        let status = shared.deliver(&item);
+        let status = shared.deliver_raw(header, payload.bytes());
         let replied = SYNC_REPLY
             .with(Cell::take)
             .is_some_and(|reply| reply.replied);
@@ -518,7 +584,7 @@ fn run_sync(shared: &Weak<Shared>, item: Item, deadline: Instant) {
         }
     }
     lock(&shared.deadlines).remove((deadline, request));
-    shared.recycle(item.payload);
+    shared.recycle(payload);
 }
 
 /// Answers every `SYNC` request still open at its budget (module docs).
@@ -549,6 +615,9 @@ fn sync_timer(shared: &Shared) {
             continue;
         }
         deadlines.pending.remove(0);
+        // Publish the generation bump before closing in the ledger so any
+        // worker observing the closed entry also observes the bumped generation.
+        shared.expired_gen.fetch_add(1, Ordering::SeqCst);
         if shared.ledger.close(request).is_none() {
             continue;
         }

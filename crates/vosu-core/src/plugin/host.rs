@@ -857,6 +857,16 @@ impl PluginHostHandler for PluginHost {
         self.background_pool.submit_boxed(instance.0, job);
         Ok(())
     }
+
+    #[cfg(any(target_os = "linux", windows))]
+    fn submit_broker_sync(
+        &self,
+        instance: PluginInstanceId,
+        task: super::host_services::BrokerSyncTask,
+    ) -> bool {
+        self.background_pool.submit_broker_sync(instance.0, task);
+        true
+    }
 }
 
 /// Background task spawned once per [`PluginHost`] (module doc comment,

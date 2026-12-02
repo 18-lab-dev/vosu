@@ -808,29 +808,29 @@ pub(crate) struct ValidatedPlan<'a> {
     payload: &'a [u8],
     header: vosu_read_plan_submit_header,
     layout: shape::Layout,
+    schedule: Option<std::rc::Rc<shape::CachedSchedule>>,
 }
 
 impl<'a> ValidatedPlan<'a> {
     pub(crate) fn new(payload: &'a [u8], flags: u32) -> Result<Self, ExecuteBytesError> {
         let _validation_profile = Span::new(Phase::Validation);
-        let (header, layout) = shape::validate(payload, flags)?;
+        let (header, layout, schedule) = shape::validate_with_schedule(payload, flags)?;
         Ok(Self {
             payload,
             header,
             layout,
+            schedule,
         })
+    }
+
+    /// Structural and root-UTF-8 validation for a `VOSU_OP_READ_PLAN_SUBMIT`
+    /// whose flags were already checked by the caller.
+    pub(crate) fn validate_sync_prechecked(payload: &[u8]) -> bool {
+        shape::validate_prechecked(payload).unwrap_or(false)
     }
 
     pub(crate) fn handle(&self) -> u64 {
         self.header.handle
-    }
-
-    /// Whether the root's module name, if it has one, is UTF-8: the one
-    /// check the SDK's owned decode makes beyond structural validation.
-    pub(crate) fn root_name_is_utf8(&self) -> bool {
-        vosu_plan_base_kind::try_from(self.header.root.kind)
-            != Ok(vosu_plan_base_kind::VOSU_BASE_MODULE)
-            || module_name_str(self.payload, &self.header.root).is_ok()
     }
 
     pub(crate) fn execute(
@@ -874,6 +874,7 @@ impl<'a> ValidatedPlan<'a> {
             payload,
             header,
             layout,
+            schedule,
         } = self;
 
         // Validate width before runtime errors. Native reads either pin the OS
@@ -895,9 +896,7 @@ impl<'a> ValidatedPlan<'a> {
         // per-stage work starts (`validate_read_plan_submit` only bounds-
         // checks the byte range, matching the owned decode path's own split
         // between structural validation and `owned_str`'s UTF-8 check).
-        if vosu_plan_base_kind::try_from(header.root.kind)
-            == Ok(vosu_plan_base_kind::VOSU_BASE_MODULE)
-        {
+        if !layout.root_is_utf8 {
             module_name_str(payload, &header.root)
                 .map_err(|error| ExecuteBytesError::Message(MessageError::InvalidUtf8(error)))?;
         }
@@ -909,24 +908,49 @@ impl<'a> ValidatedPlan<'a> {
             + usize::try_from(total_len).unwrap_or(usize::MAX);
         let budget = ErrorBudget::new((VOSU_READ_PLAN_MAX_BYTES as usize).saturating_sub(used));
         drop(validation_profile);
-        let result = with_schedule(payload, &header, |slots, order, levels| {
-            deadline.begin(levels)?;
-            out.clear();
-            out.resize(RESULT_HEADER_SIZE + RESULT_ENTRY_SIZE * total_ops, 0);
-            let root_base = {
-                let _root_profile = Span::new(Phase::RootResolution);
-                resolve_root_raw(payload, &header.root, modules)
-            };
-            let ctx = RawContext {
-                payload,
-                memory,
-                deadline: &deadline,
-            };
-            let mut pending = Vec::new();
-            run_levels(&ctx, (slots, order), &root_base, bitness, out, &mut pending)?;
-            write_pending_messages(payload, slots, pending, budget, out);
-            Ok(())
-        });
+        let result = if let Some(sched) = schedule {
+            (|| -> Result<(), ReadPlanError> {
+                deadline.begin(sched.level_count())?;
+                out.clear();
+                out.resize(RESULT_HEADER_SIZE + RESULT_ENTRY_SIZE * total_ops, 0);
+                let root_base = {
+                    let _root_profile = Span::new(Phase::RootResolution);
+                    resolve_root_raw(payload, &header.root, modules)
+                };
+                let ctx = RawContext {
+                    payload,
+                    memory,
+                    deadline: &deadline,
+                };
+                let mut pending = Vec::new();
+                sched.run_levels(&ctx, &root_base, bitness, out, &mut pending)?;
+                if !pending.is_empty() {
+                    write_pending_messages(payload, sched.slots(), pending, budget, out);
+                }
+                Ok(())
+            })()
+        } else {
+            with_schedule(payload, &header, |slots, order, levels| {
+                deadline.begin(levels)?;
+                out.clear();
+                out.resize(RESULT_HEADER_SIZE + RESULT_ENTRY_SIZE * total_ops, 0);
+                let root_base = {
+                    let _root_profile = Span::new(Phase::RootResolution);
+                    resolve_root_raw(payload, &header.root, modules)
+                };
+                let ctx = RawContext {
+                    payload,
+                    memory,
+                    deadline: &deadline,
+                };
+                let mut pending = Vec::new();
+                run_levels(&ctx, (slots, order), &root_base, bitness, out, &mut pending)?;
+                if !pending.is_empty() {
+                    write_pending_messages(payload, slots, pending, budget, out);
+                }
+                Ok(())
+            })
+        };
         result.map_err(ExecuteBytesError::Execute)?;
 
         write_struct_at(
