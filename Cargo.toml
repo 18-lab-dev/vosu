@@ -173,6 +173,10 @@ name = "plan_memory_bench"
 harness = false
 
 [[bench]]
+name = "plugin_host_bench"
+harness = false
+
+[[bench]]
 name = "state_bus_bench"
 harness = false
 

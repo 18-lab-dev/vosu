@@ -100,6 +100,39 @@ with `--prime-only` and `--already-primed` so both calls share the same
 artifact. Package-managed mode prevents the release metadata request that
 `--no-update` alone does not disable. This is headless, cold-process /
 warm-filesystem accounting, not a desktop or cold-device benchmark.
+### Plugin state publication
+
+`cargo bench --locked -p vosu --bench plugin_host_bench -- '^plugin_host/state_commit_64_fields$'`
+measures a pre-encoded 64-field batch submitted through a real in-process
+plugin instance and delivered to a public API subscriber. The two batches
+alternate changed values. The checks require one commit and one notification
+per submission, all 64 fields in storage and 63 in the public payload.
+This case measures host validation, commit, and delivery, not process IPC.
+
+### Regular reader guard
+
+On Linux x86_64, `autoresearch_regular_reader` includes the
+`regular_reader_guard/lazer_result` case as well as the four
+`regular_reader/*` gameplay and menu cases. The guard verifies that a full map
+and a populated result decode together; `autoresearch_regular_reader_compat`
+also checks a long UTF-16 title and a failed native score read.
+
+### Copied broker benchmark executables
+
+Build `brokered_reads_target` and `brokered_reads_plugin` examples in the
+bench profile alongside the `vosu` host executable. For an immutable copy,
+set `VOSU_BENCH_BUNDLE_MANIFEST` to the absolute path of the JSON manifest at
+the bundle root, and set `VOSU_BENCH_HOST_EXE`, `VOSU_BENCH_TARGET_EXE`, and
+`VOSU_BENCH_PLUGIN_LIBRARY` to the absolute bundled paths. The manifest's
+`helpers` object has a `host`, `target`, and `plugin` record, each containing a
+bundle-relative `path` and lowercase `sha256` digest. The broker verifies the
+paths and digests before spawning helpers; bundle mode never falls back to
+the shared Cargo target directory.
+
+`plan_memory_bench` only starts its process fixture when a `_process` case
+matches. Those cases use the host and plugin entries, not the target
+executable. Outside bundle mode, the absolute helper overrides are optional;
+if not set, the benchmarks use the normal Cargo output paths.
 
 ### Interleaved revision comparison (Linux)
 
