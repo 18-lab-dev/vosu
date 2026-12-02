@@ -140,14 +140,8 @@ impl LazerMemory {
         if self.process.pointer_size() != 8 || len > ROOT_SPAN_LIMIT {
             return false;
         }
-        if len <= ROOT_SPAN_FAST {
-            let mut span = [0u8; ROOT_SPAN_FAST];
-            let span = &mut span[..len];
-            return self.process.read_exact(address, span).is_ok()
-                && self.store_roots(span, first);
-        }
-        let mut span = [0u8; ROOT_SPAN_LIMIT];
-        let span = &mut span[..len];
+        let mut span = Scratch::new(len, || [0; ROOT_SPAN_FAST], || [0; ROOT_SPAN_LIMIT]);
+        let span = span.as_mut_slice();
         self.process.read_exact(address, span).is_ok() && self.store_roots(span, first)
     }
 
@@ -164,23 +158,8 @@ impl LazerMemory {
         }
         let span_addr = add(base, first).ok()?;
         let mut value = [0u8; 8];
-        if len <= ROOT_SPAN_FAST {
-            let mut span = [0u8; ROOT_SPAN_FAST];
-            let span = &mut span[..len];
-            self.process
-                .read_many(&mut [
-                    ReadRequest::new(vtable, &mut value),
-                    ReadRequest::new(span_addr, span),
-                ])
-                .ok()?;
-            let valid = le_i64(&value) as usize == self.offsets.effective_game_base_vtable();
-            if valid && self.store_roots(span, first) {
-                self.capture_roots_loaded.store(true, Ordering::Relaxed);
-            }
-            return Some(valid);
-        }
-        let mut span = [0u8; ROOT_SPAN_LIMIT];
-        let span = &mut span[..len];
+        let mut span = Scratch::new(len, || [0; ROOT_SPAN_FAST], || [0; ROOT_SPAN_LIMIT]);
+        let span = span.as_mut_slice();
         self.process
             .read_many(&mut [
                 ReadRequest::new(vtable, &mut value),

@@ -468,11 +468,8 @@ mod tests {
 
     #[test]
     fn utf16le_fast_path_matches_std_decode_across_ascii_unicode_and_surrogates() {
-        let to_bytes = |s: &str| -> Vec<u8> {
-            s.encode_utf16()
-                .flat_map(|u| u.to_le_bytes())
-                .collect()
-        };
+        let to_bytes =
+            |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect() };
         for sample in ["", "Player", "0123456789abcdef", "café", "日本語🎵test"] {
             let bytes = to_bytes(sample);
             assert_eq!(

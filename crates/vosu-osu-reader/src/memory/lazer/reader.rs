@@ -388,7 +388,9 @@ impl MemoryReader for LazerMemory {
             && let Some(batched) =
                 self.player_global_batched(player, beatmap_hash, root_prefetch.as_ref())
         {
-            return Ok(ReadStatus::Ready(self.finish_player_global(player, batched)));
+            return Ok(ReadStatus::Ready(
+                self.finish_player_global(player, batched),
+            ));
         }
         if player == 0 {
             if let Some(rp) = root_prefetch {

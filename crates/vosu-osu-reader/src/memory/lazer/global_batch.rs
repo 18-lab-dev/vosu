@@ -418,8 +418,7 @@ impl LazerMemory {
         let adjustments_offset = self.offsets.audio_component.as_ref().map(|c| c.adjustments);
         let skin_current_addr = (skin_manager != 0)
             .then(|| {
-                skin_manager
-                    .checked_add(self.offsets.osu_game_skinning_skin_manager.current_skin)
+                skin_manager.checked_add(self.offsets.osu_game_skinning_skin_manager.current_skin)
             })
             .flatten();
 
@@ -706,9 +705,7 @@ impl LazerMemory {
                 add(track, self.offsets.osu_framework_audio_track_track.length).ok()?,
                 &mut track_length,
             );
-            if !uses_gameplay_clock
-                && let Some(offset) = adjustments_offset
-            {
+            if !uses_gameplay_clock && let Some(offset) = adjustments_offset {
                 stage.push(add(track, offset).ok()?, &mut track_adjustments);
             }
         }
@@ -823,29 +820,13 @@ impl LazerMemory {
             } else {
                 None
             },
-            skin: if skin_manager == 0
-                || (skin_current_addr.is_some()
-                    && (skin_current == 0
-                        || (skin_value_addr.is_some()
-                            && (skin_value == 0 || skin_name_addr.is_some()))))
-            {
-                Some(CapturedSkin {
-                    manager: skin_manager,
-                    current: skin_current,
-                    skin: skin_value,
-                    live: match skin_live_addr {
-                        Some(_) => Some(le_pointer(&skin_live)?),
-                        None => None,
-                    },
-                    name_object: if skin_name_addr.is_some() {
-                        le_pointer(&skin_name)?
-                    } else {
-                        0
-                    },
-                })
-            } else {
-                None
-            },
+            skin: CapturedSkin::from_prefetch(
+                skin_manager,
+                skin_current_addr.map(|_| skin_current),
+                skin_value_addr.map(|_| skin_value),
+                skin_live_addr.map(|_| &skin_live),
+                skin_name_addr.map(|_| &skin_name),
+            )?,
             room_head: ranked_room.then_some(RoomHead {
                 room,
                 room_id,

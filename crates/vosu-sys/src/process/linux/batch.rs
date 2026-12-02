@@ -47,13 +47,12 @@ impl LinuxProcessMemory {
             if request.dst.is_empty() {
                 continue;
             }
-            let end = request
-                .address
-                .checked_add(request.dst.len())
-                .ok_or(MemoryError::AddressOverflow {
+            let end = request.address.checked_add(request.dst.len()).ok_or(
+                MemoryError::AddressOverflow {
                     base: request.address,
                     offset: request.dst.len(),
-                })?;
+                },
+            )?;
             if count == CAPACITY {
                 spilled = true;
                 break;
@@ -151,10 +150,7 @@ impl LinuxProcessMemory {
         // SAFETY: `local[..iov_count]` and `remote[..iov_count]` were initialized above.
         let (local, remote) = unsafe {
             (
-                std::slice::from_raw_parts_mut(
-                    local.as_mut_ptr().cast::<libc::iovec>(),
-                    iov_count,
-                ),
+                std::slice::from_raw_parts_mut(local.as_mut_ptr().cast::<libc::iovec>(), iov_count),
                 std::slice::from_raw_parts(remote.as_ptr().cast::<libc::iovec>(), iov_count),
             )
         };

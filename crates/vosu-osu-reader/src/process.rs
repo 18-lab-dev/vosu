@@ -688,9 +688,8 @@ pub(crate) fn decode_dotnet_decimal(address: usize, bytes: [u8; 16]) -> Result<f
     if reserved != 0 || scale > 28 {
         return Err(corrupt(".NET decimal", address, "invalid flags or scale"));
     }
-    let magnitude = (lo as f64)
-        + (mid as f64) * 4_294_967_296.0
-        + (hi as f64) * 18_446_744_073_709_551_616.0;
+    let magnitude =
+        (lo as f64) + (mid as f64) * 4_294_967_296.0 + (hi as f64) * 18_446_744_073_709_551_616.0;
     let value = magnitude / 10_f64.powi(scale);
     Ok(if flags & 0x8000_0000 != 0 {
         -value

@@ -359,26 +359,20 @@ impl LazerMemory {
     /// Reads every pointer slot of a list in one native read, as the sequential loop does
     /// one slot at a time, and returns the last (0 when empty).
     fn last_slot_pointer_batched(&self, items: usize, size: usize) -> Option<usize> {
-        let len = size.checked_mul(8).filter(|len| *len <= BATCHED_LIST_BYTES)?;
+        let len = size
+            .checked_mul(8)
+            .filter(|len| *len <= BATCHED_LIST_BYTES)?;
         if self.process.pointer_size() != 8 {
             return None;
         }
         if len == 0 {
             return Some(0);
         }
-        if len <= 64 {
-            let mut bytes = [0u8; 64];
-            self.process.read_exact(items, &mut bytes[..len]).ok()?;
-            let mut current = 0;
-            for slot in bytes[..len].chunks_exact(8) {
-                current = le_pointer(slot)?;
-            }
-            return Some(current);
-        }
-        let mut bytes = [0u8; BATCHED_LIST_BYTES];
-        self.process.read_exact(items, &mut bytes[..len]).ok()?;
+        let mut bytes = Scratch::new(len, || [0; 64], || [0; BATCHED_LIST_BYTES]);
+        let bytes = bytes.as_mut_slice();
+        self.process.read_exact(items, bytes).ok()?;
         let mut current = 0;
-        for slot in bytes[..len].chunks_exact(8) {
+        for slot in bytes.chunks_exact(8) {
             current = le_pointer(slot)?;
         }
         Some(current)
@@ -502,21 +496,9 @@ impl LazerMemory {
         else {
             return false;
         };
-        if len <= 64 {
-            let mut bytes = [0u8; 64];
-            if self.process.read_exact(items, &mut bytes[..len]).is_err() {
-                return false;
-            }
-            for index in 0..size {
-                match le_pointer(&bytes[index * stride..]) {
-                    Some(pointer) => out.push(pointer),
-                    None => return false,
-                }
-            }
-            return true;
-        }
-        let mut bytes = [0u8; BATCHED_LIST_BYTES];
-        if self.process.read_exact(items, &mut bytes[..len]).is_err() {
+        let mut bytes = Scratch::new(len, || [0; 64], || [0; BATCHED_LIST_BYTES]);
+        let bytes = bytes.as_mut_slice();
+        if self.process.read_exact(items, bytes).is_err() {
             return false;
         }
         for index in 0..size {

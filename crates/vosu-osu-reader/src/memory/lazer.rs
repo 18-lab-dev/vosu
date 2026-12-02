@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use serde_json::{Number, Value};
 
 use crate::memory::lazer_offsets::LazerOffsets;
-use crate::memory::{MemoryReader, ReaderSynchronization, SynchronizedMemoryReader};
+use crate::memory::{MemoryReader, ReaderSynchronization, Scratch, SynchronizedMemoryReader};
 use crate::process::ProcessHandle;
 use vosu_osu_model::enums::{GameState, RankedPlayStage};
 use vosu_osu_model::memory::{

@@ -1,5 +1,6 @@
 //! Batched osu!stable settings reader (split out of `batched.rs` for file-length discipline).
 use super::*;
+use crate::memory::Scratch;
 
 /// Stack fast-path ceiling for config/binding position counts; larger sets spill to `Vec`.
 const SMALL_ENTRIES: usize = 8;
@@ -60,79 +61,77 @@ impl StableMemory {
 
         let config_len = self.config_positions.len();
         let binding_len = self.binding_positions.len();
-        if config_len <= SMALL_ENTRIES && binding_len <= SMALL_ENTRIES {
-            let mut config_records = [[0u8; 16]; SMALL_ENTRIES];
-            let mut binding_records = [[0u8; 16]; SMALL_ENTRIES];
-            self.read_setting_records(
-                config_items_ptr,
-                binding_items_ptr,
-                &mut config_records[..config_len],
-                &mut binding_records[..binding_len],
-            )?;
-            let mut keys: [StringSlot; SMALL_ENTRIES] =
-                std::array::from_fn(|_| StringSlot::empty());
-            for (slot, record) in keys[..config_len].iter_mut().zip(&config_records[..config_len]) {
-                *slot = StringSlot::new(
-                    u32::from_le_bytes(record[0..4].try_into().unwrap()) as usize,
-                )?;
-            }
-            let mut values = [Span::<4, 0xc>::new(); SMALL_ENTRIES];
-            {
-                let mut requests: [ReadRequest<'_>; SMALL_ENTRIES * 2] =
-                    std::array::from_fn(|_| ReadRequest::new(0, &mut []));
-                let mut count = 0;
-                for ((record, key), value) in config_records[..config_len]
-                    .iter()
-                    .zip(&mut keys[..config_len])
-                    .zip(&mut values[..config_len])
-                {
-                    if let Some(request) = key.request() {
-                        requests[count] = request;
-                        count += 1;
-                    }
-                    requests[count] = value.request(
-                        u32::from_le_bytes(record[4..8].try_into().unwrap()) as usize,
-                    )?;
-                    count += 1;
-                }
-                self.read_requests(&mut requests[..count])?;
-            }
-            self.finish_strings(&mut keys[..config_len])?;
-            return self.decode_settings_records(
-                &keys[..config_len],
-                &values[..config_len],
-                &binding_records[..binding_len],
-            );
-        }
-
-        let mut config_records = vec![[0u8; 16]; config_len];
-        let mut binding_records = vec![[0u8; 16]; binding_len];
+        let mut config_records = Scratch::new(
+            config_len,
+            || [[0; 16]; SMALL_ENTRIES],
+            || vec![[0; 16]; config_len],
+        );
+        let mut binding_records = Scratch::new(
+            binding_len,
+            || [[0; 16]; SMALL_ENTRIES],
+            || vec![[0; 16]; binding_len],
+        );
+        let config_records = config_records.as_mut_slice();
+        let binding_records = binding_records.as_mut_slice();
         self.read_setting_records(
             config_items_ptr,
             binding_items_ptr,
-            &mut config_records,
-            &mut binding_records,
+            config_records,
+            binding_records,
         )?;
-        let mut keys = config_records
-            .iter()
-            .map(|record| {
-                StringSlot::new(u32::from_le_bytes(record[0..4].try_into().unwrap()) as usize)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut values = (0..config_records.len())
-            .map(|_| Span::<4, 0xc>::new())
-            .collect::<Vec<_>>();
-        let mut requests = Vec::with_capacity(2 * config_records.len());
-        for ((record, key), value) in config_records.iter().zip(&mut keys).zip(&mut values) {
-            requests.extend(key.request());
-            requests.push(
-                value.request(u32::from_le_bytes(record[4..8].try_into().unwrap()) as usize)?,
-            );
+        let mut keys = Scratch::new(
+            config_len,
+            || std::array::from_fn::<_, SMALL_ENTRIES, _>(|_| StringSlot::empty()),
+            || {
+                (0..config_len)
+                    .map(|_| StringSlot::empty())
+                    .collect::<Vec<_>>()
+            },
+        );
+        let keys = keys.as_mut_slice();
+        for (slot, record) in keys.iter_mut().zip(config_records.iter()) {
+            *slot = StringSlot::new(u32::from_le_bytes(record[..4].try_into().unwrap()) as usize)?;
         }
-        self.read_requests(&mut requests)?;
-        drop(requests);
-        self.finish_strings(&mut keys)?;
-        self.decode_settings_records(&keys, &values, &binding_records)
+        let value = Span::<4, 0xc>::new();
+        let mut values = Scratch::new(
+            config_len,
+            || [value; SMALL_ENTRIES],
+            || vec![value; config_len],
+        );
+        let values = values.as_mut_slice();
+        {
+            let mut requests = Scratch::new(
+                config_len * 2,
+                || {
+                    std::array::from_fn::<_, { SMALL_ENTRIES * 2 }, _>(|_| {
+                        ReadRequest::new(0, &mut [])
+                    })
+                },
+                || {
+                    (0..config_len * 2)
+                        .map(|_| ReadRequest::new(0, &mut []))
+                        .collect::<Vec<_>>()
+                },
+            );
+            let requests = requests.as_mut_slice();
+            let mut count = 0;
+            for ((record, key), value) in config_records
+                .iter()
+                .zip(keys.iter_mut())
+                .zip(values.iter_mut())
+            {
+                if let Some(request) = key.request() {
+                    requests[count] = request;
+                    count += 1;
+                }
+                requests[count] =
+                    value.request(u32::from_le_bytes(record[4..8].try_into().unwrap()) as usize)?;
+                count += 1;
+            }
+            self.read_requests(&mut requests[..count])?;
+        }
+        self.finish_strings(keys)?;
+        self.decode_settings_records(keys, values, binding_records)
     }
 
     fn read_setting_records(
@@ -143,37 +142,32 @@ impl StableMemory {
         binding_records: &mut [[u8; 16]],
     ) -> Result<(), MemoryError> {
         let total = config_records.len() + binding_records.len();
-        if total <= PACKED_REQUESTS {
-            let mut requests: [ReadRequest<'_>; PACKED_REQUESTS] =
-                std::array::from_fn(|_| ReadRequest::new(0, &mut []));
-            let mut count = 0;
-            for (position, record) in self.config_positions.iter().zip(config_records.iter_mut()) {
-                requests[count] =
-                    ReadRequest::new(self.add(config_items, 8 + 0x10 * position)?, record);
-                count += 1;
-            }
-            for (position, record) in self.binding_positions.iter().zip(binding_records.iter_mut())
-            {
-                requests[count] =
-                    ReadRequest::new(self.add(binding_items, 8 + 0x10 * position)?, record);
-                count += 1;
-            }
-            return self.read_requests(&mut requests[..count]);
+        let mut requests = Scratch::new(
+            total,
+            || std::array::from_fn::<_, PACKED_REQUESTS, _>(|_| ReadRequest::new(0, &mut [])),
+            || {
+                (0..total)
+                    .map(|_| ReadRequest::new(0, &mut []))
+                    .collect::<Vec<_>>()
+            },
+        );
+        let requests = requests.as_mut_slice();
+        for ((items, position, record), request) in self
+            .config_positions
+            .iter()
+            .zip(config_records)
+            .map(|(position, record)| (config_items, position, record))
+            .chain(
+                self.binding_positions
+                    .iter()
+                    .zip(binding_records)
+                    .map(|(position, record)| (binding_items, position, record)),
+            )
+            .zip(requests.iter_mut())
+        {
+            *request = ReadRequest::new(self.add(items, 8 + 0x10 * position)?, record);
         }
-        let mut requests = Vec::with_capacity(total);
-        for (position, record) in self.config_positions.iter().zip(config_records.iter_mut()) {
-            requests.push(ReadRequest::new(
-                self.add(config_items, 8 + 0x10 * position)?,
-                record,
-            ));
-        }
-        for (position, record) in self.binding_positions.iter().zip(binding_records.iter_mut()) {
-            requests.push(ReadRequest::new(
-                self.add(binding_items, 8 + 0x10 * position)?,
-                record,
-            ));
-        }
-        self.read_requests(&mut requests)
+        self.read_requests(requests)
     }
 
     fn decode_settings_records(

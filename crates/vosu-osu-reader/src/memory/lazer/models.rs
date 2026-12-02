@@ -106,6 +106,39 @@ pub(super) struct CapturedSkin {
     pub(super) name_object: usize,
 }
 
+impl CapturedSkin {
+    /// Incomplete pointer chains leave skin to the sequential decoder;
+    /// invalid pointer bytes reject the prefetch, as with its other fields.
+    pub(super) fn from_prefetch(
+        manager: usize,
+        current: Option<usize>,
+        skin: Option<usize>,
+        live: Option<&[u8; 8]>,
+        name: Option<&[u8; 8]>,
+    ) -> Option<Option<Self>> {
+        if manager != 0
+            && !current.is_some_and(|current| {
+                current == 0 || skin.is_some_and(|skin| skin == 0 || name.is_some())
+            })
+        {
+            return Some(None);
+        }
+        Some(Some(Self {
+            manager,
+            current: current.unwrap_or(0),
+            skin: skin.unwrap_or(0),
+            live: match live {
+                Some(bytes) => Some(le_pointer(bytes)?),
+                None => None,
+            },
+            name_object: match name {
+                Some(bytes) => le_pointer(bytes)?,
+                None => 0,
+            },
+        }))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct CapturedConfigHeaders {
     pub(super) local: [u8; DICTIONARY_HEADER_LEN],

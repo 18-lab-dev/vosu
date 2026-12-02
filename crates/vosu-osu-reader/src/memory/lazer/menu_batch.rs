@@ -118,13 +118,7 @@ impl LazerMemory {
         previous: &str,
     ) -> Option<MemoryRead<Menu>> {
         if let Some(full) = head.full {
-            return self.menu_full_after_head(
-                head.status,
-                head.hash,
-                full,
-                gamemode,
-                previous,
-            );
+            return self.menu_full_after_head(head.status, head.hash, full, gamemode, previous);
         }
         self.menu_full_from(head.info, head.set, gamemode, previous)
     }
@@ -243,9 +237,13 @@ impl LazerMemory {
             let mut requests: [ReadRequest<'_>; 15] =
                 std::array::from_fn(|_| ReadRequest::new(0, &mut []));
             let mut count = 0;
-            for req in [md5.request(), file_hash.request(), difficulty_name.request()]
-                .into_iter()
-                .flatten()
+            for req in [
+                md5.request(),
+                file_hash.request(),
+                difficulty_name.request(),
+            ]
+            .into_iter()
+            .flatten()
             {
                 requests[count] = req;
                 count += 1;
@@ -318,17 +316,9 @@ impl LazerMemory {
             Text::new(self, &fields[5])?,
             Text::new(self, &fields[6])?,
         ];
-        let mut slots_small = [0u8; SMALL_FILES * 8];
-        let mut slots_vec = if size > SMALL_FILES {
-            vec![0u8; size * 8]
-        } else {
-            Vec::new()
-        };
-        let slots: &mut [u8] = if size <= SMALL_FILES {
-            &mut slots_small[..size * 8]
-        } else {
-            &mut slots_vec
-        };
+        let len = size * 8;
+        let mut slots = Scratch::new(len, || [0; SMALL_FILES * 8], || vec![0; len]);
+        let slots = slots.as_mut_slice();
         {
             let mut requests: [ReadRequest<'_>; 8] =
                 std::array::from_fn(|_| ReadRequest::new(0, &mut []));

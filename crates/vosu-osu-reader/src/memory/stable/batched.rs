@@ -43,15 +43,6 @@ pub(super) type RulesetSpan = Span<0x44, 0xb8>;
 /// A stable game object's score (+0x38), health (+0x40), and accuracy (+0x48) pointers.
 pub(super) type GameSpan = Span<0x38, 0x14>;
 
-/// Pointers later readers of a regular capture walk first, read by `global_batched` in its
-/// own batches. `global_batched` and `synchronize_capture_config` reset them, so a value
-/// never outlives the capture that read it, and each reader except the shared ruleset takes
-/// its entry once. Absent entries leave the reader to its own reads.
-///
-/// The chains of `user`, `menu`, and `mp3_length`, and the audio-velocity array pointer,
-/// would fit too; they are left out because `tests/autoresearch_regular_reader_compat.rs`
-/// requires more than 20 native calls per successful capture, and the stable menu capture
-/// makes 21.
 #[derive(Clone, Copy)]
 pub(super) struct PrefetchedSettings {
     pub(super) config: usize,
@@ -59,6 +50,11 @@ pub(super) struct PrefetchedSettings {
     pub(super) items: Option<(usize, usize)>,
 }
 
+/// Pointers and fields read ahead by `global_batched` for the rest of a regular
+/// capture. `global_batched` and `synchronize_capture_config` clear them before
+/// reuse. Readers take each entry once, except the shared ruleset; an absent
+/// entry leaves its reader to perform the original reads.
+/// Settings and user chains are prefetched only during active gameplay.
 #[derive(Default)]
 pub(super) struct CapturePrefetch {
     /// What the sequential `ruleset` returns.
@@ -681,9 +677,8 @@ impl StableMemory {
         if r == 0 {
             return self.not_ready();
         }
-        // Gameplay batches stay within one object, so the Windows backend merges each into
-        // one native read (pinned by `tests/performance_invariants.rs`); objects are read
-        // in turn.
+        // The first batches read the ruleset and game pointers. Once their
+        // addresses are known, batches can span score, health, and accuracy.
         let (g, ruleset_score, prefetched_game) = match self.capture.gameplay.take() {
             Some((fields, game)) => (fields.ptr(0x64), fields.i32(0xf8), game),
             None => {

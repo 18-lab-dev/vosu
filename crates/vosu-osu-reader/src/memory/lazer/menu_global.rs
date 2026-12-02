@@ -111,7 +111,7 @@ impl LazerMemory {
         .then_some(beatmap);
 
         // Optional long-lived roots already loaded by `vtable_check_with_roots`.
-        let client = self.root(GameRoot::MultiplayerClient).unwrap_or(0);
+        let client = self.root(GameRoot::MultiplayerClient).ok()?;
         let chat = self.root(GameRoot::ChatOverlay).unwrap_or(0);
         let storage = self.root(GameRoot::Storage).unwrap_or(0);
         let beatmap_clock = self.root(GameRoot::BeatmapClock).unwrap_or(0);
@@ -206,10 +206,34 @@ impl LazerMemory {
         if list == 0 {
             return None;
         }
-        let [connected, room, chat_state, wrapped, beatmap_decoupled, user_state] =
-            pointers([connected, room, chat_state, wrapped, beatmap_decoupled, user_state])?;
-        let [skin_current, local_store, framework_store, cache_dict, visualizer] =
-            pointers([skin_current, local_store, framework_store, cache_dict, visualizer])?;
+        let [
+            connected,
+            room,
+            chat_state,
+            wrapped,
+            beatmap_decoupled,
+            user_state,
+        ] = pointers([
+            connected,
+            room,
+            chat_state,
+            wrapped,
+            beatmap_decoupled,
+            user_state,
+        ])?;
+        let [
+            skin_current,
+            local_store,
+            framework_store,
+            cache_dict,
+            visualizer,
+        ] = pointers([
+            skin_current,
+            local_store,
+            framework_store,
+            cache_dict,
+            visualizer,
+        ])?;
         let skin_value_addr = link(skin_current, 0x20);
         let stores_present =
             configs_present && local_store != 0 && framework_store != 0 && cache_dict != 0;
@@ -298,9 +322,10 @@ impl LazerMemory {
                 stage.push(addr, &mut skin_value);
             }
             if stores_present {
-                for (hdr, store) in config_headers
-                    .iter_mut()
-                    .zip([local_store, framework_store, cache_dict])
+                for (hdr, store) in
+                    config_headers
+                        .iter_mut()
+                        .zip([local_store, framework_store, cache_dict])
                 {
                     stage.push(add(store, DICTIONARY_HEADER).ok()?, hdr);
                 }
@@ -338,7 +363,9 @@ impl LazerMemory {
         // Level 3: screen slots, beatmap head/fields, ranked state, room users header, base path,
         // track length/adjustments, local user, and skin info/name.
         let b = &o.osu_game_beatmaps_beatmap_info;
-        let len = size.checked_mul(8).filter(|len| *len <= BATCHED_LIST_BYTES)?;
+        let len = size
+            .checked_mul(8)
+            .filter(|len| *len <= BATCHED_LIST_BYTES)?;
         let (mut status, mut hash) = ([0u8; 4], [0u8; 8]);
         let (mut map_id, mut object_count, mut set_id) = ([0u8; 4], [0u8; 4], [0u8; 4]);
         let (mut metadata, mut difficulty, mut file_hash, mut difficulty_name, mut files) =
@@ -355,17 +382,8 @@ impl LazerMemory {
         };
         let read_beatmap_full = matches!(beatmap_pair, Some((info, set)) if info != 0 && set != 0);
         let mut screen = 0;
-        let mut slots_small = [0u8; 64];
-        let mut slots_large = if len > 64 {
-            vec![0u8; len]
-        } else {
-            Vec::new()
-        };
-        let slots: &mut [u8] = if len <= 64 {
-            &mut slots_small[..len]
-        } else {
-            &mut slots_large
-        };
+        let mut slots = Scratch::new(len, || [0; 64], || vec![0; len]);
+        let slots = slots.as_mut_slice();
         {
             let mut stage = Stage::<28>::new();
             if len > 0 {
@@ -393,7 +411,8 @@ impl LazerMemory {
                     stage.push(
                         add(
                             set,
-                            o.osu_game_beatmaps_beatmap_set_info.online_id_k_backing_field,
+                            o.osu_game_beatmaps_beatmap_set_info
+                                .online_id_k_backing_field,
                         )
                         .ok()?,
                         &mut set_id,
@@ -476,29 +495,13 @@ impl LazerMemory {
         } else {
             le_pointer(&user)?
         };
-        let skin = if skin_manager == 0
-            || (skin_current_addr.is_some()
-                && (skin_current == 0
-                    || (skin_value_addr.is_some()
-                        && (skin_value == 0 || skin_name_addr.is_some()))))
-        {
-            Some(CapturedSkin {
-                manager: skin_manager,
-                current: skin_current,
-                skin: skin_value,
-                live: match skin_live_addr {
-                    Some(_) => Some(le_pointer(&skin_live)?),
-                    None => None,
-                },
-                name_object: if skin_name_addr.is_some() {
-                    le_pointer(&skin_name)?
-                } else {
-                    0
-                },
-            })
-        } else {
-            None
-        };
+        let skin = CapturedSkin::from_prefetch(
+            skin_manager,
+            skin_current_addr.map(|_| skin_current),
+            skin_value_addr.map(|_| skin_value),
+            skin_live_addr.map(|_| &skin_live),
+            skin_name_addr.map(|_| &skin_name),
+        )?;
         let root_prefetch = RootPrefetch {
             client,
             connected: connected != 0 && connected_value[0] == 1,
@@ -583,8 +586,7 @@ impl LazerMemory {
         let adjustments_offset = self.offsets.audio_component.as_ref().map(|c| c.adjustments);
         let skin_current_addr = (skin_manager != 0)
             .then(|| {
-                skin_manager
-                    .checked_add(self.offsets.osu_game_skinning_skin_manager.current_skin)
+                skin_manager.checked_add(self.offsets.osu_game_skinning_skin_manager.current_skin)
             })
             .flatten();
 
@@ -841,9 +843,7 @@ impl LazerMemory {
                 beatmap_time: (beatmap_decoupled != 0).then(|| (beatmap_clock, le_f64(&time))),
             },
             track_length: (track != 0).then(|| le_f64(&track_length)),
-            clock: if beatmap_decoupled != 0
-                && running_offset != 0
-                && adjustments_offset.is_some()
+            clock: if beatmap_decoupled != 0 && running_offset != 0 && adjustments_offset.is_some()
             {
                 Some(CapturedClock {
                     player: 0,
@@ -859,29 +859,13 @@ impl LazerMemory {
             } else {
                 None
             },
-            skin: if skin_manager == 0
-                || (skin_current_addr.is_some()
-                    && (skin_current == 0
-                        || (skin_value_addr.is_some()
-                            && (skin_value == 0 || skin_name_addr.is_some()))))
-            {
-                Some(CapturedSkin {
-                    manager: skin_manager,
-                    current: skin_current,
-                    skin: skin_value,
-                    live: match skin_live_addr {
-                        Some(_) => Some(le_pointer(&skin_live)?),
-                        None => None,
-                    },
-                    name_object: if skin_name_addr.is_some() {
-                        le_pointer(&skin_name)?
-                    } else {
-                        0
-                    },
-                })
-            } else {
-                None
-            },
+            skin: CapturedSkin::from_prefetch(
+                skin_manager,
+                skin_current_addr.map(|_| skin_current),
+                skin_value_addr.map(|_| skin_value),
+                skin_live_addr.map(|_| &skin_live),
+                skin_name_addr.map(|_| &skin_name),
+            )?,
             // An undecodable string is left to `menu`'s own read.
             beatmap_hash: match beatmap_hash {
                 Some(0) => Some(String::new()),

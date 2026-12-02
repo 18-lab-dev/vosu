@@ -21,6 +21,37 @@ use vosu_osu_model::memory::{
 };
 use vosu_plugin_api::memory::{MemoryError, MemoryRead, ReadStatus};
 
+/// A capture scratch slice with a small inline array and a caller-chosen spill
+/// buffer. Initialize only the chosen storage, and expose only the requested
+/// prefix. Fixed-size spills keep allocation-free paths allocation-free.
+enum Scratch<T, const INLINE: usize, Spill> {
+    Inline([T; INLINE], usize),
+    Spill(Spill, usize),
+}
+
+impl<T, const INLINE: usize, Spill: AsMut<[T]>> Scratch<T, INLINE, Spill> {
+    #[inline]
+    fn new(
+        len: usize,
+        inline: impl FnOnce() -> [T; INLINE],
+        spill: impl FnOnce() -> Spill,
+    ) -> Self {
+        if len <= INLINE {
+            Self::Inline(inline(), len)
+        } else {
+            Self::Spill(spill(), len)
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        match self {
+            Self::Inline(buf, len) => &mut buf[..*len],
+            Self::Spill(buf, len) => &mut buf.as_mut()[..*len],
+        }
+    }
+}
+
 /// Complete regular/precise reader surface shared by stable and lazer clients.
 ///
 /// Unsupported client-specific methods return `ReadStatus::Unsupported`; a valid

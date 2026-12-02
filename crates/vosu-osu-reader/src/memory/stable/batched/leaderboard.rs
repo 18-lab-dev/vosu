@@ -89,11 +89,7 @@ impl StableMemory {
                 self.read_requests(&mut requests[..count])?;
             }
             self.finish_strings(std::slice::from_mut(&mut name_slot))?;
-            let user_id = if user == 0 {
-                0
-            } else {
-                user_id_span.i32(0x70)
-            };
+            let user_id = if user == 0 { 0 } else { user_id_span.i32(0x70) };
             let current_player = player(
                 mode,
                 &current_fields,

@@ -365,10 +365,7 @@ impl LinuxProcessMemory {
                         local.as_mut_ptr().cast::<libc::iovec>(),
                         chunks.len(),
                     ),
-                    std::slice::from_raw_parts(
-                        remote.as_ptr().cast::<libc::iovec>(),
-                        chunks.len(),
-                    ),
+                    std::slice::from_raw_parts(remote.as_ptr().cast::<libc::iovec>(), chunks.len()),
                 )
             };
             return self.read_batch_iov_with_len(local, remote, expected);
