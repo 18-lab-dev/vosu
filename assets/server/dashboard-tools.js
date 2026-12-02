@@ -138,18 +138,22 @@ export function mountTools({
     attrs: { type: 'button', 'data-tools-action': 'rescan' },
   });
   rescanButton.addEventListener('click', () => rescanTools(rescanButton));
+  // Folder actions share the page head's one row with the title and search,
+  // as on Overlays.
   const actions = el('div', {
-    className: 'section-header__actions', attrs: { role: 'group', 'aria-label': 'Tools folder actions' },
+    className: 'page-actions', attrs: { role: 'group', 'aria-label': 'Tools folder actions' },
   }, openFolderButton, rescanButton);
   mountPackageImport({
     actions, endpoint: '/api/tools/import', requestJson, notify, errorText, setBusy, confirmAction,
     onImported: refresh,
   });
-  // Web tools are pages vosu serves to the browser, never native code.
+  const head = document.querySelector('.page-head');
+  head?.insertBefore(actions, head.querySelector('.search-form'));
+  // Web tools are pages vosu serves to the browser, never native code; the
+  // heading tells them apart from Available below.
   const installedHeader = el('header', { className: 'tools-catalog__header tools-installed__header' },
     el('h2', { text: 'Web tools', attrs: { id: 'tools-installed-title' } }),
-    actions,
-    el('p', { className: 'plugins__intro', text: 'Pages vosu serves to your browser. They run in the browser tab you open, not inside vosu.' }));
+    el('p', { className: 'plugins__intro', text: 'Pages vosu serves to your browser. They run in the tab you open, not inside vosu.' }));
   // Chips, sort and view; the view also lays out the Available catalog list.
   const toolbar = createListToolbar({
     page: 'tools',

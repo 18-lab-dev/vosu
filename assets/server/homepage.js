@@ -2,7 +2,7 @@ import { createSettingsEditor, createActionDialog, createOverflow, showModal } f
 import { createDashboardRequest, mountCatalogSources, mountCatalogOverlays, mountPackageImport } from './dashboard-catalog.js';
 import { mountCatalogStatus, mountPluginAttention, mountToolAttention } from './dashboard-attention.js';
 import {
-  fitPreview, frameSource, mountOverlayList, normalizeSearchText, previewObserver, queryTokens,
+  fitPreview, frameSource, mountAvailableList, mountOverlayList, normalizeSearchText, previewObserver, queryTokens,
 } from './dashboard-overlays.js';
 import { createAppUpdater, createUpdateChecker } from './dashboard-update.js';
 import { mountDashboardStatus } from './dashboard-status.js';
@@ -414,11 +414,8 @@ import {
     storePinnedIds();
   }
 
-  // Installed cards are filtered in place (dashboard-overlays.js): replacing
-  // them would restart every live preview on each keystroke.
-  function filterInstalled() {
-    state.overlayList?.filter();
-  }
+  // In place (dashboard-overlays.js): replacing cards would restart previews.
+  const filterInstalled = () => state.overlayList?.filter();
 
   // `danger` marks irreversible actions with the danger button; Cancel keeps
   // the initial focus either way.
@@ -729,6 +726,7 @@ import {
   // are placed back above them, filtered by the same words.
   function afterResultsChange(query) {
     state.placeSourceOverlays?.(queryTokens(query));
+    state.availableList?.filter();
     state.roving?.refresh();
     if (query) {
       const count = results?.querySelectorAll(':scope > .counter-card').length ?? 0;
@@ -1168,7 +1166,6 @@ import {
         update.textContent = 'Update';
         card.querySelector('.counter-card__chips')?.prepend(update);
       }
-      // Updates feed the Needs attention chip (filter() also refreshes the grid).
       if (state.overlayList) state.overlayList.filter(); else state.roving?.refresh();
     } catch (_error) {
       // The catalog host is optional: installed overlays keep working.
@@ -1904,10 +1901,12 @@ import {
     if (communityCount !== null || catalogOverlayCount !== null) setCount('available', (communityCount ?? 0) + (catalogOverlayCount ?? 0));
   };
   if (pageKey() === 'available') {
+    state.availableList = mountAvailableList({ results, announce: announceSoon, afterChange: () => state.roving?.refresh() });
     state.placeSourceOverlays = mountCatalogOverlays({
       root: results, requestJson, notify, errorText, setBusy, confirmAction: confirmOverlay,
       setCount: (value) => { catalogOverlayCount = value; syncAvailableCount(); },
       initialTokens: queryTokens(searchInput?.value ?? ''),
+      onPlaced: () => state.availableList?.filter(),
     });
   }
   // The shell carries no list or settings values: they arrive from the
@@ -1930,6 +1929,7 @@ import {
   content.then(() => {
     initializePins({ sanitize: pageKey() === 'installed' && !window.location.search });
     state.overlayList?.refresh();
+    state.availableList?.filter();
     initializeRuntimeSettings();
     const extras = !requestedOverlay && !requestedTool ? document.querySelector('#settings-extras') : null;
     if (extras) {
@@ -1990,7 +1990,7 @@ import {
         setCount: (value) => setCount('plugins', value),
         openPluginSettings: (id, name) => loadPluginSettings(id, { name }),
       });
-      const actions = document.querySelector('#plugins-title').parentElement.querySelector('.section-header__actions');
+      const actions = document.querySelector('.page-head .page-actions');
       mountPackageImport({
         actions, endpoint: '/api/plugins/import', requestJson, notify, errorText, setBusy, confirmAction: confirmOverlay,
         onImported: () => window.dispatchEvent(new CustomEvent('vosu:catalog-changed')),

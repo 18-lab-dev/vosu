@@ -223,7 +223,7 @@ export function mountMigrationBanner({ element, requestJson, notify, setBusy, fo
     pluginsLink.textContent = 'Open Plugins';
     links.append(toolsLink, pluginsLink);
     details.append(links);
-    const expanded = expandedChoice ?? summary.intents.some((intent) => intent.state === 'resolved');
+    const expanded = expandedChoice ?? false;
     details.hidden = !expanded;
     const toggle = button(expanded ? 'Hide details' : 'Details', 'toggle-migration-details', () => {
       expandedChoice = details.hidden;
@@ -235,6 +235,14 @@ export function mountMigrationBanner({ element, requestJson, notify, setBusy, fo
     toggle.setAttribute('aria-controls', details.id);
     const actions = document.createElement('div');
     actions.className = 'migration-summary__actions';
+    // The strip stays one line: the most useful step sits on it (install
+    // the one ready replacement, or open the list when several are ready).
+    const ready = summary.intents.filter((intent) => intent.state === 'resolved');
+    if (ready.length === 1) {
+      actions.append(button(`Install ${ready[0].targetId}`, 'install-migration-ready', (control) => install(ready[0], control)));
+    } else if (ready.length > 1) {
+      actions.append(button(`Review ${ready.length} replacements`, 'review-migration-ready', () => { if (details.hidden) toggle.click(); }));
+    }
     actions.append(toggle);
     let dismissing = false;
     const dismiss = button('Dismiss', 'dismiss-migration-summary', async (control) => {

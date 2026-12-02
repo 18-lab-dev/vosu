@@ -199,3 +199,44 @@ export function mountOverlayList({ results, searchInput, pinnedIds, announce, af
     filter,
   };
 }
+
+// Available page: chips by what each entry offers (Updates, Not installed,
+// Installed, Official), and Grid/List. Community cards carry no installed
+// state (that listing leaves installed overlays out), so they count as not
+// installed. The search itself stays server-side (homepage.js runSearch);
+// this re-filters whatever cards the listing currently holds.
+export function mountAvailableList({ results, announce, afterChange }) {
+  const toolbar = createListToolbar({
+    page: 'available',
+    noun: 'overlays',
+    filters: [{ key: 'all', label: 'All' }, { key: 'update', label: 'Updates' }, { key: 'install', label: 'Not installed' },
+      { key: 'installed', label: 'Installed' }, { key: 'official', label: 'Official' }],
+    sorts: [],
+    views: ['grid', 'list'],
+    defaultView: 'grid',
+    onChange: () => { results.dataset.view = toolbar.state.view; filter(); },
+  });
+  results.before(toolbar.element);
+  results.dataset.view = toolbar.state.view;
+  const cards = () => Array.from(results.querySelectorAll(':scope > .counter-card'));
+  function filter() {
+    const all = cards();
+    const counts = { all: all.length, update: 0, install: 0, installed: 0, official: 0 };
+    let visible = 0;
+    for (const card of all) {
+      const state = card.dataset.catalogState ?? 'install';
+      const official = card.dataset.official === 'true';
+      counts[state] += 1;
+      if (official) counts.official += 1;
+      const { filter: chip } = toolbar.state;
+      const show = chip === 'all' || (chip === 'official' ? official : state === chip);
+      if (card.hidden === show) card.hidden = !show;
+      if (show) visible += 1;
+    }
+    toolbar.setCounts(counts);
+    toolbar.setSummary(visible, all.length);
+    if (toolbar.state.filter !== 'all') announce?.(`${visible} of ${all.length} overlays shown`);
+    afterChange?.();
+  }
+  return { filter };
+}

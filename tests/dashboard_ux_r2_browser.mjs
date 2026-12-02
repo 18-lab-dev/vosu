@@ -153,8 +153,8 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     check(invalidError?.includes("missing required field 'entry'"),
       `ux-r2 tools: invalid tool card must render status_detail directly on card, got ${JSON.stringify(invalidError)}`);
 
-    const headerOpen = page.locator('.tools-installed__header [data-tools-action="open-root"]');
-    const headerRescan = page.locator('.tools-installed__header [data-tools-action="rescan"]');
+    const headerOpen = page.locator('.page-head .page-actions [data-tools-action="open-root"]');
+    const headerRescan = page.locator('.page-head .page-actions [data-tools-action="rescan"]');
     check(await headerOpen.isVisible() && await headerRescan.isVisible(),
       'ux-r2 tools: Open tools folder and Rescan buttons must appear in Tools header');
 
@@ -225,7 +225,7 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
 
     const procRow = page.locator('[data-plugin-id="acme.proc"]');
     await procRow.waitFor({ timeout: 6000 });
-    const openPluginsBtn = page.locator('section.plugins [data-plugins-action="open-root"]');
+    const openPluginsBtn = page.locator('.page-head .page-actions [data-plugins-action="open-root"]');
     check(await openPluginsBtn.isVisible(), 'ux-r2 plugins: Open local plugins folder button must appear in header');
     const introText = await page.locator('section.plugins .plugins__intro').textContent();
     check(introText?.includes('local plugins folder') && introText.includes('startup'),
@@ -653,6 +653,12 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     check(injected.flag === null && injected.nodes === 0 && !injected.summary.includes('pending 2.0 replacement'),
       `ux-r2 migration-intents: text-only rendering and no duplicate legacy pending list ${JSON.stringify(injected)}`);
 
+    // The strip row stays one line: the one ready replacement is inline, the
+    // per-intent rows and Check catalogs open behind Details.
+    check(await banner.locator('[data-action="install-migration-ready"]').textContent() === 'Install map-analysis-v2'
+      && await banner.locator('.migration-summary__details').isHidden(),
+      'ux-r2 migration-intents: details start folded with the ready install inline');
+    await banner.locator('[data-action="toggle-migration-details"]').click();
     await banner.locator('[data-action="refresh-migration-catalogs"]').click();
     await page.waitForFunction(() => document.querySelector('#toast')?.textContent?.includes('Catalogs checked'), null, { timeout: 4000 });
     check(refreshRequests.length === 1 && refreshRequests[0] === 'POST',

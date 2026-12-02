@@ -63,11 +63,16 @@ function mount() {
   });
   setExpanded(session(COLLAPSED_KEY) !== '1');
 
+  // Each row is one line that truncates; its message keeps the full text as
+  // a tooltip.
   function recount() {
     const visible = [...rows.children].filter((row) => !row.hidden).length;
     const text = String(visible);
     if (count.textContent !== text) count.textContent = text;
     section.hidden = visible === 0;
+    for (const message of rows.querySelectorAll(':scope > .attention-row > p')) {
+      if (message.title !== message.textContent) message.title = message.textContent;
+    }
   }
   // Rows show and hide themselves, so watch their `hidden` too.
   new MutationObserver(recount).observe(rows, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });

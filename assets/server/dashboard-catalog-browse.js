@@ -252,7 +252,7 @@ export function mountCatalogBrowser({
 // Available page: catalog overlays as the same cards as the community
 // catalog's, official sources first, placed above the community disclosure.
 // Returns place(tokens) to re-insert the matching cards after a search.
-export function mountCatalogOverlays({ root, requestJson, notify, errorText, setCount, initialTokens = [] }) {
+export function mountCatalogOverlays({ root, requestJson, notify, errorText, setCount, initialTokens = [], onPlaced = () => {} }) {
   if (!root) return () => {};
   const context = { requestJson, notify, errorText };
   const status = node('div', undefined, 'catalog-sources-status');
@@ -271,6 +271,9 @@ export function mountCatalogOverlays({ root, requestJson, notify, errorText, set
     article.dataset.sourceOverlay = overlay.id;
     article.dataset.counterName = overlay.name;
     article.dataset.counterAuthor = overlay.author ?? '';
+    // The Available toolbar's chips read these (dashboard-overlays.js).
+    article.dataset.catalogState = !overlay.installed ? 'install' : offer(overlay) === 'update' ? 'update' : 'installed';
+    article.dataset.official = String(Boolean(overlay.official));
     article.setAttribute('aria-label', overlay.name);
     const gallery = node('div', undefined, 'gallery');
     const art = catalogArt(overlay.preview) ?? catalogArt(overlay.banner_url);
@@ -336,6 +339,7 @@ export function mountCatalogOverlays({ root, requestJson, notify, errorText, set
     const shown = cards.filter(matches);
     root.prepend(...shown);
     if (shown.length) root.querySelectorAll(':scope > .empty-state:not([role="alert"]):not(.results-loading)').forEach((element) => element.remove());
+    onPlaced();
   }
   async function load(force = false) {
     try {

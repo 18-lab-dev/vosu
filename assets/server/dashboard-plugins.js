@@ -168,11 +168,15 @@ export function mountPlugins({
       setBusy(openPluginsRootBtn, false);
     }
   });
+  // Folder actions share the page head's one row with the title and search;
+  // the section keeps a one-line heading and intro (Available follows it).
+  const head = document.querySelector('.page-head');
+  head?.insertBefore(el('div', { className: 'page-actions', attrs: { role: 'group', 'aria-label': 'Local plugin actions' } }, openPluginsRootBtn),
+    head.querySelector('.search-form'));
   const section = el('section', { className: 'plugins', attrs: { 'aria-labelledby': 'plugins-title', 'aria-busy': 'true' } },
-    el('header', { className: 'tools-catalog__header' },
+    el('header', { className: 'tools-catalog__header tools-installed__header' },
       el('h2', { text: 'Installed plugins', attrs: { id: 'plugins-title' } }),
-      el('div', { className: 'section-header__actions' }, openPluginsRootBtn)),
-    el('p', { className: 'plugins__intro', text: 'Native code vosu loads to read games and provide data. Drop a plugin folder into the local plugins folder to load it on startup.' }),
+      el('p', { className: 'plugins__intro', text: 'Native code vosu loads. Drop a folder into the local plugins folder to load it at startup.' })),
     toolbar.element, status, rows, bundled);
   root.replaceChildren(section);
   const context = { requestJson, notify, errorText };

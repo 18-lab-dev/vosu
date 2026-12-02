@@ -97,8 +97,8 @@
   align-self: center;
 }
 
-.plugin-row__reason,
-.plugin-row__details {
+.plugin-row .plugin-row__reason,
+.plugin-row .plugin-row__details {
   margin-left: calc(var(--status-column) + var(--space-3));
 }
 
@@ -196,8 +196,8 @@
     flex-wrap: wrap;
   }
 
-  .plugin-row__reason,
-  .plugin-row__details {
+  .plugin-row .plugin-row__reason,
+  .plugin-row .plugin-row__details {
     margin-left: 0;
   }
 

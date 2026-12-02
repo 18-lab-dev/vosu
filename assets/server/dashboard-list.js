@@ -69,7 +69,7 @@ export function createListToolbar({ page, noun, filters, sorts, views = null, de
   const viewKey = `vosu.view.${page}.v1`;
   const state = {
     filter: filters[0].key,
-    sort: sorts.some(({ key }) => key === stored(sortKey)) ? stored(sortKey) : sorts[0].key,
+    sort: sorts.some(({ key }) => key === stored(sortKey)) ? stored(sortKey) : sorts[0]?.key ?? null,
     view: views?.includes(stored(viewKey)) ? stored(viewKey) : (defaultView ?? views?.[0] ?? null),
   };
   const chips = new Map();
@@ -93,7 +93,9 @@ export function createListToolbar({ page, noun, filters, sorts, views = null, de
     store(sortKey, state.sort);
     onChange(state);
   });
-  const controls = el('div', { className: 'list-controls' }, el('label', { className: 'list-sort' }, el('span', { text: 'Sort' }), sort));
+  // A list in its source's own order (Available) offers no sort.
+  const controls = el('div', { className: 'list-controls' },
+    sorts.length > 1 ? el('label', { className: 'list-sort' }, el('span', { text: 'Sort' }), sort) : null);
   const viewButtons = new Map();
   if (views) {
     const group = el('div', { className: 'v-seg list-view', attrs: { role: 'group', 'aria-label': 'View' } });

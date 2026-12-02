@@ -23,7 +23,7 @@
   gap: var(--space-3);
   align-items: center;
   justify-content: space-between;
-  min-height: 2rem;
+  min-height: 1.75rem;
   padding: 0 var(--space-3);
 }
 
@@ -54,16 +54,21 @@
   text-decoration: underline;
 }
 
-/* One line per item: a tone dot, the message (its lead in the body colour)
-   and at most two controls. Long content folds behind its own Details. */
+/* Exactly one line per item: a tone dot, the message truncated with an
+   ellipsis (full text in its tooltip) and at most two compact controls.
+   Long content folds behind its own Details, which wraps below. */
 .attention-row {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-3);
+  flex-wrap: nowrap;
+  gap: 0 var(--space-3);
   align-items: center;
-  min-height: 2.5rem;
-  padding: var(--space-1) var(--space-3);
+  min-height: 1.875rem;
+  padding: 0.125rem var(--space-3);
   border-top: var(--hair) solid var(--rule);
+}
+
+.attention-row.migration-summary {
+  flex-wrap: wrap;
 }
 
 .attention-row::before {
@@ -89,11 +94,13 @@
 }
 
 .attention-row > p {
-  flex: 1 1 24rem;
+  flex: 1 1 0;
   min-width: 0;
   margin: 0;
+  overflow: hidden;
   color: var(--fg-dim);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .attention-row strong {
@@ -491,4 +498,94 @@
 
 .catalog-card > .gallery--empty {
   display: none;
+}
+
+/* --------------------------------------------------- headers and tone */
+
+/* A section heading with its one muted line of context beside it; the
+   page's folder actions sit in the page head row instead. */
+.tools-catalog__header.tools-installed__header {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.tools-catalog__header.tools-installed__header .plugins__intro {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The status tone lives on the dot and badge; the reason itself is quiet
+   text, one line, with the full sentence in its tooltip and Details. */
+.tool-card .tool-card__error,
+.tool-card .tool-card__blocker {
+  display: block;
+  overflow: hidden;
+  color: var(--fg-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Fallback art: a monogram on a muted hue derived from the name. */
+.tool-card__icon--monogram {
+  color: var(--fg);
+  background: hsl(var(--tile-hue) 22% 26%);
+  border-color: hsl(var(--tile-hue) 18% 36%);
+}
+
+[data-theme="light"] .tool-card__icon--monogram {
+  background: hsl(var(--tile-hue) 30% 88%);
+  border-color: hsl(var(--tile-hue) 20% 72%);
+}
+
+/* Wide screens give lists and grids room: four overlay cards per row at
+   1920 px (five from 2240 px, homepage.css). Prose keeps its own measure. */
+@media (min-width: 100rem) and (max-width: 139.99rem) {
+  :root {
+    --max: 120rem;
+  }
+}
+
+/* -------------------------------------------- Available: List view */
+
+.results[data-view="list"] > .catalog-card {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.results[data-view="list"] > .catalog-card > .gallery {
+  display: none;
+}
+
+.results[data-view="list"] .catalog-card__main {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) minmax(0, 1.4fr) auto;
+  gap: 0 var(--space-4);
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+}
+
+.results[data-view="list"] .catalog-card__main > :not(.counter-card__title-row, .catalog-card__description, .catalog-card__footer) {
+  display: none;
+}
+
+.results[data-view="list"] .catalog-card h2 {
+  font-size: 1rem;
+}
+
+.results[data-view="list"] .catalog-card__description {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.results[data-view="list"] .catalog-card__footer {
+  grid-column: 3;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }

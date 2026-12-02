@@ -174,9 +174,18 @@ function artSource(value) {
 // Card art shared by tool and catalog cards (manifest `icon`/`banner`, catalog
 // `icon_url`/`banner_url`). A missing or broken icon falls back to the
 // initials tile; a missing or broken banner leaves the card without one.
+// Without art (or when it fails) the tile is a monogram on a muted hue
+// derived from the name, so the same package always looks the same.
 export function cardIcon(name, url) {
   const frame = node('div', undefined, 'tool-card__icon'); frame.setAttribute('aria-hidden', 'true');
-  const initials = () => frame.replaceChildren(String(name || '?').trim().slice(0, 2));
+  const label = String(name || '?').trim();
+  const initials = () => {
+    let hash = 0;
+    for (const character of label) hash = (hash * 31 + character.codePointAt(0)) % 360;
+    frame.classList.add('tool-card__icon--monogram');
+    frame.style.setProperty('--tile-hue', String(hash));
+    frame.replaceChildren(label.slice(0, 2));
+  };
   const source = artSource(url);
   if (source) frame.append(image(source, initials)); else initials();
   return frame;
