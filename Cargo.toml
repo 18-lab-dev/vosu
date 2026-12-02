@@ -78,6 +78,8 @@ linux-process-events = ["vosu-sys/linux-process-events", "vosu-core/linux-proces
 test-harness = ["vosu-core/test-harness", "vosu-net/test-harness", "vosu-osu/test-harness", "vosu-osu-state/test-harness", "vosu-overlay-host/test-harness", "vosu-plugin-testkit", "vosu-plugin-testkit/test-harness"]
 # Diagnostic-only; never included in packaged release feature sets.
 read-plan-profile = ["vosu-plugin-internal/read-plan-profile"]
+# Enables the separate allocation census in adapter_projection_bench only.
+bench-allocation-counts = []
 [dependencies]
 vosu-adapter-upstream = { path = "crates/vosu-adapter-upstream" }
 vosu-adapter-gosumemory = { path = "crates/vosu-adapter-gosumemory" }
@@ -124,7 +126,7 @@ tokio-tungstenite = "=0.29.0"
 toml = "=1.1.2"
 vosu-osu-calc = { path = "crates/vosu-osu-calc" }
 vosu-osu-model = { path = "crates/vosu-osu-model" }
-vosu-osu-state = { path = "crates/vosu-osu-state" }
+vosu-osu-state = { path = "crates/vosu-osu-state", features = ["bench-harness"] }
 vosu-net = { path = "crates/vosu-net" }
 tracing-subscriber = { version = "=0.3.23", features = ["fmt", "env-filter", "ansi", "registry"] }
 getrandom = "=0.4.3"
@@ -176,6 +178,22 @@ harness = false
 
 [[bench]]
 name = "api_v1_bench"
+harness = false
+
+[[bench]]
+name = "reducer_bench"
+harness = false
+
+[[bench]]
+name = "state_scale_bench"
+harness = false
+
+[[bench]]
+name = "adapter_projection_bench"
+harness = false
+
+[[bench]]
+name = "websocket_fanout_bench"
 harness = false
 
 [[example]]

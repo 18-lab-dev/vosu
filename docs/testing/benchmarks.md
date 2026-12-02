@@ -78,6 +78,37 @@ Intervals describe these rounds, not immunity to systematic fixture or host
 bias. Repeated `--binary` accepts more than two revisions. Timing controls:
 `--warmup`, `--measurement`, `--samples`, `--rounds`, and `--timeout`.
 
+## Reducer, state width, cold adapters, and websocket fan-out
+
+- `reducer_bench`: `reducer/{regular_gameplay,precise_gameplay,menu_result_map_switch}`
+  replays prepared stable and lazer captures, including a retry and a real map
+  switch. Each case checks every published state and capture context, in order,
+  outside timing. `state_backend/prepared_hit_tick` measures the warmed
+  production calculation kernel as gameplay advances, without the blocking
+  task handoff or rewind between traces.
+- `state_scale_bench`: `state_scale/{commit_64_fields_32_subscribers,commit_256_fields_1_subscriber,unchanged_64_fields,encode_cbor_64_fields}`
+  uses real grants, namespace schemas, snapshots and selection matching.
+  Changed batches alternate path banks and values; unchanged batches preserve
+  selected values. Guards cover exact notifications, latest-only revision
+  coalescing, atomic rejection at the retained-byte limit and decoded CBOR.
+- `adapter_projection_bench`: `adapter_cold/{v1,v2,v2_precise,stream_companion}/{empty,history_7500}`
+  decodes a new view and emits its exact legacy bytes on every iteration. The
+  history is the combined hit-error series; no unused per-lane histories are
+  loaded into the precise fixture. Output sizes and hashes are reported before
+  timing. For the separate allocation census use
+  `cargo bench --locked -p vosu --bench adapter_projection_bench --features bench-allocation-counts -- --test`.
+- `websocket_fanout_bench`: `websocket_cpu/{plain_100,mixed_100,slow_consumer_100}`
+  drives the real v2 hub and encoder over in-memory receiver slots. Mixed
+  fan-out is 50 plain, 25 clients sharing one filter, and 25 distinct filters.
+  The slow case holds one client's write across two more generations, then
+  requires the newest frame. Its iteration is three dispatches, not one.
+  Tokio is current-thread with paused time; real-clock loopback transport
+  remains covered by the mounted `server_compat` cases.
+
+`VOSU_BENCH_CORPUS=secondary` selects the held-back reducer, state-width or
+websocket inputs without changing any Criterion IDs. Their startup fingerprints
+cover both input sets. The secondary websocket slow case holds ten writers.
+
 ## M5 D17 contract
 
 A5 (A5.6, approved 2026-11-24) freezes these names, metrics and bars before

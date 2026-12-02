@@ -76,9 +76,9 @@ struct BackendState {
     cache: BeatmapCache<LiveBeatmapEngine>,
     prepared_mods: Option<PreparedMods>,
     prepared_map: Option<PreparedMap>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "bench-harness"))]
     mods_preparation_count: u64,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "bench-harness"))]
     map_preparation_count: u64,
     live_key: Option<String>,
     live: Option<Arc<LiveProgressiveBeatmap>>,
@@ -173,9 +173,9 @@ impl Default for BackendState {
             cache: BeatmapCache::new(LiveBeatmapEngine),
             prepared_mods: None,
             prepared_map: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "bench-harness"))]
             mods_preparation_count: 0,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "bench-harness"))]
             map_preparation_count: 0,
             live_key: None,
             live: None,
@@ -207,6 +207,22 @@ impl Default for LiveStateCalculationBackend {
 impl LiveStateCalculationBackend {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Runs the production kernel without the runtime's blocking handoff.
+    #[cfg(feature = "bench-harness")]
+    pub fn calculate_for_bench(
+        &self,
+        request: StateCalculationRequest,
+    ) -> Result<StateCalculationResult, StateWorkerError> {
+        Self::calculate_sync(&self.state, request)
+    }
+
+    /// Detects an unintended map or mod re-preparation in a warmed fixture.
+    #[cfg(feature = "bench-harness")]
+    pub fn preparation_counts_for_bench(&self) -> (u64, u64) {
+        let state = self.state.lock().expect("backend state lock");
+        (state.mods_preparation_count, state.map_preparation_count)
     }
 
     fn calculate_sync(
@@ -366,7 +382,7 @@ impl LiveStateCalculationBackend {
 
             if let Some(candidate) = candidate_mods {
                 state.prepared_mods = Some(candidate);
-                #[cfg(test)]
+                #[cfg(any(test, feature = "bench-harness"))]
                 {
                     state.mods_preparation_count += 1;
                 }
@@ -396,7 +412,7 @@ impl LiveStateCalculationBackend {
                 ),
                 parsed,
             });
-            #[cfg(test)]
+            #[cfg(any(test, feature = "bench-harness"))]
             {
                 state.map_preparation_count += 1;
             }
