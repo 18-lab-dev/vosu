@@ -291,6 +291,8 @@ export function mountPlugins({
     } finally {
       state.pending.delete(plugin.id);
       setBusy(control, false);
+      // A poll may have recorded the new payload while keeping this row.
+      state.lastPayload = '';
       await refresh();
     }
   }

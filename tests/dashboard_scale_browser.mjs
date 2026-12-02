@@ -208,6 +208,28 @@ export async function runScaleChecks({ browser, watchBrowser, diagnostics, failu
     await expand.click();
     check(await panel.isVisible() && await expand.getAttribute('aria-expanded') === 'true'
       && (await panel.textContent()).includes('/home/user/local-plugins/plugin1'), 'scale plugins: Details shows the row provenance');
+
+    // Publish the final state before Start replies, as a real daemon can.
+    let releaseStart;
+    const startGate = new Promise((resolve) => { releaseStart = resolve; });
+    const started = page.locator('[data-plugin-id="scale.plugin7"]');
+    await page.route(`${DASHBOARD}/api/plugins/scale.plugin7/restart`, async (route) => {
+      plugins[6] = { ...plugins[6], state: 'running', generation: 2 };
+      // This second row proves the poll rendered the final payload mid-action.
+      plugins[0] = { ...plugins[0], state: 'stopped' };
+      await startGate;
+      return route.fulfill({ json: plugins[6] });
+    });
+    await started.getByRole('button', { name: 'Start Scale plugin 7' }).click();
+    try {
+      await row.and(page.locator('[data-state="stopped"]')).waitFor({ timeout: 8000 });
+      check(await started.getAttribute('data-state') === 'stopped', 'scale plugins: a poll keeps the pending Start row in place');
+    } finally {
+      releaseStart();
+    }
+    const running = started.getByText('Running', { exact: true });
+    await running.waitFor({ timeout: 3000 }).catch(() => {});
+    check(await running.isVisible(), 'scale plugins: Start renders the final state even when the last poll already saw it');
     report.scale.plugins = { rows: plugins.length, attention: needing.length };
     await context.close();
   }
