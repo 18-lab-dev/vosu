@@ -88,6 +88,24 @@ pub(super) struct PrecisePlayerCache {
     pub(super) hit_used: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct CapturedClock {
+    pub(super) player: usize,
+    pub(super) decoupled: usize,
+    pub(super) running: u8,
+    pub(super) track: usize,
+    pub(super) audio: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CapturedSkin {
+    pub(super) manager: usize,
+    pub(super) current: usize,
+    pub(super) skin: usize,
+    pub(super) live: Option<usize>,
+    pub(super) name_object: usize,
+}
+
 /// Source-faithful osu!lazer managed-memory decoder.
 pub struct LazerMemory {
     pub(super) process: ProcessHandle,
@@ -104,6 +122,8 @@ pub struct LazerMemory {
     /// Skin name from the last batched configuration read, for `settings` (see
     /// `configuration.rs`); `None` when that read was sequential.
     pub(super) batched_skin: Option<Option<String>>,
+    /// Ruleset config cache `(entries, count)` from the last batched configuration read.
+    pub(super) batched_ruleset_cache: Option<(usize, usize)>,
     pub(super) skin_cache: Option<(usize, usize, Arc<vosu_osu_model::memory::CurrentSkin>)>,
     /// Per-capture snapshot of the current screen's field span (see `roots.rs`).
     pub(super) screen_span: (usize, usize),
@@ -124,6 +144,10 @@ pub struct LazerMemory {
     /// `global` read this capture, for `menu`; and the track length, for `mp3_length`.
     pub(super) captured_beatmap: Option<(BeatmapHead, i64, Option<String>)>,
     pub(super) captured_track_length: Option<f64>,
+    /// Playback clock chain carried from the batched `global` for `render_state`.
+    pub(super) captured_clock: Option<CapturedClock>,
+    /// Current skin chain carried from the batched `global` for `read_current_skin` and `settings`.
+    pub(super) captured_skin: Option<CapturedSkin>,
     /// Non-player `global` reads taken ahead this capture (see `menu_global.rs`).
     pub(super) menu_global: MenuGlobal,
     /// The room head the batched `global` read this capture (see `room_batch.rs`).

@@ -489,25 +489,7 @@ impl ProcessHandle {
     /// Decodes the 16-byte CLR decimal layout (`flags`, `hi`, `lo`, `mid`) to
     /// the JavaScript-compatible `f64` used by the source reader.
     pub fn read_dotnet_decimal(&self, address: usize) -> Result<f64, MemoryError> {
-        let bytes: [u8; 16] = self.read_array(address)?;
-        let flags = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
-        let hi = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-        let lo = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-        let mid = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
-        let scale = ((flags >> 16) & 0xff) as i32;
-        let reserved = flags & 0x7f00_ffff;
-        if reserved != 0 || scale > 28 {
-            return Err(corrupt(".NET decimal", address, "invalid flags or scale"));
-        }
-        let magnitude = (lo as f64)
-            + (mid as f64) * 4_294_967_296.0
-            + (hi as f64) * 18_446_744_073_709_551_616.0;
-        let value = magnitude / 10_f64.powi(scale);
-        Ok(if flags & 0x8000_0000 != 0 {
-            -value
-        } else {
-            value
-        })
+        decode_dotnet_decimal(address, self.read_array(address)?)
     }
 
     fn read_array<const N: usize>(&self, address: usize) -> Result<[u8; N], MemoryError> {
@@ -666,6 +648,27 @@ pub struct ManagedDictionaryEntry {
 pub fn checked_address_add(base: usize, offset: usize) -> Result<usize, MemoryError> {
     base.checked_add(offset)
         .ok_or(MemoryError::AddressOverflow { base, offset })
+}
+
+pub(crate) fn decode_dotnet_decimal(address: usize, bytes: [u8; 16]) -> Result<f64, MemoryError> {
+    let flags = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    let hi = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    let lo = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+    let mid = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
+    let scale = ((flags >> 16) & 0xff) as i32;
+    let reserved = flags & 0x7f00_ffff;
+    if reserved != 0 || scale > 28 {
+        return Err(corrupt(".NET decimal", address, "invalid flags or scale"));
+    }
+    let magnitude = (lo as f64)
+        + (mid as f64) * 4_294_967_296.0
+        + (hi as f64) * 18_446_744_073_709_551_616.0;
+    let value = magnitude / 10_f64.powi(scale);
+    Ok(if flags & 0x8000_0000 != 0 {
+        -value
+    } else {
+        value
+    })
 }
 
 fn checked_collection_length(

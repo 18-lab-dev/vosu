@@ -51,6 +51,8 @@ impl LazerMemory {
             captured_personal: None,
             captured_beatmap: None,
             captured_track_length: None,
+            captured_clock: None,
+            captured_skin: None,
             menu_global: MenuGlobal::default(),
             captured_room: None,
             current_screen: 0,
@@ -72,6 +74,7 @@ impl LazerMemory {
             mapped_modes: [false; 4],
             config_scratch: Vec::new(),
             batched_skin: None,
+            batched_ruleset_cache: None,
             skin_cache: None,
         }
     }
@@ -103,18 +106,26 @@ impl LazerMemory {
         }
         self.set_read_context_mode(mode);
     }
+    pub(super) fn reset_capture_state(&mut self, load_together: bool) {
+        self.validated_game_base.store(0, Ordering::Relaxed);
+        self.reset_capture_roots(load_together);
+        self.captured_personal = None;
+        self.captured_beatmap = None;
+        self.captured_track_length = None;
+        self.captured_clock = None;
+        self.captured_skin = None;
+        self.batched_skin = None;
+        self.batched_ruleset_cache = None;
+        self.menu_global = MenuGlobal::default();
+        self.captured_room = None;
+    }
+
     pub fn set_resolved_state(&mut self, game_base: usize, current_screen: usize) {
         *self
             .game_base_address
             .write()
             .expect("lazer base lock poisoned") = game_base;
-        self.validated_game_base.store(0, Ordering::Relaxed);
-        self.reset_capture_roots(false);
-        self.captured_personal = None;
-        self.captured_beatmap = None;
-        self.captured_track_length = None;
-        self.menu_global = MenuGlobal::default();
-        self.captured_room = None;
+        self.reset_capture_state(false);
         self.current_screen = current_screen;
         self.precise_player = None;
     }

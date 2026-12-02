@@ -385,6 +385,12 @@ impl LazerMemory {
             (u.global_rank + 4, 4),
         ];
         let mut stat_bytes = [[0u8; 8]; 5];
+        let mut pp_bytes = [0u8; 16];
+        let pp_address = if stats != 0 {
+            add(stats, u.pp + 8).ok()?
+        } else {
+            0
+        };
         let mut mm_header = [0u8; 0x10];
         let mut heads = [[0u8; STRING_HEAD]; 4];
         let mut head_spans = [(0usize, 0usize); 4];
@@ -397,10 +403,12 @@ impl LazerMemory {
             }
         }
         {
-            let mut requests: [ReadRequest<'_>; 10] =
+            let mut requests: [ReadRequest<'_>; 11] =
                 std::array::from_fn(|_| ReadRequest::new(0, &mut []));
             let mut count = 0;
             if stats != 0 {
+                requests[count] = ReadRequest::new(pp_address, &mut pp_bytes);
+                count += 1;
                 for (bytes, (offset, len)) in stat_bytes.iter_mut().zip(stat_fields) {
                     requests[count] = ReadRequest::new(add(stats, offset).ok()?, &mut bytes[..len]);
                     count += 1;
@@ -423,9 +431,7 @@ impl LazerMemory {
             (0.0, 0.0, 0.0, 0.0, 0, 0)
         } else {
             (
-                self.process
-                    .read_dotnet_decimal(add(stats, u.pp + 8).ok()?)
-                    .ok()?,
+                crate::process::decode_dotnet_decimal(pp_address, pp_bytes).ok()?,
                 le_f64(&stat_bytes[0]),
                 le_i64(&stat_bytes[1]) as f64,
                 le_i32(&stat_bytes[2]) as f64,

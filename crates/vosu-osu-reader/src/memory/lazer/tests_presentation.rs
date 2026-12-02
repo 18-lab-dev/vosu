@@ -176,3 +176,36 @@ fn ruleset_visual_config_reads_mania_colour_and_selected_ruleset_only() {
     assert_eq!(settings["visual.snakingInSliders"], Value::Null);
     assert_eq!(settings["mania.timingBasedNoteColouring"], true);
 }
+
+#[test]
+fn playback_clock_rejects_null_adjustments_without_dereferencing_zero_page() {
+    let o = LazerOffsets::embedded().unwrap();
+    let mut memory = SparseMemory::default();
+    memory.valid_base(0x1000, &o);
+    memory.ptr(0x1000 + o.osu_game_osu_game_base.beatmap_clock, 0x3000);
+    memory.ptr(
+        0x3000 + o.osu_game_beatmaps_framed_beatmap_clock.decoupled_track,
+        0x4000,
+    );
+    memory.put(
+        0x4000 + o.osu_framework_timing_decoupling_framed_clock.running,
+        [1],
+    );
+    memory.ptr(
+        0x4000
+            + o.osu_framework_timing_decoupling_framed_clock
+                .source_k_backing_field,
+        0x5000,
+    );
+    // Write null `track + adjustments` (0): must return Corrupt without reading `0 + frequency`.
+    memory.ptr(0x5000 + o.audio_component.as_ref().unwrap().adjustments, 0);
+    let memory = Arc::new(memory);
+    let mut decoder = reader(memory.clone());
+    decoder.set_resolved_state(0x1000, 0);
+    let freq = o.audio_adjustments.as_ref().unwrap().frequency;
+    assert!(matches!(
+        decoder.playback_clock(0),
+        Err(MemoryError::Corrupt { .. })
+    ));
+    assert_eq!(memory.read_count(freq), 0);
+}

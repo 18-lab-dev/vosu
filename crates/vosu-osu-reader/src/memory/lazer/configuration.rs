@@ -39,6 +39,8 @@ struct BatchedConfig {
     replay_settings_overlay: bool,
     /// `skin.name`, or `None` when `settings` would omit it.
     skin: Option<String>,
+    /// Ruleset config cache `(entries, count)` for `ruleset_visual_settings`.
+    ruleset_cache: (usize, usize),
 }
 
 /// Validates a dictionary header exactly as the sequential decoder does and bounds it.
@@ -95,6 +97,7 @@ impl LazerMemory {
         // keeps an unresolved base from scanning twice.
         self.game_base()?;
         self.batched_skin = None;
+        self.batched_ruleset_cache = None;
         let mut scratch = std::mem::take(&mut self.config_scratch);
         let batched = self.read_osu_config_batched(&mut scratch);
         self.config_scratch = scratch;
@@ -107,6 +110,7 @@ impl LazerMemory {
         self.leaderboard_visible = batched.leaderboard_visible;
         self.replay_settings_overlay = batched.replay_settings_overlay;
         self.batched_skin = Some(batched.skin);
+        self.batched_ruleset_cache = Some(batched.ruleset_cache);
         Ok(batched.settings)
     }
 
@@ -124,22 +128,29 @@ impl LazerMemory {
         if local == 0 || framework == 0 || cache == 0 {
             return None;
         }
-        // The skin name chain shares these levels. As in `settings`, where any failure of that
-        // chain only omits `skin.name`, a null link or failed root yields no name; reads at
-        // non-null links stay all-or-error with the rest of the batch.
+        // The skin name chain shares these levels. When `global` already carried the skin
+        // pointers for this capture, reuse them instead of walking them a second time.
         let link = |object: usize, offset: usize| {
             (object != 0).then(|| object.checked_add(offset)).flatten()
         };
-        let manager = self.root(GameRoot::SkinManager).unwrap_or(0);
-        let [local_store, framework_store, dict, current] = pointers(read_fixed(
+        let carried_skin = self.captured_skin;
+        let manager = carried_skin
+            .map(|s| s.manager)
+            .unwrap_or_else(|| self.root(GameRoot::SkinManager).unwrap_or(0));
+        let [local_store, framework_store, dict, current_read] = pointers(read_fixed(
             &self.process,
             [
                 Some(add(local, 0x20).ok()?),
                 Some(add(framework, 0x20).ok()?),
                 Some(add(cache, o.osu_game_rulesets_ruleset_config_cache.config_cache).ok()?),
-                link(manager, o.osu_game_skinning_skin_manager.current_skin),
+                if carried_skin.is_some() {
+                    None
+                } else {
+                    link(manager, o.osu_game_skinning_skin_manager.current_skin)
+                },
             ],
         )?)?;
+        let current = carried_skin.map_or(current_read, |s| s.current);
         if local_store == 0 || framework_store == 0 || dict == 0 {
             return None;
         }
@@ -150,12 +161,17 @@ impl LazerMemory {
             for (header, store) in headers.iter_mut().zip([local_store, framework_store, dict]) {
                 stage.push(add(store, DICTIONARY_HEADER).ok()?, header);
             }
-            if let Some(address) = link(current, 0x20) {
+            if carried_skin.is_none()
+                && let Some(address) = link(current, 0x20)
+            {
                 stage.push(address, &mut skin_value);
             }
             stage.read(&self.process)?;
         }
-        let skin_value = le_pointer(&skin_value)?;
+        let skin_value = match carried_skin {
+            Some(s) => s.skin,
+            None => le_pointer(&skin_value)?,
+        };
         let (local_entries, local_count) = dictionary_shape(&headers[0], MAX_COLLECTION)?;
         let (framework_entries, framework_count) = dictionary_shape(&headers[1], MAX_COLLECTION)?;
         let (dict_entries, dict_count) = dictionary_shape(&headers[2], MAX_CACHE_ENTRIES)?;
@@ -175,9 +191,13 @@ impl LazerMemory {
                 ReadRequest::new(add(local_entries, 0x10).ok()?, local_bytes),
                 ReadRequest::new(add(framework_entries, 0x10).ok()?, framework_bytes),
                 ReadRequest::new(add(dict_entries, 0x10).ok()?, dict_bytes),
-                match link(skin_value, o.osu_game_skinning_skin.name_k_backing_field) {
-                    Some(address) => ReadRequest::new(address, &mut skin_name),
-                    None => ReadRequest::new(0, &mut []),
+                if carried_skin.is_some() {
+                    ReadRequest::new(0, &mut [])
+                } else {
+                    match link(skin_value, o.osu_game_skinning_skin.name_k_backing_field) {
+                        Some(address) => ReadRequest::new(address, &mut skin_name),
+                        None => ReadRequest::new(0, &mut []),
+                    }
                 },
             ];
             let mut count = 0;
@@ -187,9 +207,14 @@ impl LazerMemory {
                     count += 1;
                 }
             }
-            self.process.read_many(&mut requests[..count]).ok()?;
+            if count > 0 {
+                self.process.read_many(&mut requests[..count]).ok()?;
+            }
         }
-        let skin_name = le_pointer(&skin_name)?;
+        let skin_name = match carried_skin {
+            Some(s) => s.name_object,
+            None => le_pointer(&skin_name)?,
+        };
         let mut local_addresses = [0; LOCAL_FIELD_COUNT];
         store_addresses(
             local_bytes,
@@ -387,6 +412,7 @@ impl LazerMemory {
             leaderboard_visible: flag(&local[5]),
             replay_settings_overlay: flag(&local[6]),
             skin,
+            ruleset_cache: (dict_entries, dict_count),
         })
     }
 

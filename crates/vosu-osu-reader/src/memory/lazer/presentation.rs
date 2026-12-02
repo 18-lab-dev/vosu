@@ -25,29 +25,61 @@ impl LazerMemory {
         if running_offset == 0 {
             return Err(missing());
         }
-        let clock = match self.gameplay_clock_for_player(player)? {
-            Some(clock) => clock,
-            None => self.beatmap_clock()?,
+        let (decoupled, running, track, audio) = if let Some(carried) = self.captured_clock
+            && carried.player == player
+        {
+            (
+                carried.decoupled,
+                carried.running,
+                carried.track,
+                carried.audio,
+            )
+        } else {
+            let clock = match self.gameplay_clock_for_player(player)? {
+                Some(clock) => clock,
+                None => self.beatmap_clock()?,
+            };
+            let decoupled = self.ptr(add(
+                clock,
+                o.osu_game_beatmaps_framed_beatmap_clock.decoupled_track,
+            )?)?;
+            if decoupled == 0 {
+                return Err(corrupt("playback clock", clock, "null decoupled track"));
+            }
+            let running = self.process.read_u8(add(decoupled, running_offset)?)?;
+            if running > 1 {
+                return Err(corrupt("playback clock", decoupled, "invalid running flag"));
+            }
+            let track = self.ptr(add(
+                decoupled,
+                o.osu_framework_timing_decoupling_framed_clock
+                    .source_k_backing_field,
+            )?)?;
+            if track == 0 {
+                return Err(corrupt("playback clock", decoupled, "null track"));
+            }
+            let audio = self.ptr(add(track, component.adjustments)?)?;
+            (decoupled, running, track, audio)
         };
-        let decoupled = self.ptr(add(
-            clock,
-            o.osu_game_beatmaps_framed_beatmap_clock.decoupled_track,
-        )?)?;
-        let running = self.process.read_u8(add(decoupled, running_offset)?)?;
         if running > 1 {
             return Err(corrupt("playback clock", decoupled, "invalid running flag"));
         }
-        let track = self.ptr(add(
-            decoupled,
-            o.osu_framework_timing_decoupling_framed_clock
-                .source_k_backing_field,
-        )?)?;
-        let audio = self.ptr(add(track, component.adjustments)?)?;
+        if track == 0 {
+            return Err(corrupt("playback clock", decoupled, "null track"));
+        }
+        if audio == 0 {
+            return Err(corrupt("playback clock", track, "null audio adjustments"));
+        }
         let value = |offset| -> Result<f64, MemoryError> {
-            Ok(f64::from_le_bytes(self.chain(
-                add(audio, offset)?,
-                &[aggregate.result, bindable.value],
-            )?))
+            let agg = self.ptr(add(audio, offset)?)?;
+            if agg == 0 {
+                return Err(corrupt("playback clock", audio, "null audio aggregate"));
+            }
+            let bind = self.ptr(add(agg, aggregate.result)?)?;
+            if bind == 0 {
+                return Err(corrupt("playback clock", agg, "null audio bindable"));
+            }
+            self.process.read_f64(add(bind, bindable.value)?)
         };
         let rate = value(adjustments.frequency)? * value(adjustments.tempo)?;
         if !rate.is_finite() {
@@ -69,20 +101,28 @@ impl LazerMemory {
         ] {
             out.insert(key.into(), Value::Null);
         }
-        let cache = self.root(GameRoot::RulesetConfigCache)?;
-        let dict = self.ptr(add(
-            cache,
-            self.offsets
-                .osu_game_rulesets_ruleset_config_cache
-                .config_cache,
-        )?)?;
-        let entries = self.ptr(add(dict, 0x10)?)?;
-        let count = self.process.read_i32(add(dict, 0x38)?)?;
-        if !(0..=64).contains(&count) {
-            return Err(corrupt("ruleset config cache", dict, "invalid count"));
+        let (entries, count) = if let Some((entries, count)) = self.batched_ruleset_cache {
+            (entries, count)
+        } else {
+            let cache = self.root(GameRoot::RulesetConfigCache)?;
+            let dict = self.ptr(add(
+                cache,
+                self.offsets
+                    .osu_game_rulesets_ruleset_config_cache
+                    .config_cache,
+            )?)?;
+            let entries = self.ptr(add(dict, 0x10)?)?;
+            let count = self.process.read_i32(add(dict, 0x38)?)?;
+            if !(0..=64).contains(&count) {
+                return Err(corrupt("ruleset config cache", dict, "invalid count"));
+            }
+            (entries, count as usize)
+        };
+        if count == 0 {
+            return Ok(());
         }
-        let prefetched = self.visual_entries(entries, count as usize);
-        for i in 0..count as usize {
+        let prefetched = self.visual_entries(entries, count);
+        for i in 0..count {
             let entry = add(entries, 0x10 + i * 0x18)?;
             let fallback_name;
             let name = if let Some(values) = &prefetched {

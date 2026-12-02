@@ -14,13 +14,7 @@ impl SynchronizedMemoryReader for LazerMemory {
         _show_mp_commands: bool,
         _read_mania_scroll_speed: bool,
     ) {
-        self.validated_game_base.store(0, Ordering::Relaxed);
-        self.reset_capture_roots(true);
-        self.captured_personal = None;
-        self.captured_beatmap = None;
-        self.captured_track_length = None;
-        self.menu_global = MenuGlobal::default();
-        self.captured_room = None;
+        self.reset_capture_state(true);
     }
 
     fn synchronize_precise(&mut self, state: ReaderSynchronization, mode: i64) {
@@ -386,6 +380,8 @@ impl MemoryReader for LazerMemory {
                 *hash = batched.beatmap_hash.clone();
             }
             self.captured_track_length = batched.track_length;
+            self.captured_clock = batched.clock;
+            self.captured_skin = batched.skin;
             self.captured_room = batched.room_head;
             // The same transitions `global` and its nested `global_precise` apply.
             self.set_playback_source(batched.replay, batched.spectator);
@@ -838,6 +834,7 @@ impl MemoryReader for LazerMemory {
             Value::String(self.offsets.osu_version.clone()),
         );
         let _ = self.ruleset_visual_settings(&mut values);
+        self.batched_ruleset_cache = None;
         let batched_skin = self.batched_skin.take();
         let skin = || -> Result<String, MemoryError> {
             let manager = self.root(GameRoot::SkinManager)?;

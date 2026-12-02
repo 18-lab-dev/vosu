@@ -7,13 +7,24 @@ use vosu_osu_model::memory::CurrentSkin;
 // Skin.cs and Skinning/RealmBackedResourceStore.cs.
 impl LazerMemory {
     pub(super) fn read_current_skin(&mut self) -> Result<Arc<CurrentSkin>, MemoryError> {
-        let manager = self.root(GameRoot::SkinManager)?;
-        let current = self.ptr(add(
-            manager,
-            self.offsets.osu_game_skinning_skin_manager.current_skin,
-        )?)?;
-        let skin = self.ptr(add(current, 0x20)?)?;
-        if skin == 0 {
+        let (manager, current, skin, carried_live) = if let Some(carried) = self.captured_skin {
+            (carried.manager, carried.current, carried.skin, carried.live)
+        } else {
+            let manager = self.root(GameRoot::SkinManager)?;
+            if manager == 0 {
+                return Err(corrupt("current skin", manager, "null skin manager"));
+            }
+            let current = self.ptr(add(
+                manager,
+                self.offsets.osu_game_skinning_skin_manager.current_skin,
+            )?)?;
+            if current == 0 {
+                return Err(corrupt("current skin", current, "null current skin"));
+            }
+            let skin = self.ptr(add(current, 0x20)?)?;
+            (manager, current, skin, None)
+        };
+        if manager == 0 || current == 0 || skin == 0 {
             return Err(corrupt("current skin", skin, "null skin"));
         }
         let offsets = &self.offsets.osu_game_skinning_skin;
@@ -41,7 +52,13 @@ impl LazerMemory {
         {
             return Err(corrupt("current skin offsets", 0, "unmeasured skin fields"));
         }
-        let live = self.ptr(add(skin, offsets.skin_info)?)?;
+        let live = match carried_live {
+            Some(live) => live,
+            None => self.ptr(add(skin, offsets.skin_info)?)?,
+        };
+        if live == 0 {
+            return Err(corrupt("current skin", live, "null skin info"));
+        }
         let mut id = [0u8; 16];
         self.process.read_exact(add(live, id_offset)?, &mut id)?;
         let builtin = builtin_identity(id);
@@ -232,5 +249,32 @@ mod tests {
         assert_eq!(skin.builtin.as_deref(), Some("argon"));
         assert!(skin.files.is_empty());
         assert_eq!(builtin_identity([0; 16]), None);
+    }
+
+    #[test]
+    fn current_skin_rejects_null_links_without_dereferencing_zero_page() {
+        let o = LazerOffsets::embedded().unwrap();
+        let mut memory = SparseMemory::default();
+        memory.valid_base(0x1000, &o);
+        memory.ptr(
+            0x1000 + o.osu_game_osu_game_base.skin_manager_k_backing_field,
+            0x3000,
+        );
+        memory.ptr(
+            0x3000 + o.osu_game_skinning_skin_manager.current_skin,
+            0x4000,
+        );
+        memory.ptr(0x4020, 0x5000);
+        // Write null `skin_info` (0): must return Corrupt without reading `0 + id_offset`.
+        memory.ptr(0x5000 + o.osu_game_skinning_skin.skin_info, 0);
+        let memory = Arc::new(memory);
+        let mut decoder = reader(memory.clone());
+        decoder.set_resolved_state(0x1000, 0);
+        let id_offset = o.skin_live.as_ref().unwrap().id;
+        assert!(matches!(
+            decoder.read_current_skin(),
+            Err(MemoryError::Corrupt { .. })
+        ));
+        assert_eq!(memory.read_count(id_offset), 0);
     }
 }
