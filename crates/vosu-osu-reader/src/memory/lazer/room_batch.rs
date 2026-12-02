@@ -156,13 +156,12 @@ impl LazerMemory {
         // The array length at +8 and leading entries at +0x10, clamped to the length's page.
         let length_address = add(entries, 8).ok()?;
         let page_end = (add(length_address, 3).ok()? | (PAGE - 1)).checked_add(1)?;
-        let mut bytes = [0u8; 8 + MAX_RANKED_USERS * RANKED_ENTRY_STRIDE];
-        let head_len =
-            (8 + RANKED_PREFETCH_ENTRIES * RANKED_ENTRY_STRIDE).min(page_end - length_address);
+        let mut head = [0u8; 8 + RANKED_PREFETCH_ENTRIES * RANKED_ENTRY_STRIDE];
+        let head_len = head.len().min(page_end - length_address);
         self.process
-            .read_exact(length_address, &mut bytes[..head_len])
+            .read_exact(length_address, &mut head[..head_len])
             .ok()?;
-        let count = le_i32(&bytes);
+        let count = le_i32(&head);
         if !(0..=MAX_RANKED_USERS as i32).contains(&count) {
             return Some(ReadStatus::NotReady);
         }
@@ -170,18 +169,24 @@ impl LazerMemory {
         let needed = 8 + count
             .checked_sub(1)
             .map_or(0, |last| last * RANKED_ENTRY_STRIDE + RANKED_ENTRY_SPAN);
-        if needed > head_len {
+        let mut extended = Vec::new();
+        let entry_bytes: &[u8] = if needed > head_len {
+            extended.resize(needed, 0);
+            extended[..head_len].copy_from_slice(&head[..head_len]);
             self.process
                 .read_exact(
                     add(length_address, head_len).ok()?,
-                    &mut bytes[head_len..needed],
+                    &mut extended[head_len..needed],
                 )
                 .ok()?;
-        }
+            &extended[8..needed]
+        } else {
+            &head[8..needed]
+        };
 
         let mut members = [(0usize, 0i64); BATCHED_ROOM_USERS];
         let mut member_count = 0;
-        for entry in bytes[8..needed].chunks(RANKED_ENTRY_STRIDE) {
+        for entry in entry_bytes.chunks(RANKED_ENTRY_STRIDE) {
             if le_i32(&entry[8..]) == 0 {
                 continue;
             }

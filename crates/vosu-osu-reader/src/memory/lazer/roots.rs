@@ -90,9 +90,20 @@ impl GameRoot {
     }
 }
 
+/// Fast-path root span stack size covering the normal game-object layout without zeroing 4 KiB.
+const ROOT_SPAN_FAST: usize = 1024;
 /// The root span read with or without the vtable pointer at +0; spans beyond it read roots one
 /// by one.
 const ROOT_SPAN_LIMIT: usize = 4096;
+
+/// `(first offset, length)` of the span covering every root; `None` when untrusted offsets
+/// overflow, which leaves each root to its own checked read.
+pub(super) fn root_span(offsets: &LazerOffsets) -> Option<(usize, usize)> {
+    let offsets = GameRoot::ALL.map(|root| root.offset(offsets));
+    let first = offsets.iter().copied().min()?;
+    let end = offsets.iter().copied().max()?.checked_add(8)?;
+    Some((first, end - first))
+}
 
 impl LazerMemory {
     /// Reads `game_base + root offset` as a pointer, at most once per capture.
@@ -120,19 +131,24 @@ impl LazerMemory {
     /// far less than a scatter entry per field. The span lies inside the game object, so it is
     /// readable whenever the fields are.
     fn load_roots(&self, base: usize) -> bool {
-        let Some((first, len)) = self.root_span() else {
-            return false;
-        };
-        let mut span = [0u8; ROOT_SPAN_LIMIT];
-        let Some(span) = span.get_mut(..len) else {
+        let Some((first, len)) = self.root_span else {
             return false;
         };
         let Ok(address) = add(base, first) else {
             return false;
         };
-        self.process.pointer_size() == 8
-            && self.process.read_exact(address, span).is_ok()
-            && self.store_roots(span, first)
+        if self.process.pointer_size() != 8 || len > ROOT_SPAN_LIMIT {
+            return false;
+        }
+        if len <= ROOT_SPAN_FAST {
+            let mut span = [0u8; ROOT_SPAN_FAST];
+            let span = &mut span[..len];
+            return self.process.read_exact(address, span).is_ok()
+                && self.store_roots(span, first);
+        }
+        let mut span = [0u8; ROOT_SPAN_LIMIT];
+        let span = &mut span[..len];
+        self.process.read_exact(address, span).is_ok() && self.store_roots(span, first)
     }
 
     /// The game vtable check of `game_base` (`read_i64(vtable)`), reading the root span in the
@@ -142,14 +158,33 @@ impl LazerMemory {
         if self.capture_roots_loaded.load(Ordering::Relaxed) || self.process.pointer_size() != 8 {
             return None;
         }
-        let (first, len) = self.root_span()?;
-        let mut span = [0u8; ROOT_SPAN_LIMIT];
-        let span = span.get_mut(..len)?;
+        let (first, len) = self.root_span?;
+        if len > ROOT_SPAN_LIMIT {
+            return None;
+        }
+        let span_addr = add(base, first).ok()?;
         let mut value = [0u8; 8];
+        if len <= ROOT_SPAN_FAST {
+            let mut span = [0u8; ROOT_SPAN_FAST];
+            let span = &mut span[..len];
+            self.process
+                .read_many(&mut [
+                    ReadRequest::new(vtable, &mut value),
+                    ReadRequest::new(span_addr, span),
+                ])
+                .ok()?;
+            let valid = le_i64(&value) as usize == self.offsets.effective_game_base_vtable();
+            if valid && self.store_roots(span, first) {
+                self.capture_roots_loaded.store(true, Ordering::Relaxed);
+            }
+            return Some(valid);
+        }
+        let mut span = [0u8; ROOT_SPAN_LIMIT];
+        let span = &mut span[..len];
         self.process
             .read_many(&mut [
                 ReadRequest::new(vtable, &mut value),
-                ReadRequest::new(add(base, first).ok()?, span),
+                ReadRequest::new(span_addr, span),
             ])
             .ok()?;
         let valid = le_i64(&value) as usize == self.offsets.effective_game_base_vtable();
@@ -167,7 +202,7 @@ impl LazerMemory {
             return None;
         }
         let base = self.game_base_address()?;
-        let (root_first, root_len) = self.root_span()?;
+        let (root_first, root_len) = self.root_span?;
         let (screen_first, screen_len) = self.screen_span;
         if screen_len == 0 {
             return None;
@@ -201,15 +236,6 @@ impl LazerMemory {
         self.store_screen(self.current_screen, screen);
         self.capture_screen_pending.store(false, Ordering::Relaxed);
         Some(())
-    }
-
-    /// `(first offset, length)` of the span covering every root; `None` when untrusted offsets
-    /// overflow, which leaves each root to its own checked read.
-    fn root_span(&self) -> Option<(usize, usize)> {
-        let offsets = GameRoot::ALL.map(|root| root.offset(&self.offsets));
-        let first = offsets.iter().copied().min()?;
-        let end = offsets.iter().copied().max()?.checked_add(8)?;
-        Some((first, end - first))
     }
 
     fn store_roots(&self, span: &[u8], span_offset: usize) -> bool {
@@ -294,6 +320,22 @@ impl LazerMemory {
             return None;
         }
         let mut out = [0u8; N];
+        if N == 8 && start.is_multiple_of(8) {
+            out.copy_from_slice(
+                &self.capture_screen_words[start / 8]
+                    .load(Ordering::Relaxed)
+                    .to_le_bytes(),
+            );
+            return Some(out);
+        }
+        if N == 4 && start % 8 <= 4 {
+            let word = self.capture_screen_words[start / 8]
+                .load(Ordering::Relaxed)
+                .to_le_bytes();
+            let shift = start % 8;
+            out.copy_from_slice(&word[shift..shift + 4]);
+            return Some(out);
+        }
         for (index, byte) in out.iter_mut().enumerate() {
             let at = start + index;
             let word = self.capture_screen_words[at / 8].load(Ordering::Relaxed);

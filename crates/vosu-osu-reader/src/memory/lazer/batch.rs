@@ -36,7 +36,7 @@ pub(super) fn read_many_key_fields<const WIDTH: usize>(
 /// readable byte are readable, so a read extended only to the end of the page holding the last
 /// required byte succeeds exactly when the required read would.
 const PAGE: usize = 4096;
-const STRING_PREFETCH_UNITS: usize = 128;
+const STRING_PREFETCH_UNITS: usize = 64;
 const MAX_STRING_UNITS: usize = 4095;
 /// Destination size for [`LazerMemory::string_head_span`]: the length plus leading units.
 pub(super) const STRING_HEAD: usize = 4 + 2 * STRING_PREFETCH_UNITS;
@@ -142,17 +142,8 @@ impl LazerMemory {
         }
         let byte_len = length * 2;
         let prefetched = &head[4..];
-        let decode = |bytes: &[u8]| {
-            char::decode_utf16(
-                bytes
-                    .chunks_exact(2)
-                    .map(|unit| u16::from_le_bytes([unit[0], unit[1]])),
-            )
-            .collect::<Result<String, _>>()
-            .ok()
-        };
         if byte_len <= prefetched.len() {
-            return decode(&prefetched[..byte_len]);
+            return crate::process::decode_utf16le(object, &prefetched[..byte_len]).ok();
         }
         let chars_address = object
             .checked_add(self.process.pointer_size() + 4)?
@@ -162,6 +153,6 @@ impl LazerMemory {
         self.process
             .read_exact(chars_address, &mut bytes[prefetched.len()..])
             .ok()?;
-        decode(&bytes)
+        crate::process::decode_utf16le(object, &bytes).ok()
     }
 }

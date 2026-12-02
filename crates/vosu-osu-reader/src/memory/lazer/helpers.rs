@@ -152,30 +152,61 @@ pub(super) fn mod_order(name: &str) -> u8 {
         _ => 99,
     }
 }
-pub(super) fn country_code(code: &str) -> i64 {
-    const CODES: [&str; 252] = [
-        "oc", "eu", "ad", "ae", "af", "ag", "ai", "al", "am", "an", "ao", "aq", "ar", "as", "at",
-        "au", "aw", "az", "ba", "bb", "bd", "be", "bf", "bg", "bh", "bi", "bj", "bm", "bn", "bo",
-        "br", "bs", "bt", "bv", "bw", "by", "bz", "ca", "cc", "cd", "cf", "cg", "ch", "ci", "ck",
-        "cl", "cm", "cn", "co", "cr", "cu", "cv", "cx", "cy", "cz", "de", "dj", "dk", "dm", "do",
-        "dz", "ec", "ee", "eg", "eh", "er", "es", "et", "fi", "fj", "fk", "fm", "fo", "fr", "fx",
-        "ga", "gb", "gd", "ge", "gf", "gh", "gi", "gl", "gm", "gn", "gp", "gq", "gr", "gs", "gt",
-        "gu", "gw", "gy", "hk", "hm", "hn", "hr", "ht", "hu", "id", "ie", "il", "in", "io", "iq",
-        "ir", "is", "it", "jm", "jo", "jp", "ke", "kg", "kh", "ki", "km", "kn", "kp", "kr", "kw",
-        "ky", "kz", "la", "lb", "lc", "li", "lk", "lr", "ls", "lt", "lu", "lv", "ly", "ma", "mc",
-        "md", "mg", "mh", "mk", "ml", "mm", "mn", "mo", "mp", "mq", "mr", "ms", "mt", "mu", "mv",
-        "mw", "mx", "my", "mz", "na", "nc", "ne", "nf", "ng", "ni", "nl", "no", "np", "nr", "nu",
-        "nz", "om", "pa", "pe", "pf", "pg", "ph", "pk", "pl", "pm", "pn", "pr", "ps", "pt", "pw",
-        "py", "qa", "re", "ro", "ru", "rw", "sa", "sb", "sc", "sd", "se", "sg", "sh", "si", "sj",
-        "sk", "sl", "sm", "sn", "so", "sr", "st", "sv", "sy", "sz", "tc", "td", "tf", "tg", "th",
-        "tj", "tk", "tm", "tn", "to", "tl", "tr", "tt", "tv", "tw", "tz", "ua", "ug", "um", "us",
-        "uy", "uz", "va", "vc", "ve", "vg", "vi", "vn", "vu", "wf", "ws", "ye", "yt", "rs", "za",
-        "zm", "me", "zw", "xx", "a2", "o1", "ax", "gg", "im", "je", "bl", "mf",
+const fn country_digit(byte: u8) -> usize {
+    match byte {
+        b'a'..=b'z' => (byte - b'a') as usize,
+        b'A'..=b'Z' => (byte - b'A') as usize,
+        b'0'..=b'9' => 26 + (byte - b'0') as usize,
+        _ => usize::MAX,
+    }
+}
+
+const COUNTRY_TABLE: [u8; 36 * 36] = {
+    const CODES: [&[u8; 2]; 252] = [
+        b"oc", b"eu", b"ad", b"ae", b"af", b"ag", b"ai", b"al", b"am", b"an", b"ao", b"aq", b"ar",
+        b"as", b"at", b"au", b"aw", b"az", b"ba", b"bb", b"bd", b"be", b"bf", b"bg", b"bh", b"bi",
+        b"bj", b"bm", b"bn", b"bo", b"br", b"bs", b"bt", b"bv", b"bw", b"by", b"bz", b"ca", b"cc",
+        b"cd", b"cf", b"cg", b"ch", b"ci", b"ck", b"cl", b"cm", b"cn", b"co", b"cr", b"cu", b"cv",
+        b"cx", b"cy", b"cz", b"de", b"dj", b"dk", b"dm", b"do", b"dz", b"ec", b"ee", b"eg", b"eh",
+        b"er", b"es", b"et", b"fi", b"fj", b"fk", b"fm", b"fo", b"fr", b"fx", b"ga", b"gb", b"gd",
+        b"ge", b"gf", b"gh", b"gi", b"gl", b"gm", b"gn", b"gp", b"gq", b"gr", b"gs", b"gt", b"gu",
+        b"gw", b"gy", b"hk", b"hm", b"hn", b"hr", b"ht", b"hu", b"id", b"ie", b"il", b"in", b"io",
+        b"iq", b"ir", b"is", b"it", b"jm", b"jo", b"jp", b"ke", b"kg", b"kh", b"ki", b"km", b"kn",
+        b"kp", b"kr", b"kw", b"ky", b"kz", b"la", b"lb", b"lc", b"li", b"lk", b"lr", b"ls", b"lt",
+        b"lu", b"lv", b"ly", b"ma", b"mc", b"md", b"mg", b"mh", b"mk", b"ml", b"mm", b"mn", b"mo",
+        b"mp", b"mq", b"mr", b"ms", b"mt", b"mu", b"mv", b"mw", b"mx", b"my", b"mz", b"na", b"nc",
+        b"ne", b"nf", b"ng", b"ni", b"nl", b"no", b"np", b"nr", b"nu", b"nz", b"om", b"pa", b"pe",
+        b"pf", b"pg", b"ph", b"pk", b"pl", b"pm", b"pn", b"pr", b"ps", b"pt", b"pw", b"py", b"qa",
+        b"re", b"ro", b"ru", b"rw", b"sa", b"sb", b"sc", b"sd", b"se", b"sg", b"sh", b"si", b"sj",
+        b"sk", b"sl", b"sm", b"sn", b"so", b"sr", b"st", b"sv", b"sy", b"sz", b"tc", b"td", b"tf",
+        b"tg", b"th", b"tj", b"tk", b"tm", b"tn", b"to", b"tl", b"tr", b"tt", b"tv", b"tw", b"tz",
+        b"ua", b"ug", b"um", b"us", b"uy", b"uz", b"va", b"vc", b"ve", b"vg", b"vi", b"vn", b"vu",
+        b"wf", b"ws", b"ye", b"yt", b"rs", b"za", b"zm", b"me", b"zw", b"xx", b"a2", b"o1", b"ax",
+        b"gg", b"im", b"je", b"bl", b"mf",
     ];
-    CODES
-        .iter()
-        .position(|candidate| candidate.eq_ignore_ascii_case(code))
-        .map_or(0, |index| index as i64 + 1)
+    let mut table = [0u8; 36 * 36];
+    let mut i = 0;
+    while i < CODES.len() {
+        let a = country_digit(CODES[i][0]);
+        let b = country_digit(CODES[i][1]);
+        table[a * 36 + b] = (i + 1) as u8;
+        i += 1;
+    }
+    table
+};
+
+pub(super) fn country_code(code: &str) -> i64 {
+    let bytes = code.as_bytes();
+    if bytes.len() != 2 {
+        return 0;
+    }
+    let a = country_digit(bytes[0]);
+    let b = country_digit(bytes[1]);
+    if a < 36 && b < 36 {
+        COUNTRY_TABLE[a * 36 + b] as i64
+    } else {
+        0
+    }
 }
 pub(super) fn lazer_ranked_status(raw_status: i32) -> f64 {
     match raw_status {
@@ -220,10 +251,22 @@ pub(super) fn set_stat(s: &mut Statistics, key: i32, v: i64) {
 pub(super) fn object_count(s: &Statistics) -> i64 {
     s.meh + s.ok + s.good + s.great + s.perfect + s.miss
 }
+/// MD5 of `"[]"`, matching `vosu_osu_model::mods_checksum(&[])`.
+const EMPTY_JSON_MODS_CHECKSUM: &str = "d751713988987e9331980363e24189ce";
+
 /// Decodes a score's `ModsJson` text; empty text means no mods.
 pub(super) fn mods_from_json(score_info: usize, text: &str) -> Result<CalculateMods, MemoryError> {
     if text.is_empty() {
         return Ok(default_mods());
+    }
+    if text == "[]" {
+        return Ok(CalculateMods {
+            checksum: EMPTY_JSON_MODS_CHECKSUM.to_owned(),
+            number: 0,
+            name: String::new(),
+            array: Vec::new(),
+            rate: 1.0,
+        });
     }
     let array = serde_json::from_str::<Vec<Mod>>(text)
         .map_err(|_| corrupt("mods json", score_info, "invalid JSON"))?;
@@ -395,4 +438,58 @@ pub(super) fn mime(name: &str) -> String {
 }
 pub(super) fn js_fixed2(value: f64) -> f64 {
     vosu_osu_model::fix_decimals(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn country_code_table_matches_case_insensitive_codes_and_rejects_invalid() {
+        assert_eq!(country_code("oc"), 1);
+        assert_eq!(country_code("OC"), 1);
+        assert_eq!(country_code("us"), 225);
+        assert_eq!(country_code("US"), 225);
+        assert_eq!(country_code("a2"), 245);
+        assert_eq!(country_code("O1"), 246);
+        assert_eq!(country_code("mf"), 252);
+        assert_eq!(country_code(""), 0);
+        assert_eq!(country_code("usa"), 0);
+        assert_eq!(country_code("??"), 0);
+    }
+
+    #[test]
+    fn empty_json_mods_fast_path_matches_full_calculation() {
+        assert_eq!(
+            mods_from_json(0x1000, "[]").unwrap(),
+            calculate_mods(Vec::new())
+        );
+    }
+
+    #[test]
+    fn utf16le_fast_path_matches_std_decode_across_ascii_unicode_and_surrogates() {
+        let to_bytes = |s: &str| -> Vec<u8> {
+            s.encode_utf16()
+                .flat_map(|u| u.to_le_bytes())
+                .collect()
+        };
+        for sample in ["", "Player", "0123456789abcdef", "café", "日本語🎵test"] {
+            let bytes = to_bytes(sample);
+            assert_eq!(
+                crate::process::decode_utf16le(0x1000, &bytes).unwrap(),
+                sample
+            );
+            assert_eq!(
+                crate::process::eq_utf16le_ascii(&bytes, sample),
+                sample.is_ascii()
+            );
+        }
+        // Unpaired high surrogate (0xD800) must still return InvalidUtf16.
+        let invalid = [b'a', 0, 0x00, 0xD8];
+        assert!(matches!(
+            crate::process::decode_utf16le(0x2000, &invalid),
+            Err(MemoryError::InvalidUtf16 { address: 0x2000 })
+        ));
+        assert!(!crate::process::eq_utf16le_ascii(&invalid, "a?"));
+    }
 }

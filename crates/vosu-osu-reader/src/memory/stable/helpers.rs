@@ -112,13 +112,28 @@ fn mod_checksum(array: &[Mod]) -> String {
 /// clone of an earlier result is that result.
 const RECENT_MODS: usize = 4;
 
+/// MD5 of `"[]"`, matching `mod_checksum(&[])`.
+const EMPTY_MOD_CHECKSUM: &str = "d751713988987e9331980363e24189ce";
+
 pub(super) fn mods(bits: i64) -> CalculateMods {
+    if bits == 0 {
+        return CalculateMods {
+            checksum: EMPTY_MOD_CHECKSUM.to_owned(),
+            number: 0,
+            name: String::new(),
+            array: Vec::new(),
+            rate: 1.0,
+        };
+    }
     thread_local! {
         static RECENT: std::cell::RefCell<Vec<(i64, CalculateMods)>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
     RECENT.with_borrow_mut(|recent| {
         if let Some(index) = recent.iter().position(|(cached, _)| *cached == bits) {
+            if index + 1 == recent.len() {
+                return recent[index].1.clone();
+            }
             let entry = recent.remove(index);
             let value = entry.1.clone();
             recent.push(entry);
@@ -369,4 +384,14 @@ pub(super) fn net_date(high: i32, low: i32) -> Result<String, MemoryError> {
 
 pub(super) fn stable_ranked_status(raw_status: i64) -> f64 {
     raw_status as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_mods_fast_path_matches_decode_mods() {
+        assert_eq!(mods(0), decode_mods(0));
+    }
 }

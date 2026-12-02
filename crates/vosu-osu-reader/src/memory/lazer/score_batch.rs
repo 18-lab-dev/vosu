@@ -28,7 +28,7 @@ fn statistics_shape(
 fn push_statistics<'a, const N: usize>(
     stage: &mut Stage<'a, N>,
     shape: Option<(usize, usize)>,
-    dst: &'a mut [u8; MAX_STATISTICS * STATISTICS_ENTRY],
+    dst: &'a mut [u8],
 ) -> Option<usize> {
     match shape {
         Some((entries, count)) if count > 0 => {
@@ -203,17 +203,38 @@ impl LazerMemory {
         let current_shape = statistics_shape(statistics, &headers[0])?;
         let maximum_shape = statistics_shape(maximum, &headers[1])?;
 
-        let mut entries = [[0u8; MAX_STATISTICS * STATISTICS_ENTRY]; 2];
+        const FAST_STATISTICS: usize = 8;
         let mut username_head = [0u8; STRING_HEAD];
-        let mut stage = Stage::<3>::new();
-        let [statistics_entries, maximum_entries] = &mut entries;
-        let statistics_len = push_statistics(&mut stage, current_shape, statistics_entries)?;
-        let maximum_len = push_statistics(&mut stage, maximum_shape, maximum_entries)?;
-        let username_len = self.push_string_head(&mut stage, username, &mut username_head)?;
-        stage.read(&self.process)?;
-
-        let statistics = statistics_from(&entries[0][..statistics_len]);
-        let maximum_statistics = statistics_from(&entries[1][..maximum_len]);
+        let (statistics, maximum_statistics, username_len) = if current_shape
+            .is_none_or(|(_, c)| c <= FAST_STATISTICS)
+            && maximum_shape.is_none_or(|(_, c)| c <= FAST_STATISTICS)
+        {
+            let mut entries = [[0u8; FAST_STATISTICS * STATISTICS_ENTRY]; 2];
+            let mut stage = Stage::<3>::new();
+            let [statistics_entries, maximum_entries] = &mut entries;
+            let statistics_len = push_statistics(&mut stage, current_shape, statistics_entries)?;
+            let maximum_len = push_statistics(&mut stage, maximum_shape, maximum_entries)?;
+            let username_len = self.push_string_head(&mut stage, username, &mut username_head)?;
+            stage.read(&self.process)?;
+            (
+                statistics_from(&entries[0][..statistics_len]),
+                statistics_from(&entries[1][..maximum_len]),
+                username_len,
+            )
+        } else {
+            let mut entries = [[0u8; MAX_STATISTICS * STATISTICS_ENTRY]; 2];
+            let mut stage = Stage::<3>::new();
+            let [statistics_entries, maximum_entries] = &mut entries;
+            let statistics_len = push_statistics(&mut stage, current_shape, statistics_entries)?;
+            let maximum_len = push_statistics(&mut stage, maximum_shape, maximum_entries)?;
+            let username_len = self.push_string_head(&mut stage, username, &mut username_head)?;
+            stage.read(&self.process)?;
+            (
+                statistics_from(&entries[0][..statistics_len]),
+                statistics_from(&entries[1][..maximum_len]),
+                username_len,
+            )
+        };
         let username = self.string_from_span(username, &username_head, username_len)?;
         let mods =
             mods_from_json(info, &self.string_from_span(mods, &mods_head, mods_len)?).ok()?;

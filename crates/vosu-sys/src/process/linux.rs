@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
+use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 #[cfg(any(feature = "linux-process-events", feature = "test-harness"))]
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -15,10 +16,12 @@ use vosu_plugin_api::memory::{
     MemoryError, MemoryRegion, ProcessBitness, ProcessMemory, ReadRequest,
 };
 
+mod batch;
+
 const MAX_PROC_FILE: u64 = 1024 * 1024;
 const MAX_COMM_FILE: u64 = 4096;
 const PERMISSION_GUIDANCE: &str = "Run vosu --setup before starting it to install the required capabilities; setup requests operating-system authentication when needed.";
-const STACK_IOVEC_CAPACITY: usize = 32;
+const STACK_IOVEC_CAPACITY: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinuxProcessMetadata {
@@ -55,6 +58,7 @@ fn owned_by_real_uid(dir: &Path) -> io::Result<bool> {
     Ok(uid == unsafe { libc::getuid() })
 }
 
+#[cfg(test)]
 trait ProcessVmReadv: Send + Sync {
     fn readv(
         &self,
@@ -66,47 +70,64 @@ trait ProcessVmReadv: Send + Sync {
     fn iov_max(&self) -> usize;
 }
 
-#[derive(Debug)]
-struct LibcProcessVmReadv;
+#[derive(Clone)]
+enum Syscall {
+    Libc,
+    #[cfg(test)]
+    Mock(Arc<dyn ProcessVmReadv>),
+}
 
-impl ProcessVmReadv for LibcProcessVmReadv {
+impl Syscall {
+    #[inline]
     fn readv(
         &self,
         pid: libc::pid_t,
         local: &mut [libc::iovec],
         remote: &[libc::iovec],
     ) -> Result<usize, i32> {
-        // SAFETY: both iovec arrays borrow live buffers for the duration of this call.
-        let result = unsafe {
-            libc::process_vm_readv(
-                pid,
-                local.as_ptr(),
-                local.len() as libc::c_ulong,
-                remote.as_ptr(),
-                remote.len() as libc::c_ulong,
-                0,
-            )
-        };
-        if result < 0 {
-            Err(io::Error::last_os_error()
-                .raw_os_error()
-                .unwrap_or(libc::EIO))
-        } else {
-            Ok(result as usize)
+        match self {
+            Self::Libc => {
+                // SAFETY: both iovec arrays borrow live buffers for the duration of this call.
+                let result = unsafe {
+                    libc::process_vm_readv(
+                        pid,
+                        local.as_ptr(),
+                        local.len() as libc::c_ulong,
+                        remote.as_ptr(),
+                        remote.len() as libc::c_ulong,
+                        0,
+                    )
+                };
+                if result < 0 {
+                    Err(io::Error::last_os_error()
+                        .raw_os_error()
+                        .unwrap_or(libc::EIO))
+                } else {
+                    Ok(result as usize)
+                }
+            }
+            #[cfg(test)]
+            Self::Mock(mock) => mock.readv(pid, local, remote),
         }
     }
 
     fn iov_max(&self) -> usize {
-        // SAFETY: sysconf has no memory-safety preconditions.
-        let value = unsafe { libc::sysconf(libc::_SC_IOV_MAX) };
-        if value > 0 { value as usize } else { 1024 }
+        match self {
+            Self::Libc => {
+                // SAFETY: sysconf has no memory-safety preconditions.
+                let value = unsafe { libc::sysconf(libc::_SC_IOV_MAX) };
+                if value > 0 { value as usize } else { 1024 }
+            }
+            #[cfg(test)]
+            Self::Mock(mock) => mock.iov_max(),
+        }
     }
 }
 
 pub struct LinuxProcessMemory {
     pid: libc::pid_t,
     proc_root: PathBuf,
-    syscall: Arc<dyn ProcessVmReadv>,
+    syscall: Syscall,
     iov_max: OnceLock<usize>,
     maps_capacity: AtomicUsize,
     pidfd: Option<Arc<OwnedFd>>,
@@ -143,23 +164,28 @@ impl LinuxProcessMemory {
         let pidfd = open_pidfd(pid).map(Arc::new);
         #[cfg(not(feature = "linux-process-events"))]
         let pidfd = None;
-        Self::with_parts_and_pidfd(
-            pid,
-            PathBuf::from("/proc"),
-            Arc::new(LibcProcessVmReadv),
-            pidfd,
-        )
+        Self::with_syscall_and_pidfd(pid, PathBuf::from("/proc"), Syscall::Libc, pidfd)
     }
 
     #[cfg(test)]
     fn with_parts(pid: u32, proc_root: PathBuf, syscall: Arc<dyn ProcessVmReadv>) -> Self {
-        Self::with_parts_and_pidfd(pid, proc_root, syscall, None)
+        Self::with_syscall_and_pidfd(pid, proc_root, Syscall::Mock(syscall), None)
     }
 
+    #[cfg(test)]
     fn with_parts_and_pidfd(
         pid: u32,
         proc_root: PathBuf,
         syscall: Arc<dyn ProcessVmReadv>,
+        pidfd: Option<Arc<OwnedFd>>,
+    ) -> Self {
+        Self::with_syscall_and_pidfd(pid, proc_root, Syscall::Mock(syscall), pidfd)
+    }
+
+    fn with_syscall_and_pidfd(
+        pid: u32,
+        proc_root: PathBuf,
+        syscall: Syscall,
         pidfd: Option<Arc<OwnedFd>>,
     ) -> Self {
         let start_time = process_start_time_at(&proc_root, pid);
@@ -185,194 +211,6 @@ impl LinuxProcessMemory {
         self.maps_capacity
             .store((bytes.len() + 1).max(4096), Ordering::Relaxed);
         Ok(regions)
-    }
-
-    /// Reads requests whose ranges lie close together as one remote range each; the kernel
-    /// pins and walks every remote iovec separately, so a span is cheaper than its parts.
-    ///
-    /// Requests join a span only when the gap between them lies on pages a member already
-    /// touches. Readability is page-granular, so a span is readable exactly when each of its
-    /// requests is, and failures surface as they would for the separate reads. `None` leaves
-    /// the batch to [`Self::read_many_direct`]'s per-request ranges.
-    fn read_many_coalesced(
-        &self,
-        reads: &mut [ReadRequest<'_>],
-    ) -> Option<Result<(), MemoryError>> {
-        const CAPACITY: usize = 64;
-        const GAP: usize = 512;
-        const SCRATCH: usize = 4096;
-        const PAGE: usize = 4096;
-
-        let mut order = [(0usize, 0usize, 0usize); CAPACITY];
-        let mut count = 0;
-        for (index, request) in reads.iter().enumerate() {
-            if request.dst.is_empty() {
-                continue;
-            }
-            if count == CAPACITY {
-                return None;
-            }
-            let end = request.address.checked_add(request.dst.len())?;
-            order[count] = (request.address, end, index);
-            count += 1;
-        }
-        if count < 2 {
-            return None;
-        }
-        let order = &mut order[..count];
-        order.sort_unstable_by_key(|(start, _, _)| *start);
-
-        // (start, end, first member in `order`, member count, scratch offset)
-        let mut spans = [(0usize, 0usize, 0usize, 0usize, 0usize); CAPACITY];
-        let mut span_count = 0;
-        for (member, &(start, end, _)) in order.iter().enumerate() {
-            if span_count > 0 {
-                let span = &mut spans[span_count - 1];
-                let joined_end = span.1.max(end);
-                if start <= span.1.saturating_add(GAP)
-                    && start / PAGE <= (span.1 - 1) / PAGE + 1
-                    && joined_end - span.0 <= SCRATCH
-                {
-                    span.1 = joined_end;
-                    span.3 += 1;
-                    continue;
-                }
-            }
-            spans[span_count] = (start, end, member, 1, 0);
-            span_count += 1;
-        }
-        if span_count == count {
-            return None;
-        }
-        let mut scratch_len = 0;
-        for span in &mut spans[..span_count] {
-            if span.3 > 1 {
-                span.4 = scratch_len;
-                scratch_len += span.1 - span.0;
-            }
-        }
-        if scratch_len > SCRATCH {
-            return None;
-        }
-
-        let mut scratch = [0u8; SCRATCH];
-        let scratch_ptr = scratch.as_mut_ptr();
-        let empty = libc::iovec {
-            iov_base: std::ptr::null_mut(),
-            iov_len: 0,
-        };
-        let mut local = [empty; CAPACITY];
-        let mut remote = [empty; CAPACITY];
-        for (index, &(start, end, first, members, offset)) in spans[..span_count].iter().enumerate()
-        {
-            local[index] = if members == 1 {
-                let dst = &mut reads[order[first].2].dst;
-                libc::iovec {
-                    iov_base: dst.as_mut_ptr().cast(),
-                    iov_len: dst.len(),
-                }
-            } else {
-                libc::iovec {
-                    // SAFETY: the checked total scratch length covers this disjoint span.
-                    iov_base: unsafe { scratch_ptr.add(offset) }.cast(),
-                    iov_len: end - start,
-                }
-            };
-            remote[index] = libc::iovec {
-                iov_base: start as *mut libc::c_void,
-                iov_len: end - start,
-            };
-        }
-        let iov_max = *self.iov_max.get_or_init(|| self.syscall.iov_max().max(1));
-        for (local, remote) in local[..span_count]
-            .chunks_mut(iov_max)
-            .zip(remote[..span_count].chunks(iov_max))
-        {
-            if let Err(error) = self.read_batch_iov(local, remote) {
-                return Some(Err(error));
-            }
-        }
-        for &(start, _, first, members, offset) in &spans[..span_count] {
-            if members == 1 {
-                continue;
-            }
-            for &(address, end, index) in &order[first..first + members] {
-                let from = offset + (address - start);
-                reads[index]
-                    .dst
-                    .copy_from_slice(&scratch[from..from + (end - address)]);
-            }
-        }
-        Some(Ok(()))
-    }
-
-    fn read_many_direct(&self, reads: &mut [ReadRequest<'_>]) -> Result<(), MemoryError> {
-        if let Some(result) = self.read_many_coalesced(reads) {
-            return result;
-        }
-        let mut stack_local: [libc::iovec; STACK_IOVEC_CAPACITY] =
-            std::array::from_fn(|_| libc::iovec {
-                iov_base: std::ptr::null_mut(),
-                iov_len: 0,
-            });
-        let mut stack_remote = stack_local;
-        let mut count = 0;
-        let mut heap: Option<(Vec<libc::iovec>, Vec<libc::iovec>)> = None;
-        let mut capacity = reads.len();
-        for request in reads {
-            if request.dst.is_empty() {
-                // Skipped empty entries cannot consume heap slots.
-                capacity -= 1;
-                continue;
-            }
-            request
-                .address
-                .checked_add(request.dst.len())
-                .ok_or(MemoryError::AddressOverflow {
-                    base: request.address,
-                    offset: request.dst.len(),
-                })?;
-            let local = libc::iovec {
-                iov_base: request.dst.as_mut_ptr().cast(),
-                iov_len: request.dst.len(),
-            };
-            let remote = libc::iovec {
-                iov_base: request.address as *mut libc::c_void,
-                iov_len: request.dst.len(),
-            };
-            if let Some((locals, remotes)) = &mut heap {
-                locals.push(local);
-                remotes.push(remote);
-            } else if count < STACK_IOVEC_CAPACITY {
-                stack_local[count] = local;
-                stack_remote[count] = remote;
-                count += 1;
-            } else {
-                let mut locals = Vec::with_capacity(capacity);
-                let mut remotes = Vec::with_capacity(capacity);
-                locals.extend_from_slice(&stack_local);
-                remotes.extend_from_slice(&stack_remote);
-                locals.push(local);
-                remotes.push(remote);
-                heap = Some((locals, remotes));
-            }
-        }
-        let (local, remote) = match &mut heap {
-            Some((locals, remotes)) => (locals.as_mut_slice(), remotes.as_slice()),
-            None => (&mut stack_local[..count], &stack_remote[..count]),
-        };
-        if local.is_empty() {
-            return Ok(());
-        }
-        let iov_max = if local.len() == 1 {
-            1
-        } else {
-            *self.iov_max.get_or_init(|| self.syscall.iov_max().max(1))
-        };
-        for (local, remote) in local.chunks_mut(iov_max).zip(remote.chunks(iov_max)) {
-            self.read_batch_iov(local, remote)?;
-        }
-        Ok(())
     }
 
     fn read_many_fallback(&self, reads: &mut [ReadRequest<'_>]) -> Result<(), MemoryError> {
@@ -505,34 +343,43 @@ impl LinuxProcessMemory {
         chunks: &[Chunk],
     ) -> Result<(), MemoryError> {
         if chunks.len() <= STACK_IOVEC_CAPACITY {
-            let mut local: [libc::iovec; STACK_IOVEC_CAPACITY] =
-                std::array::from_fn(|_| libc::iovec {
-                    iov_base: std::ptr::null_mut(),
-                    iov_len: 0,
-                });
-            let mut remote: [libc::iovec; STACK_IOVEC_CAPACITY] =
-                std::array::from_fn(|_| libc::iovec {
-                    iov_base: std::ptr::null_mut(),
-                    iov_len: 0,
-                });
+            let mut local = [MaybeUninit::<libc::iovec>::uninit(); STACK_IOVEC_CAPACITY];
+            let mut remote = [MaybeUninit::<libc::iovec>::uninit(); STACK_IOVEC_CAPACITY];
+            let mut expected = 0usize;
             for (index, chunk) in chunks.iter().enumerate() {
                 let ptr = reads[chunk.request_index].dst[chunk.offset..].as_mut_ptr();
-                local[index] = libc::iovec {
+                expected += chunk.len;
+                local[index].write(libc::iovec {
                     iov_base: ptr.cast(),
                     iov_len: chunk.len,
-                };
-                remote[index] = libc::iovec {
+                });
+                remote[index].write(libc::iovec {
                     iov_base: chunk.address as *mut libc::c_void,
                     iov_len: chunk.len,
-                };
+                });
             }
-            return self.read_batch_iov(&mut local[..chunks.len()], &remote[..chunks.len()]);
+            // SAFETY: `local[..chunks.len()]` and `remote[..chunks.len()]` were initialized above.
+            let (local, remote) = unsafe {
+                (
+                    std::slice::from_raw_parts_mut(
+                        local.as_mut_ptr().cast::<libc::iovec>(),
+                        chunks.len(),
+                    ),
+                    std::slice::from_raw_parts(
+                        remote.as_ptr().cast::<libc::iovec>(),
+                        chunks.len(),
+                    ),
+                )
+            };
+            return self.read_batch_iov_with_len(local, remote, expected);
         }
 
         let mut local = Vec::with_capacity(chunks.len());
         let mut remote = Vec::with_capacity(chunks.len());
+        let mut expected = 0usize;
         for chunk in chunks {
             let ptr = reads[chunk.request_index].dst[chunk.offset..].as_mut_ptr();
+            expected += chunk.len;
             local.push(libc::iovec {
                 iov_base: ptr.cast(),
                 iov_len: chunk.len,
@@ -542,7 +389,7 @@ impl LinuxProcessMemory {
                 iov_len: chunk.len,
             });
         }
-        self.read_batch_iov(&mut local, &remote)
+        self.read_batch_iov_with_len(&mut local, &remote, expected)
     }
 
     fn read_batch_iov(
@@ -550,8 +397,17 @@ impl LinuxProcessMemory {
         local: &mut [libc::iovec],
         remote: &[libc::iovec],
     ) -> Result<(), MemoryError> {
-        let address = remote[0].iov_base as usize;
         let expected: usize = remote.iter().map(|iov| iov.iov_len).sum();
+        self.read_batch_iov_with_len(local, remote, expected)
+    }
+
+    fn read_batch_iov_with_len(
+        &self,
+        local: &mut [libc::iovec],
+        remote: &[libc::iovec],
+        expected: usize,
+    ) -> Result<(), MemoryError> {
+        let address = remote[0].iov_base as usize;
         let completed = self.call(local, remote, address, expected)?;
         if completed == expected {
             return Ok(());

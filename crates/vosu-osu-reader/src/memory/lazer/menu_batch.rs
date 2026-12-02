@@ -16,6 +16,14 @@ struct Text {
 }
 
 impl Text {
+    const fn empty() -> Self {
+        Self {
+            object: 0,
+            address: 0,
+            head: [0; STRING_HEAD],
+            len: 0,
+        }
+    }
     fn new(memory: &LazerMemory, pointer: &[u8; 8]) -> Option<Self> {
         let object = le_pointer(pointer)?;
         let (address, len) = if object == 0 {
@@ -123,7 +131,7 @@ impl LazerMemory {
                 .offsets
                 .osu_game_beatmaps_beatmap_set_info
                 .online_id_k_backing_field;
-            let mut requests = vec![
+            let mut requests: [ReadRequest<'_>; 10] = [
                 ReadRequest::new(add(info, b.status_int_k_backing_field).ok()?, &mut status),
                 ReadRequest::new(add(info, b.md5_hash_k_backing_field).ok()?, &mut md5),
                 ReadRequest::new(add(info, b.metadata_k_backing_field).ok()?, &mut metadata),
@@ -142,12 +150,15 @@ impl LazerMemory {
                     &mut object_count,
                 ),
                 ReadRequest::new(add(set, set_online_id).ok()?, &mut set_id),
+                // `beatmap_files` reads nothing for a null set.
+                if set != 0 {
+                    ReadRequest::new(add(set, 0x20).ok()?, &mut files)
+                } else {
+                    ReadRequest::new(0, &mut [])
+                },
             ];
-            // `beatmap_files` reads nothing for a null set.
-            if set != 0 {
-                requests.push(ReadRequest::new(add(set, 0x20).ok()?, &mut files));
-            }
-            self.read_sorted(&mut requests)?;
+            let count = if set != 0 { 10 } else { 9 };
+            self.read_sorted(&mut requests[..count])?;
         }
         let ranked_status = lazer_ranked_status(le_i32(&status));
         let (metadata, difficulty, files) = (
@@ -173,10 +184,16 @@ impl LazerMemory {
                 title_unicode,
             ] = &mut fields;
             let [approach_rate, circle_size, drain_rate, overall_difficulty] = &mut floats;
-            let mut requests = Vec::with_capacity(15);
-            requests.extend(md5.request());
-            requests.extend(file_hash.request());
-            requests.extend(difficulty_name.request());
+            let mut requests: [ReadRequest<'_>; 15] =
+                std::array::from_fn(|_| ReadRequest::new(0, &mut []));
+            let mut count = 0;
+            for req in [md5.request(), file_hash.request(), difficulty_name.request()]
+                .into_iter()
+                .flatten()
+            {
+                requests[count] = req;
+                count += 1;
+            }
             for (offset, dst) in [
                 (m.author_k_backing_field, author),
                 (m.audio_file_k_backing_field, audio),
@@ -186,7 +203,8 @@ impl LazerMemory {
                 (m.title_k_backing_field, title),
                 (m.title_unicode_k_backing_field, title_unicode),
             ] {
-                requests.push(ReadRequest::new(add(metadata, offset).ok()?, dst));
+                requests[count] = ReadRequest::new(add(metadata, offset).ok()?, dst);
+                count += 1;
             }
             for (offset, dst) in [
                 (d.approach_rate_k_backing_field, approach_rate),
@@ -194,12 +212,14 @@ impl LazerMemory {
                 (d.drain_rate_k_backing_field, drain_rate),
                 (d.overall_difficulty_k_backing_field, overall_difficulty),
             ] {
-                requests.push(ReadRequest::new(add(difficulty, offset).ok()?, dst));
+                requests[count] = ReadRequest::new(add(difficulty, offset).ok()?, dst);
+                count += 1;
             }
             if files != 0 {
-                requests.push(ReadRequest::new(add(files, 8).ok()?, &mut header));
+                requests[count] = ReadRequest::new(add(files, 8).ok()?, &mut header);
+                count += 1;
             }
-            self.read_sorted(&mut requests)?;
+            self.read_sorted(&mut requests[..count])?;
         }
         let hash = md5.decode(self)?;
         if hash == previous {
@@ -232,15 +252,32 @@ impl LazerMemory {
             return None;
         }
 
+        const SMALL_FILES: usize = 8;
         let mut username = [0u8; 8];
-        let mut texts = fields[1..]
-            .iter()
-            .map(|pointer| Text::new(self, pointer))
-            .collect::<Option<Vec<_>>>()?;
-        let mut slots = vec![0u8; size * 8];
+        let mut texts: [Text; 6] = [
+            Text::new(self, &fields[1])?,
+            Text::new(self, &fields[2])?,
+            Text::new(self, &fields[3])?,
+            Text::new(self, &fields[4])?,
+            Text::new(self, &fields[5])?,
+            Text::new(self, &fields[6])?,
+        ];
+        let mut slots_small = [0u8; SMALL_FILES * 8];
+        let mut slots_vec = if size > SMALL_FILES {
+            vec![0u8; size * 8]
+        } else {
+            Vec::new()
+        };
+        let slots: &mut [u8] = if size <= SMALL_FILES {
+            &mut slots_small[..size * 8]
+        } else {
+            &mut slots_vec
+        };
         {
-            let mut requests = Vec::with_capacity(texts.len() + 2);
-            requests.push(ReadRequest::new(
+            let mut requests: [ReadRequest<'_>; 8] =
+                std::array::from_fn(|_| ReadRequest::new(0, &mut []));
+            let mut count = 0;
+            requests[count] = ReadRequest::new(
                 add(
                     author,
                     self.offsets
@@ -249,65 +286,137 @@ impl LazerMemory {
                 )
                 .ok()?,
                 &mut username,
-            ));
-            requests.extend(texts.iter_mut().filter_map(Text::request));
-            if size != 0 {
-                requests.push(ReadRequest::new(items, &mut slots));
+            );
+            count += 1;
+            for req in texts.iter_mut().filter_map(Text::request) {
+                requests[count] = req;
+                count += 1;
             }
-            self.read_sorted(&mut requests)?;
+            if size != 0 {
+                requests[count] = ReadRequest::new(items, slots);
+                count += 1;
+            }
+            self.read_sorted(&mut requests[..count])?;
         }
 
         // Each file entry holds its realm file at +0x18 and its name at +0x20.
         let mut creator = Text::new(self, &username)?;
-        let mut entries = vec![[0u8; 16]; size];
-        {
-            let mut requests = Vec::with_capacity(size + 1);
-            requests.extend(creator.request());
-            for (slot, entry) in slots.chunks_exact(8).zip(entries.iter_mut()) {
-                let current = le_pointer(slot)?;
-                if current == 0 {
-                    return None;
+        let file_map = if size <= SMALL_FILES {
+            let mut entries = [[0u8; 16]; SMALL_FILES];
+            {
+                let mut requests: [ReadRequest<'_>; SMALL_FILES + 1] =
+                    std::array::from_fn(|_| ReadRequest::new(0, &mut []));
+                let mut count = 0;
+                if let Some(req) = creator.request() {
+                    requests[count] = req;
+                    count += 1;
                 }
-                requests.push(ReadRequest::new(add(current, 0x18).ok()?, entry));
+                for (slot, entry) in slots.chunks_exact(8).zip(entries[..size].iter_mut()) {
+                    let current = le_pointer(slot)?;
+                    if current == 0 {
+                        return None;
+                    }
+                    requests[count] = ReadRequest::new(add(current, 0x18).ok()?, entry);
+                    count += 1;
+                }
+                self.read_sorted(&mut requests[..count])?;
             }
-            self.read_sorted(&mut requests)?;
-        }
+            let mut names: [Text; SMALL_FILES] = std::array::from_fn(|_| Text::empty());
+            let mut realm_hashes = [[0u8; 8]; SMALL_FILES];
+            {
+                let mut requests: [ReadRequest<'_>; SMALL_FILES * 2] =
+                    std::array::from_fn(|_| ReadRequest::new(0, &mut []));
+                let mut count = 0;
+                for ((entry, name), hash) in entries[..size]
+                    .iter()
+                    .zip(names[..size].iter_mut())
+                    .zip(realm_hashes[..size].iter_mut())
+                {
+                    let realm = le_pointer(&entry[..8])?;
+                    if realm == 0 {
+                        return None;
+                    }
+                    *name = Text::new(self, entry[8..].try_into().unwrap())?;
+                    requests[count] = ReadRequest::new(add(realm, 0x18).ok()?, hash);
+                    count += 1;
+                }
+                for req in names[..size].iter_mut().filter_map(Text::request) {
+                    requests[count] = req;
+                    count += 1;
+                }
+                self.read_sorted(&mut requests[..count])?;
+            }
+            let mut hashes: [Text; SMALL_FILES] = std::array::from_fn(|_| Text::empty());
+            for (slot, pointer) in hashes[..size].iter_mut().zip(&realm_hashes[..size]) {
+                *slot = Text::new(self, pointer)?;
+            }
+            {
+                let mut requests: [ReadRequest<'_>; SMALL_FILES] =
+                    std::array::from_fn(|_| ReadRequest::new(0, &mut []));
+                let mut count = 0;
+                for req in hashes[..size].iter_mut().filter_map(Text::request) {
+                    requests[count] = req;
+                    count += 1;
+                }
+                self.read_sorted(&mut requests[..count])?;
+            }
+            let mut file_map = IndexMap::with_capacity(size);
+            for (name, hash) in names[..size].iter().zip(&hashes[..size]) {
+                file_map.insert(name.decode(self)?, hash.decode(self)?);
+            }
+            file_map
+        } else {
+            let mut entries = vec![[0u8; 16]; size];
+            {
+                let mut requests = Vec::with_capacity(size + 1);
+                requests.extend(creator.request());
+                for (slot, entry) in slots.chunks_exact(8).zip(entries.iter_mut()) {
+                    let current = le_pointer(slot)?;
+                    if current == 0 {
+                        return None;
+                    }
+                    requests.push(ReadRequest::new(add(current, 0x18).ok()?, entry));
+                }
+                self.read_sorted(&mut requests)?;
+            }
 
-        let mut names = Vec::with_capacity(size);
-        let mut realm_hashes = vec![[0u8; 8]; size];
-        {
-            let mut requests = Vec::with_capacity(2 * size);
-            for entry in &entries {
-                let realm = le_pointer(&entry[..8])?;
-                if realm == 0 {
-                    return None;
+            let mut names = Vec::with_capacity(size);
+            let mut realm_hashes = vec![[0u8; 8]; size];
+            {
+                let mut requests = Vec::with_capacity(2 * size);
+                for entry in &entries {
+                    let realm = le_pointer(&entry[..8])?;
+                    if realm == 0 {
+                        return None;
+                    }
+                    names.push(Text::new(self, entry[8..].try_into().unwrap())?);
                 }
-                names.push(Text::new(self, entry[8..].try_into().unwrap())?);
+                for (entry, hash) in entries.iter().zip(realm_hashes.iter_mut()) {
+                    requests.push(ReadRequest::new(
+                        add(le_pointer(&entry[..8])?, 0x18).ok()?,
+                        hash,
+                    ));
+                }
+                requests.extend(names.iter_mut().filter_map(Text::request));
+                self.read_sorted(&mut requests)?;
             }
-            for (entry, hash) in entries.iter().zip(realm_hashes.iter_mut()) {
-                requests.push(ReadRequest::new(
-                    add(le_pointer(&entry[..8])?, 0x18).ok()?,
-                    hash,
-                ));
+            let mut hashes = realm_hashes
+                .iter()
+                .map(|pointer| Text::new(self, pointer))
+                .collect::<Option<Vec<_>>>()?;
+            {
+                let mut requests = hashes
+                    .iter_mut()
+                    .filter_map(Text::request)
+                    .collect::<Vec<_>>();
+                self.read_sorted(&mut requests)?;
             }
-            requests.extend(names.iter_mut().filter_map(Text::request));
-            self.read_sorted(&mut requests)?;
-        }
-        let mut hashes = realm_hashes
-            .iter()
-            .map(|pointer| Text::new(self, pointer))
-            .collect::<Option<Vec<_>>>()?;
-        {
-            let mut requests = hashes
-                .iter_mut()
-                .filter_map(Text::request)
-                .collect::<Vec<_>>();
-            self.read_sorted(&mut requests)?;
-        }
-        let mut file_map = IndexMap::with_capacity(size);
-        for (name, hash) in names.iter().zip(&hashes) {
-            file_map.insert(name.decode(self)?, hash.decode(self)?);
-        }
+            let mut file_map = IndexMap::with_capacity(size);
+            for (name, hash) in names.iter().zip(&hashes) {
+                file_map.insert(name.decode(self)?, hash.decode(self)?);
+            }
+            file_map
+        };
 
         let creator = creator.decode(self)?;
         let [

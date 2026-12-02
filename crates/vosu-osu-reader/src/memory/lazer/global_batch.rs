@@ -158,21 +158,35 @@ impl LazerMemory {
         };
 
         let b = &self.offsets.osu_game_beatmaps_beatmap_info;
-        let mut slots = [0u8; BATCHED_LIST_BYTES];
-        let len = size.checked_mul(8).filter(|len| *len <= slots.len())?;
+        let len = size.checked_mul(8).filter(|len| *len <= BATCHED_LIST_BYTES)?;
         let (mut status, mut hash) = ([0u8; 4], [0u8; 8]);
-        let mut stage = Stage::<3>::new();
-        if len > 0 {
-            stage.push(items, &mut slots[..len]);
-        }
-        if let Some((info, _)) = beatmap_pair.filter(|(info, _)| *info != 0) {
-            stage.push(add(info, b.status_int_k_backing_field).ok()?, &mut status);
-            stage.push(add(info, b.md5_hash_k_backing_field).ok()?, &mut hash);
-        }
-        stage.read(&self.process)?;
         let mut screen = 0;
-        for slot in slots[..len].chunks_exact(8) {
-            screen = le_pointer(slot)?;
+        if len <= 64 {
+            let mut slots = [0u8; 64];
+            let mut stage = Stage::<3>::new();
+            if len > 0 {
+                stage.push(items, &mut slots[..len]);
+            }
+            if let Some((info, _)) = beatmap_pair.filter(|(info, _)| *info != 0) {
+                stage.push(add(info, b.status_int_k_backing_field).ok()?, &mut status);
+                stage.push(add(info, b.md5_hash_k_backing_field).ok()?, &mut hash);
+            }
+            stage.read(&self.process)?;
+            for slot in slots[..len].chunks_exact(8) {
+                screen = le_pointer(slot)?;
+            }
+        } else {
+            let mut slots = [0u8; BATCHED_LIST_BYTES];
+            let mut stage = Stage::<3>::new();
+            stage.push(items, &mut slots[..len]);
+            if let Some((info, _)) = beatmap_pair.filter(|(info, _)| *info != 0) {
+                stage.push(add(info, b.status_int_k_backing_field).ok()?, &mut status);
+                stage.push(add(info, b.md5_hash_k_backing_field).ok()?, &mut hash);
+            }
+            stage.read(&self.process)?;
+            for slot in slots[..len].chunks_exact(8) {
+                screen = le_pointer(slot)?;
+            }
         }
         let head = match beatmap_pair {
             None => None,

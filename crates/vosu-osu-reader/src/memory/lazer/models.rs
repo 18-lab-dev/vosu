@@ -114,6 +114,7 @@ pub struct LazerMemory {
     pub(super) game_base_address: RwLock<usize>,
     pub(super) validated_game_base: AtomicUsize,
     /// Per-capture game roots (see `roots.rs`); `UNCACHED_POINTER` until read.
+    pub(super) root_span: Option<(usize, usize)>,
     pub(super) capture_roots: [AtomicUsize; GAME_ROOTS],
     pub(super) capture_roots_loaded: AtomicBool,
     /// Per-capture player classification of `capture_player_screen` (0: none cached).

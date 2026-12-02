@@ -258,13 +258,7 @@ impl ProcessHandle {
         })?;
         let chars_address = checked_address_add(length_address, 4)?;
         let bytes = self.read_bytes(chars_address, byte_len)?;
-        let units = bytes
-            .chunks_exact(2)
-            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]));
-        std::char::decode_utf16(units)
-            .collect::<Result<String, _>>()
-            .map(ReadStatus::Ready)
-            .map_err(|_| MemoryError::InvalidUtf16 { address })
+        decode_utf16le(address, &bytes).map(ReadStatus::Ready)
     }
 
     pub fn read_managed_string_pointer(&self, address: usize) -> MemoryRead<String> {
@@ -296,14 +290,7 @@ impl ProcessHandle {
                     offset: 2,
                 })?,
         )?;
-        std::char::decode_utf16(
-            bytes
-                .chunks_exact(2)
-                .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]])),
-        )
-        .collect::<Result<String, _>>()
-        .map(ReadStatus::Ready)
-        .map_err(|_| MemoryError::InvalidUtf16 { address })
+        decode_utf16le(address, &bytes).map(ReadStatus::Ready)
     }
 
     /// Returns the occupied-slot addresses of stable's legacy
@@ -648,6 +635,47 @@ pub struct ManagedDictionaryEntry {
 pub fn checked_address_add(base: usize, offset: usize) -> Result<usize, MemoryError> {
     base.checked_add(offset)
         .ok_or(MemoryError::AddressOverflow { base, offset })
+}
+
+/// Decodes little-endian UTF-16 bytes into a preallocated `String`, taking a direct ASCII
+/// fast path and falling back to `char::decode_utf16` on the first non-ASCII code unit.
+pub(crate) fn decode_utf16le(address: usize, bytes: &[u8]) -> Result<String, MemoryError> {
+    let units = bytes.len() / 2;
+    let mut out = String::with_capacity(units);
+    let mut offset = 0usize;
+    while offset + 1 < bytes.len() {
+        let lo = bytes[offset];
+        let hi = bytes[offset + 1];
+        if hi == 0 && lo < 0x80 {
+            out.push(lo as char);
+            offset += 2;
+        } else {
+            for decoded in std::char::decode_utf16(
+                bytes[offset..]
+                    .chunks_exact(2)
+                    .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]])),
+            ) {
+                match decoded {
+                    Ok(ch) => out.push(ch),
+                    Err(_) => return Err(MemoryError::InvalidUtf16 { address }),
+                }
+            }
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Returns true iff `bytes` is the exact little-endian UTF-16 encoding of `ascii`.
+pub(crate) fn eq_utf16le_ascii(bytes: &[u8], ascii: &str) -> bool {
+    let expected = ascii.as_bytes();
+    if bytes.len() != expected.len() * 2 {
+        return false;
+    }
+    bytes
+        .chunks_exact(2)
+        .zip(expected)
+        .all(|(pair, &byte)| pair[1] == 0 && pair[0] == byte)
 }
 
 pub(crate) fn decode_dotnet_decimal(address: usize, bytes: [u8; 16]) -> Result<f64, MemoryError> {

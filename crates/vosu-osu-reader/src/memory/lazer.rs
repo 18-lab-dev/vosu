@@ -61,7 +61,7 @@ use menu_global::MenuGlobal;
 use models::*;
 pub use models::{LazerMemory, LazerPattern};
 use room_batch::{RankedState, RoomHead};
-use roots::{GAME_ROOTS, GameRoot, SCREEN_SPAN_WORDS, screen_span};
+use roots::{GAME_ROOTS, GameRoot, SCREEN_SPAN_WORDS, root_span, screen_span};
 
 #[cfg(test)]
 mod test_support;

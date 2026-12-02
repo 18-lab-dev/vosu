@@ -302,7 +302,7 @@ impl LazerMemory {
         let (local, rest) = values.split_at(LOCAL_FIELD_COUNT);
         let (framework, mania) = rest.split_at(FRAMEWORK_FIELDS.len());
         let flag = |bytes: &[u8; 8]| bytes[0] == 1;
-        let mut out = IndexMap::with_capacity(32);
+        let mut out = IndexMap::with_capacity(48);
         out.insert("client.branch".into(), Value::from(le_i32(&local[0])));
         out.insert("leaderboardType".into(), Value::from(le_i32(&local[2])));
         out.insert("sortType".into(), Value::from(le_i32(&local[3])));
@@ -354,14 +354,14 @@ impl LazerMemory {
             Value::from(f32::from_le_bytes(local[26][..4].try_into().unwrap()) as f64),
         );
         out.insert("visual.scalingMode".into(), Value::from(le_i32(&local[21])));
-        for (i, name) in [
-            (22, "positionX"),
-            (23, "positionY"),
-            (24, "sizeX"),
-            (25, "sizeY"),
+        for (i, key) in [
+            (22, "visual.positionX"),
+            (23, "visual.positionY"),
+            (24, "visual.sizeX"),
+            (25, "visual.sizeY"),
         ] {
             out.insert(
-                format!("visual.{name}"),
+                key.into(),
                 Value::from(f32::from_le_bytes(local[i][..4].try_into().unwrap()) as f64),
             );
         }

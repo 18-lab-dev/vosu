@@ -29,6 +29,7 @@ impl LazerMemory {
     }
 
     pub fn new(process: ProcessHandle, offsets: Arc<LazerOffsets>, pattern: LazerPattern) -> Self {
+        let root_span = root_span(&offsets);
         let screen_span = screen_span(&offsets);
         Self {
             process,
@@ -36,6 +37,7 @@ impl LazerMemory {
             pattern,
             game_base_address: RwLock::new(0),
             validated_game_base: AtomicUsize::new(0),
+            root_span,
             capture_roots: std::array::from_fn(|_| AtomicUsize::new(UNCACHED_POINTER)),
             capture_roots_loaded: AtomicBool::new(false),
             capture_player_screen: AtomicUsize::new(0),
@@ -351,14 +353,24 @@ impl LazerMemory {
     /// Reads every pointer slot of a list in one native read, as the sequential loop does
     /// one slot at a time, and returns the last (0 when empty).
     fn last_slot_pointer_batched(&self, items: usize, size: usize) -> Option<usize> {
-        let mut bytes = [0u8; BATCHED_LIST_BYTES];
-        let len = size.checked_mul(8).filter(|len| *len <= bytes.len())?;
+        let len = size.checked_mul(8).filter(|len| *len <= BATCHED_LIST_BYTES)?;
         if self.process.pointer_size() != 8 {
             return None;
         }
-        if len > 0 {
-            self.process.read_exact(items, &mut bytes[..len]).ok()?;
+        if len == 0 {
+            return Some(0);
         }
+        if len <= 64 {
+            let mut bytes = [0u8; 64];
+            self.process.read_exact(items, &mut bytes[..len]).ok()?;
+            let mut current = 0;
+            for slot in bytes[..len].chunks_exact(8) {
+                current = le_pointer(slot)?;
+            }
+            return Some(current);
+        }
+        let mut bytes = [0u8; BATCHED_LIST_BYTES];
+        self.process.read_exact(items, &mut bytes[..len]).ok()?;
         let mut current = 0;
         for slot in bytes[..len].chunks_exact(8) {
             current = le_pointer(slot)?;
@@ -477,14 +489,27 @@ impl LazerMemory {
         if self.process.pointer_size() != 8 || stride < 8 {
             return false;
         }
-        let mut bytes = [0u8; BATCHED_LIST_BYTES];
         let Some(len) = (size - 1)
             .checked_mul(stride)
             .and_then(|len| len.checked_add(8))
-            .filter(|len| *len <= bytes.len())
+            .filter(|len| *len <= BATCHED_LIST_BYTES)
         else {
             return false;
         };
+        if len <= 64 {
+            let mut bytes = [0u8; 64];
+            if self.process.read_exact(items, &mut bytes[..len]).is_err() {
+                return false;
+            }
+            for index in 0..size {
+                match le_pointer(&bytes[index * stride..]) {
+                    Some(pointer) => out.push(pointer),
+                    None => return false,
+                }
+            }
+            return true;
+        }
+        let mut bytes = [0u8; BATCHED_LIST_BYTES];
         if self.process.read_exact(items, &mut bytes[..len]).is_err() {
             return false;
         }

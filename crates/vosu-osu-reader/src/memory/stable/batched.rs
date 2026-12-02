@@ -11,17 +11,19 @@
 use super::readers::{MAX_LEADERBOARD_NAME_BYTES, MAX_LEADERBOARD_PLAYERS};
 use super::*;
 
+mod settings;
 mod user;
 
 /// Readability is page-granular: a range is readable exactly when every page it touches is.
 const PAGE: usize = 4096;
 /// UTF-16 bytes requested together with a string's length, so most strings take one read.
-const STRING_PREFETCH: usize = 256;
+const STRING_PREFETCH: usize = 128;
 /// Requests packed on the stack before a batch spills to the heap.
 const PACKED_REQUESTS: usize = 24;
 
 /// Bytes `[base + START, base + START + LEN)` of one object, decoded by the same absolute
 /// field offsets the sequential readers use.
+#[derive(Clone, Copy)]
 pub(super) struct Span<const START: usize, const LEN: usize> {
     bytes: [u8; LEN],
 }
@@ -121,6 +123,14 @@ pub(super) struct StringSlot {
 }
 
 impl StringSlot {
+    pub(super) const fn empty() -> Self {
+        Self {
+            address: 0,
+            len: 0,
+            prefix: [0; 4 + STRING_PREFETCH],
+            long: Vec::new(),
+        }
+    }
     pub(super) fn new(address: usize) -> Result<Self, MemoryError> {
         let mut len = 0;
         if address != 0 {
@@ -168,32 +178,31 @@ impl StringSlot {
             &mut self.long[have..],
         ))
     }
-    /// Decodes like `StableMemory::string`: null is empty, other failures are errors.
-    pub(super) fn decode(&self) -> Result<String, MemoryError> {
+    /// Returns the complete UTF-16LE byte slice validated against the length field.
+    pub(super) fn utf16_bytes(&self) -> Result<&[u8], MemoryError> {
         if self.len == 0 {
-            return Ok(String::new());
+            return Ok(&[]);
         }
         let need = self.byte_len()?;
-        let bytes = if need <= self.len - 4 {
-            &self.prefix[4..4 + need]
+        if need <= self.len - 4 {
+            Ok(&self.prefix[4..4 + need])
         } else if self.long.len() == need {
-            &self.long[..]
+            Ok(&self.long[..])
         } else {
-            return Err(MemoryError::Corrupt {
+            Err(MemoryError::Corrupt {
                 context: "stable string",
                 address: self.address,
                 message: "string remainder was not read",
-            });
-        };
-        std::char::decode_utf16(
-            bytes
-                .chunks_exact(2)
-                .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]])),
-        )
-        .collect::<Result<String, _>>()
-        .map_err(|_| MemoryError::InvalidUtf16 {
-            address: self.address,
-        })
+            })
+        }
+    }
+    /// Decodes like `StableMemory::string`: null is empty, other failures are errors.
+    pub(super) fn decode(&self) -> Result<String, MemoryError> {
+        let bytes = self.utf16_bytes()?;
+        if bytes.is_empty() {
+            return Ok(String::new());
+        }
+        crate::process::decode_utf16le(self.address, bytes)
     }
 }
 
@@ -878,144 +887,5 @@ impl StableMemory {
             out.push(entry);
         }
         Ok(ReadStatus::Ready((visible.u8(0x20) != 0, current, out)))
-    }
-
-    pub(super) fn settings_batched(&mut self) -> MemoryRead<Settings> {
-        let (cp, bp) = match self.capture.settings.take() {
-            Some(prefetched) => prefetched,
-            None => {
-                let (mut config_holder, mut bindings_holder) = (Word::new(), Word::new());
-                self.read_batch([
-                    config_holder.request(self.patterns.configuration_addr)?,
-                    bindings_holder.request(self.patterns.bindings_addr)?,
-                ])?;
-                let (mut config_word, mut bindings_word) = (Word::new(), Word::new());
-                self.read_batch([
-                    config_word.request(config_holder.ptr(0))?,
-                    bindings_word.request(bindings_holder.ptr(0))?,
-                ])?;
-                (config_word.ptr(0), bindings_word.ptr(0))
-            }
-        };
-        if cp == 0 || bp == 0 {
-            return self.not_ready();
-        }
-        if cp != self.config_identity || self.config_positions.is_empty() {
-            self.config_positions = self.setting_positions(cp, true)?;
-            self.config_identity = cp
-        }
-        if bp != self.binding_identity || self.binding_positions.is_empty() {
-            self.binding_positions = self.setting_positions(bp, false)?;
-            self.binding_identity = bp
-        }
-
-        let (mut config_items, mut binding_items) = (Span::<8, 4>::new(), Span::<8, 4>::new());
-        self.read_batch(
-            [
-                (!self.config_positions.is_empty())
-                    .then(|| config_items.request(cp))
-                    .transpose()?,
-                (!self.binding_positions.is_empty())
-                    .then(|| binding_items.request(bp))
-                    .transpose()?,
-            ]
-            .into_iter()
-            .flatten(),
-        )?;
-        let mut config_records = vec![[0u8; 16]; self.config_positions.len()];
-        let mut binding_records = vec![[0u8; 16]; self.binding_positions.len()];
-        let mut requests = Vec::with_capacity(config_records.len() + binding_records.len());
-        for (positions, items, records) in [
-            (&self.config_positions, &config_items, &mut config_records),
-            (
-                &self.binding_positions,
-                &binding_items,
-                &mut binding_records,
-            ),
-        ] {
-            for (position, record) in positions.iter().zip(records.iter_mut()) {
-                requests.push(ReadRequest::new(
-                    self.add(items.ptr(8), 8 + 0x10 * position)?,
-                    record,
-                ));
-            }
-        }
-        self.read_requests(&mut requests)?;
-        drop(requests);
-
-        // Each key with every value field its kind may select: a bool or enum at +0xc,
-        // a number or string pointer at +4.
-        let mut keys = config_records
-            .iter()
-            .map(|record| {
-                StringSlot::new(u32::from_le_bytes(record[0..4].try_into().unwrap()) as usize)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut values = (0..config_records.len())
-            .map(|_| Span::<4, 0xc>::new())
-            .collect::<Vec<_>>();
-        let mut requests = Vec::with_capacity(2 * config_records.len());
-        for ((record, key), value) in config_records.iter().zip(&mut keys).zip(&mut values) {
-            requests.extend(key.request());
-            requests.push(
-                value.request(u32::from_le_bytes(record[4..8].try_into().unwrap()) as usize)?,
-            );
-        }
-        self.read_requests(&mut requests)?;
-        drop(requests);
-        self.finish_strings(&mut keys)?;
-
-        let mut candidates = Vec::with_capacity(keys.len());
-        for (index, key) in keys.iter().enumerate() {
-            // Unreadable or unknown keys are skipped, as `config_values` skips them.
-            let Ok(key) = key.decode() else {
-                continue;
-            };
-            let Some((_, kind, path)) = CONFIG.iter().find(|(name, _, _)| *name == key) else {
-                continue;
-            };
-            if matches!(*kind, "bool" | "enum" | "int" | "double" | "bstring") {
-                candidates.push((*kind, *path, &values[index]));
-            }
-        }
-        let mut texts = candidates
-            .iter()
-            .map(|(kind, _, value)| {
-                StringSlot::new(if *kind == "bstring" { value.ptr(4) } else { 0 })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        self.read_batch(texts.iter_mut().filter_map(StringSlot::request))?;
-        self.finish_strings(&mut texts)?;
-
-        let mut out = IndexMap::new();
-        for ((kind, path, value), text) in candidates.into_iter().zip(&texts) {
-            let value = match kind {
-                "bool" => json!(value.u8(0xc) != 0),
-                "enum" => json!(value.i32(0xc) as i32),
-                "int" | "double" => json!(value.f64(4)),
-                _ => {
-                    let Ok(text) = text.decode() else {
-                        continue;
-                    };
-                    json!(text)
-                }
-            };
-            // False, zero, and empty-string settings are valid source values.
-            out.insert(path.into(), value);
-        }
-        for record in binding_records {
-            let key = i32::from_le_bytes(record[0..4].try_into().unwrap());
-            let value = i32::from_le_bytes(record[12..16].try_into().unwrap());
-            if key == 0 {
-                continue;
-            }
-            if let Some((_, path)) = BINDINGS.iter().find(|(id, _)| *id == key)
-                && let Some(name) = key_name(value)
-            {
-                out.insert((*path).into(), Value::String(name.into()));
-            }
-        }
-        self.apply_mania_speed(&mut out);
-        Ok(ReadStatus::Ready(out))
     }
 }
