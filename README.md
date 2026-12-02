@@ -463,12 +463,12 @@ On Linux, vosu can also read the osu! path from `${XDG_DATA_HOME:-$HOME/.local/s
 
 Official Linux archives statically include libbpf and dynamically use the system `libelf.so.1` and `libz.so.1` libraries.
 
-Linux **process plugins** need kernel 5.4 or later and a working seccomp
-filter. They do not need `--setup`: the host must drop capabilities before
-loading the library regardless. A process plugin can request user-namespace
-creation for a helper such as Chromium. The approval flow discloses it;
-opting in does not turn off the capability drop, permit joining other
-namespaces, or change Windows behavior.
+Linux **process plugins** need kernel 5.8 or later for nonblocking channel
+wakeups, and a working seccomp filter. They do not need `--setup`: the host
+must drop capabilities before loading the library regardless. A process
+plugin can request user-namespace creation for a helper such as Chromium.
+The approval flow discloses it; opting in does not turn off the capability
+drop, permit joining other namespaces, or change Windows behavior.
 
 On Linux, `process_vm_readv` must be permitted. During ordinary startup vosu checks the running process's effective capability set and warns if `CAP_SYS_PTRACE` is not effective, or if that check cannot be completed. The warning does not stop startup, but memory reads may fail. Configure the exact executable with:
 

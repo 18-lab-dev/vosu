@@ -632,7 +632,14 @@ without its sandbox. Windows is unchanged.
 
 A failure at any of these steps is startup stage `spawn` (§7.6), reported to core with the step and `errno`. The §7.3 sequence below still runs in full after the exec and still verifies every set: it must not rely on these pre-exec steps, and with them its steps 4–5 are no-ops that must still succeed.
 
-**Kernel requirement.** Process plugins on Linux require kernel 5.4 or later: core holds every plugin host through a pidfd (`pidfd_open`, `waitid(P_PIDFD)`), so that killing it can never reach a reused PID and its exit can be awaited without polling. On an older kernel every process-plugin launch fails deterministically with startup stage `spawn`, is not retried and is not a crash. In-process plugins and core are unaffected.
+**Kernel requirement.** Process plugins on Linux require kernel 5.8 or later.
+Timed waits and shutdown must be able to drain a channel's `eventfd` without
+blocking, even if the peer has changed the descriptor flags; this requires
+`RWF_NOWAIT` support on `eventfd`. Core checks that support before spawning the
+host and holds the child through a pidfd (`pidfd_open`, `waitid(P_PIDFD)`) so
+killing it can never reach a reused PID and exit can be awaited without polling.
+A missing kernel capability fails startup at stage `spawn`, is not retried, and
+is not a crash. In-process plugins and core are unaffected.
 
 **Sequence.** On its initial thread, before it opens the plugin library and before any plugin code runs, `vosu plugin-host` performs the following steps and checks every return value. Step 1 runs immediately after argument parsing. Steps 2–6 run after the endpoints are validated and mapped, so that a failure can be reported over the channel (§7.6 startup). The process must have exactly one thread throughout (`/proc/self/status` `Threads: 1`, checked first; an unreadable procfs fails closed).
 
@@ -884,7 +891,7 @@ Core publishes the instance only after `READY`. No session offer, action invocat
 
 | Startup stage | Detected by | Outcome |
 | --- | --- | --- |
-| `spawn` (including a Linux pre-exec launch step or a kernel older than 5.4, §7.3; on Windows, building the handle list or command line, `CreateProcessW`, or `ResumeThread`), `job` (Windows: creating the job or reading back its limits, assignment, or the job-specific membership check) | core | `failed`, not retried, not a crash |
+| `spawn` (including a Linux pre-exec launch step or a kernel without the required `eventfd` support, §7.3; on Windows, building the handle list or command line, `CreateProcessW`, or `ResumeThread`), `job` (Windows: creating the job or reading back its limits, assignment, or the job-specific membership check) | core | `failed`, not retried, not a crash |
 | `arguments`, `generation` (build mismatch, for example after an in-place update), `parent`, `endpoints` | exit before the channel exists | `failed`, not retried, not a crash. `generation` reports `executable_updated` and asks the user to restart vosu. |
 | `security` (codes `security_unavailable`, `not_single_threaded`, `drop_failed`, `readback_mismatch`; §7.3 "Fail closed"), `approval` (digest mismatch), `library`, `abi` | `FAILED` frame, then exit | `failed`, not retried, not a crash |
 | `create` (non-OK `create`, or init over the frame cap), `timeout`, `crash` (exit before `READY` without `FAILED`) | `FAILED`, deadline, or OS exit | On the initial load: `failed`, waiting for a manual restart. During an automatic restart: one crash event (below), and backoff continues. |

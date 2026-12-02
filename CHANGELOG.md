@@ -4,6 +4,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 ## Unreleased — 2.0 authoring and migration
 
+- Linux process plugins now require kernel 5.8 or later so timed channel
+  waits and shutdown can drain wakeups without blocking. This does not affect
+  core or in-process plugins.
 - The dashboard stays scannable with tens of overlays, tools and plugins. One
   **Needs attention** strip replaces the stacked banners; Overlays, Tools and
   Plugins gain filter chips with counts (**All**, **Needs attention** and
@@ -68,7 +71,7 @@ The in-tree application version remains `2.0.0-alpha.2` until the stable `2.0.0`
   lifecycle from the Plugins section. Updates and uninstalls stop the old
   host before moving its files; changed bytes require new approval.
   Development approvals and catalog-installed approvals are kept
-  separately. On Linux, process hosts require kernel 5.4 or later and
+  separately. On Linux, process hosts require kernel 5.8 or later and
   seccomp, but do not require `--setup`; they never inherit its file
   capabilities. The fifth unexpected loss in five minutes latches that
   host as failed until a manual restart.

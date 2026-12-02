@@ -1754,8 +1754,8 @@ Scope:
   (`crates/vosu-sys/src/platform/linux/capabilities.rs`). Core's launcher
   sets `no_new_privs` before it execs `vosu plugin-host`, so the exec grants
   none of them; the child still runs and verifies the full drop
-  (plugin-abi.md §7.3 "Launch"). Process plugins need Linux 5.4 or later.
-  Setup does not change.
+  (plugin-abi.md §7.3 "Launch"). Process plugins need Linux 5.8 or later
+  for nonblocking channel wakeups. Setup does not change.
 - Windows: `CREATE_SUSPENDED`, job object with
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` before resume (§7.4), reusing
   `src/tools/process.rs:59-70`. Then the measurement brokered-reads.md "Open

@@ -42,10 +42,11 @@ by core against the plugin's authorized session. In-process code has the
 daemon's access; only bundled plugins, official or explicitly trusted
 sources, and explicit debug development loads are eligible.
 
-- **Linux:** process plugins need kernel 5.4 or later, accessible procfs and
-  permission to install the seccomp filter. `--setup` configures the
-  daemon's game access, not plugin-host startup. Core sets `no_new_privs`
-  before exec so the child gains none of the executable's file capabilities.
+- **Linux:** process plugins need kernel 5.8 or later for nonblocking channel
+  wakeups, accessible procfs and permission to install the seccomp filter.
+  `--setup` configures the daemon's game access, not plugin-host startup.
+  Core sets `no_new_privs` before exec so the child gains none of the
+  executable's file capabilities.
   Before opening the library, the child verifies that it is single-threaded,
   has no root UID, has zero inheritable, permitted, effective and ambient
   capabilities, and has `NoNewPrivs: 1` and the selected filter active.

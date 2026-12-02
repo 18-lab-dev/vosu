@@ -88,11 +88,11 @@ approve the exact manifest and target library before the child starts.
 For a catalog package, use the ordinary install plan; approval is recorded
 with its installed provenance. There is no noninteractive approval.
 
-Linux process hosts need kernel 5.4 or newer and a working seccomp filter,
-including in containers. `--setup` is for core's live memory access, not
-process-host startup. Review any requested `[runtime.linux]` user-namespace
-creation during approval; the rest of the Linux security checks stay
-mandatory. See [native plugin execution](docs/security.md#native-plugin-execution)
+Linux process hosts need kernel 5.8 or newer for nonblocking channel wakeups,
+and a working seccomp filter, including in containers. `--setup` is for core's
+live memory access, not process-host startup. Review any requested
+`[runtime.linux]` user-namespace creation during approval; the rest of the
+Linux security checks stay mandatory. See [native plugin execution](docs/security.md#native-plugin-execution)
 and the [native fixture conventions](docs/testing/verification.md#m5-test-and-fixture-conventions-a5).
 
 A debug binary has no embedded offset-generator bundle. It works normally until
