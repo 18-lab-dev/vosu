@@ -36,6 +36,7 @@ pub(super) struct Started {
 
 #[cfg(target_os = "linux")]
 mod imp {
+    use std::error::Error as _;
     use std::path::Path;
 
     use vosu_sys::plugin_process::{PluginHostChild, SpawnError};
@@ -89,7 +90,10 @@ mod imp {
 
     fn spawn_failure(error: LaunchError) -> StartupFailure {
         let errno = match &error {
-            LaunchError::Objects(source) => source.raw_os_error(),
+            LaunchError::Objects(source) => source.raw_os_error().or_else(|| {
+                // Doorbell support errors add an explanation around the syscall error.
+                source.source()?.downcast_ref::<io::Error>()?.raw_os_error()
+            }),
             LaunchError::Spawn(SpawnError::Os { source, .. }) => source.raw_os_error(),
             LaunchError::Spawn(SpawnError::Child { errno, .. }) => Some(*errno),
             _ => None,
@@ -100,6 +104,22 @@ mod imp {
             errno,
             message: error.to_string(),
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn spawn_failure_preserves_errno_from_wrapped_doorbell_error() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("eventfd RWF_NOWAIT unsupported")]
+        struct Unsupported(#[source] io::Error);
+
+        let error = io::Error::new(
+            io::ErrorKind::Unsupported,
+            Unsupported(io::Error::from_raw_os_error(libc::EOPNOTSUPP)),
+        );
+        let failure = spawn_failure(LaunchError::Objects(error));
+        assert_eq!(failure.errno, Some(libc::EOPNOTSUPP));
+        assert!(failure.message.contains("eventfd RWF_NOWAIT unsupported"));
     }
 
     struct Child(PluginHostChild);
