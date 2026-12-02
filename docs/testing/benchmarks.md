@@ -45,6 +45,62 @@ original source-generation semantics and are not measurements of this change.
 Windows releases use no default features, so the Windows commands below keep
 `--no-default-features`.
 
+### `calculation_bench`
+
+`calculation/full_output/{osu,taiko,catch,mania}_2048` runs a cold production
+cache load, the live engine's difficulty, performance, strains, accuracy
+sweep and strain graph. `calculation/parse/osu_2048` isolates facade parsing;
+`calculation/cache_{cold,hit}/osu_2048` use identical file identity inputs
+but distinct cache setup. `calculation/gradual_prefix/{osu,mania}_2048`
+advances eight prefixes through the same prepared map and
+`calculation/gradual_rewind/osu_2048` rewinds and advances again.
+`calculation/mod_switch/osu_2048` changes from no mods to a custom-rate
+Double Time mod; its untimed check also changes rate alone and converts to
+taiko. First-party generated charts and exact output digests are pinned
+under `benches/fixtures/calculation/`. Use `VOSU_BENCH_CORPUS=secondary` for
+the second seed set with the same case IDs.
+
+### `file_serving_bench`
+
+`file_serving/{range_64k_from_16mib,stream_16mib,head_16mib,etag_304,tree_256_entries}`
+dispatch through the compatibility router with retained file/directory
+handles. The synthetic media file and directory are prepared and prewarmed
+once per run. Checks cover full-body hashes, exact range bytes and headers,
+first/last/suffix and EOF-crossing ranges, and 416 rejection.
+`host_serving/{dashboard_page,dashboard_asset,tool_asset}` uses a real-clock
+loopback client and the production listeners, including the current dashboard
+page, its homepage JavaScript and the generated tool bridge. Bodies are
+drained during timing and hashed outside it. Keep `TMPDIR` on the same
+filesystem class between arms; tmpfs results do not describe cold storage.
+
+### `catalog_bench`
+
+`catalog/{resolve_128_candidates,validate_128_manifests}` exercises the real
+dependency solver (required, selected optional, unused optional and competing
+versions) and SDK manifest parser on original synthetic packages.
+`zip/{preflight_4mib_256_entries,extract_4mib_256_entries}` scans a generated
+archive with 256 members and 4 MiB of expanded content, or atomically
+installs it in a fresh tree with the normal validation and fsync operations.
+Checks cover member hashes/modes, traversal, symlinks, size/count limits,
+malformed end records and high expansion. The archive is prewarmed; use the
+same `TMPDIR` filesystem class for both revisions.
+
+### Linux release lifecycle
+
+Run `python scripts/bench-lifecycle.py --binary /absolute/bundle/vosu --runs 5
+--idle-seconds 5 --timeout-seconds 15 --output /absolute/new-lifecycle.json`
+against a preserved, stripped production release. Close osu! first. The
+driver primes a process once, then starts each sample in fresh private
+HOME/XDG roots with updates disabled and both listeners on ephemeral
+loopback ports. Readiness requires successful initial discovery, HTTP on
+both listeners, and the full running bundled roster. JSON records timings,
+CPU accounting resolution, idle RSS, binary bytes/hash and the process-event
+backend, privilege masks and affinity. Use a non-writable bundle directory
+with `--prime-only` and `--already-primed` so both calls share the same
+artifact. Package-managed mode prevents the release metadata request that
+`--no-update` alone does not disable. This is headless, cold-process /
+warm-filesystem accounting, not a desktop or cold-device benchmark.
+
 ### Interleaved revision comparison (Linux)
 
 Build each revision first, with independent `CARGO_TARGET_DIR` directories and

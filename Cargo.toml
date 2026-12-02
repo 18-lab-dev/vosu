@@ -196,6 +196,18 @@ harness = false
 name = "websocket_fanout_bench"
 harness = false
 
+[[bench]]
+name = "calculation_bench"
+harness = false
+
+[[bench]]
+name = "file_serving_bench"
+harness = false
+
+[[bench]]
+name = "catalog_bench"
+harness = false
+
 [[example]]
 name = "live_reader_bench"
 

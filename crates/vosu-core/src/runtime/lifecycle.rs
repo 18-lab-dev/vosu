@@ -481,11 +481,12 @@ impl ProductionRuntime {
         *self.dashboard_listener.get_mut() = dashboard_listener;
         *self.listener.get_mut() = Some(listener);
         *self.hubs.get_mut() = Some(hubs);
-        let discovery = start_discovery(&self.plugins, &self.logger).ok_or_else(|| {
+        let mut discovery = start_discovery(&self.plugins, &self.logger).ok_or_else(|| {
             let message = "required osu! discovery did not start";
             self.logger.error(message);
             io::Error::other(message)
         })?;
+        let initial_scan = discovery.take_initial_scan();
         #[cfg(windows)]
         let foreground = crate::plugin::ForegroundPoller::start(&self.plugins, Handle::current());
         *self.discovery.get_mut() = Some(discovery);
@@ -550,6 +551,10 @@ impl ProductionRuntime {
             .map_err(|error| io::Error::other(error.to_string()))?;
         }
         self.logger.info("Searching for %osu!% process...");
+        // Binding the listeners and spawning the discovery thread are not
+        // enough: wait for the thread's first reconciliation to return.
+        let initial_discovery_ok = initial_scan.await.unwrap_or(false);
+        tracing::info!(initial_discovery_ok, "Daemon startup complete");
         Ok(())
     }
 }

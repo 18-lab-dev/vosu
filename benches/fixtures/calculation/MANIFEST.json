@@ -1,0 +1,51 @@
+{
+  "generator": "osu-v14-xorshift32-v1",
+  "provenance": "Original generated benchmark material, not derived from a third-party chart.",
+  "object_count": 2048,
+  "inputs": [
+    {
+      "name": "primary",
+      "seed": 1919569689,
+      "sizes": [
+        58161,
+        56569,
+        57944,
+        58998
+      ],
+      "output_sha256": [
+        "dd477c8a20a18f389a050b1489cf4faafa2e473b4bcd3ce7b17a9bcad0a4f100",
+        "b7b6c9e013c0a6cf63299c8d2a3f822da7b6ca5a58955fd673ba7cb9b2330f27",
+        "5a8b68ace1d725713d17cb4b43c1a69f04c6e7e4c49a09580e738a9334f970b0",
+        "134957558ca1708d95ab844db13201535d73077785ead5e641d6745051165d9b"
+      ],
+      "prefixes_sha256": [
+        "8dd8d128bc723c60e25276339e7fd90543bfd4fd4c0b6da27bd936c2acefab00",
+        "d00c8f7aa6ceb97bf3f9bc2d45cf9b0489f30f06d4024f5fc69211447b5c058a"
+      ],
+      "rewind_sha256": "21ca836a928229e3acfeae32ef8996653591291966d3950e599232c5c421cc5a",
+      "switch_sha256": "585190260ecfea1bb5cb56e02130b211550c9800c1d175881e8d470a73fdfabb"
+    },
+    {
+      "name": "secondary",
+      "seed": 1942324197,
+      "sizes": [
+        58154,
+        56635,
+        57961,
+        58962
+      ],
+      "output_sha256": [
+        "faf6a9fe222a26c103bdae86aa0299923e2e308dc4d7e2a4990ebb65fb21f954",
+        "fb6c8d8026926ad0a66020840660fec9c671bcb22094a59b9c783421f644ff3b",
+        "2ee872a1ac5ddbd320f9c8f371dc50a50673f0c40d7b60c61f6a761a6b3889b4",
+        "af4ae32021490245174a75839f94d1140e2af277f51379cda3d6d5dc45e2411f"
+      ],
+      "prefixes_sha256": [
+        "13589ba37cb7a10bff2cb84fd993fae2295ebc9ad63f51e9f7b342bd041ae3e6",
+        "51df33a0fd5ebc21aa6ba6ad6d502e0dc379b74ad74ce217a13b44769894d20f"
+      ],
+      "rewind_sha256": "8c42fed2b8657645ba32c29a8cb1e071f03c7bfad2efa1fea69e96d3d209a928",
+      "switch_sha256": "c70d0b4f283c129f61428914d1c1ddab3d3b9d1c72d4cbac166e9a211d4c9113"
+    }
+  ]
+}
