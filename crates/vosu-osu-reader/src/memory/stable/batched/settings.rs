@@ -6,8 +6,8 @@ const SMALL_ENTRIES: usize = 8;
 
 impl StableMemory {
     pub(in super::super) fn settings_batched(&mut self) -> MemoryRead<Settings> {
-        let (cp, bp) = match self.capture.settings.take() {
-            Some(prefetched) => prefetched,
+        let (cp, bp, prefetched_items) = match self.capture.settings.take() {
+            Some(prefetched) => (prefetched.config, prefetched.bindings, prefetched.items),
             None => {
                 let (mut config_holder, mut bindings_holder) = (Word::new(), Word::new());
                 self.read_batch([
@@ -19,34 +19,44 @@ impl StableMemory {
                     config_word.request(config_holder.ptr(0))?,
                     bindings_word.request(bindings_holder.ptr(0))?,
                 ])?;
-                (config_word.ptr(0), bindings_word.ptr(0))
+                (config_word.ptr(0), bindings_word.ptr(0), None)
             }
         };
         if cp == 0 || bp == 0 {
             return self.not_ready();
         }
+        let mut items_valid = prefetched_items.is_some();
         if cp != self.config_identity || self.config_positions.is_empty() {
             self.config_positions = self.setting_positions(cp, true)?;
-            self.config_identity = cp
+            self.config_identity = cp;
+            items_valid = false;
         }
         if bp != self.binding_identity || self.binding_positions.is_empty() {
             self.binding_positions = self.setting_positions(bp, false)?;
-            self.binding_identity = bp
+            self.binding_identity = bp;
+            items_valid = false;
         }
 
-        let (mut config_items, mut binding_items) = (Span::<8, 4>::new(), Span::<8, 4>::new());
-        self.read_batch(
-            [
-                (!self.config_positions.is_empty())
-                    .then(|| config_items.request(cp))
-                    .transpose()?,
-                (!self.binding_positions.is_empty())
-                    .then(|| binding_items.request(bp))
-                    .transpose()?,
-            ]
-            .into_iter()
-            .flatten(),
-        )?;
+        let (config_items_ptr, binding_items_ptr) = match (items_valid, prefetched_items) {
+            (true, Some(items)) => items,
+            _ => {
+                let (mut config_items, mut binding_items) =
+                    (Span::<8, 4>::new(), Span::<8, 4>::new());
+                self.read_batch(
+                    [
+                        (!self.config_positions.is_empty())
+                            .then(|| config_items.request(cp))
+                            .transpose()?,
+                        (!self.binding_positions.is_empty())
+                            .then(|| binding_items.request(bp))
+                            .transpose()?,
+                    ]
+                    .into_iter()
+                    .flatten(),
+                )?;
+                (config_items.ptr(8), binding_items.ptr(8))
+            }
+        };
 
         let config_len = self.config_positions.len();
         let binding_len = self.binding_positions.len();
@@ -54,8 +64,8 @@ impl StableMemory {
             let mut config_records = [[0u8; 16]; SMALL_ENTRIES];
             let mut binding_records = [[0u8; 16]; SMALL_ENTRIES];
             self.read_setting_records(
-                config_items.ptr(8),
-                binding_items.ptr(8),
+                config_items_ptr,
+                binding_items_ptr,
                 &mut config_records[..config_len],
                 &mut binding_records[..binding_len],
             )?;
@@ -98,8 +108,8 @@ impl StableMemory {
         let mut config_records = vec![[0u8; 16]; config_len];
         let mut binding_records = vec![[0u8; 16]; binding_len];
         self.read_setting_records(
-            config_items.ptr(8),
-            binding_items.ptr(8),
+            config_items_ptr,
+            binding_items_ptr,
             &mut config_records,
             &mut binding_records,
         )?;

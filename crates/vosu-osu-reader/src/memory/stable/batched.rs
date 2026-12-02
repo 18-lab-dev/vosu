@@ -11,6 +11,7 @@
 use super::readers::{MAX_LEADERBOARD_NAME_BYTES, MAX_LEADERBOARD_PLAYERS};
 use super::*;
 
+mod leaderboard;
 mod settings;
 mod user;
 
@@ -51,14 +52,24 @@ pub(super) type GameSpan = Span<0x38, 0x14>;
 /// would fit too; they are left out because `tests/autoresearch_regular_reader_compat.rs`
 /// requires more than 20 native calls per successful capture, and the stable menu capture
 /// makes 21.
+#[derive(Clone, Copy)]
+pub(super) struct PrefetchedSettings {
+    pub(super) config: usize,
+    pub(super) bindings: usize,
+    pub(super) items: Option<(usize, usize)>,
+}
+
 #[derive(Default)]
 pub(super) struct CapturePrefetch {
     /// What the sequential `ruleset` returns.
     pub(super) ruleset: Option<usize>,
     /// Gameplay retries, at +8 in the mode container.
     pub(super) retries: Option<i64>,
-    /// The configuration and bindings dictionaries.
-    pub(super) settings: Option<(usize, usize)>,
+    /// The configuration and bindings dictionaries, plus their `+8` items pointers when
+    /// prefetched during active gameplay.
+    pub(super) settings: Option<PrefetchedSettings>,
+    /// The user profile object and raw login status, prefetched during active gameplay.
+    pub(super) user: Option<(usize, usize)>,
     /// The ruleset's fields from the audio-velocity holder through the score, and the game
     /// object's score, health, and accuracy pointers when it is non-null.
     pub(super) gameplay: Option<(RulesetSpan, Option<GameSpan>)>,
@@ -488,11 +499,30 @@ impl StableMemory {
         } else {
             0
         };
+        let playing = status == vosu_osu_model::enums::GameState::Play.value() as i64;
+        let prefetch_user_holders = playing
+            && self.patterns.user_profile_ptr != 0
+            && self.patterns.raw_login_status_ptr != 0;
+        let (cp, bp) = if settings {
+            (config_word.ptr(0), bindings_word.ptr(0))
+        } else {
+            (0, 0)
+        };
+        let prefetch_setting_items = playing
+            && settings
+            && cp != 0
+            && bp != 0
+            && cp == self.config_identity
+            && !self.config_positions.is_empty()
+            && bp == self.binding_identity
+            && !self.binding_positions.is_empty();
         let mut songs_object = Span::<4, 4>::new();
         let mut show_value = Span::<0xc, 1>::new();
         let mut skin_name = Span::<0x44, 4>::new();
         let mut hidden_value = Span::<0x1d8, 1>::new();
         let mut ruleset_fields = RulesetSpan::new();
+        let (mut user_profile_holder, mut login_status_holder) = (Word::new(), Word::new());
+        let (mut config_items, mut binding_items) = (Span::<8, 4>::new(), Span::<8, 4>::new());
         self.read_batch(
             [
                 Some(songs_object.request(songs_holder.ptr(0xb8))?),
@@ -505,6 +535,18 @@ impl StableMemory {
                     .transpose()?,
                 (prefetched_ruleset != 0)
                     .then(|| ruleset_fields.request(prefetched_ruleset))
+                    .transpose()?,
+                prefetch_user_holders
+                    .then(|| user_profile_holder.request(self.patterns.user_profile_ptr))
+                    .transpose()?,
+                prefetch_user_holders
+                    .then(|| login_status_holder.request(self.patterns.raw_login_status_ptr))
+                    .transpose()?,
+                prefetch_setting_items
+                    .then(|| config_items.request(cp))
+                    .transpose()?,
+                prefetch_setting_items
+                    .then(|| binding_items.request(bp))
                     .transpose()?,
             ]
             .into_iter()
@@ -520,13 +562,26 @@ impl StableMemory {
         } else {
             (ruleset_fields.ptr(0x64), ruleset_fields.ptr(0x78))
         };
+        let (profile_holder, login_holder) = if prefetch_user_holders {
+            (user_profile_holder.ptr(0), login_status_holder.ptr(0))
+        } else {
+            (0, 0)
+        };
+        let prefetch_user = profile_holder != 0 && login_holder != 0;
         let mut game_fields = GameSpan::new();
         let mut board_fields = Span::<0x24, 4>::new();
+        let (mut user_object, mut login_status_word) = (Word::new(), Word::new());
         let mut texts = string_slots([songs_object.ptr(4), skin_string])?;
         let prefetches = [
             (game != 0).then(|| game_fields.request(game)).transpose()?,
             (board != 0)
                 .then(|| board_fields.request(board))
+                .transpose()?,
+            prefetch_user
+                .then(|| user_object.request(profile_holder))
+                .transpose()?,
+            prefetch_user
+                .then(|| login_status_word.request(login_holder))
                 .transpose()?,
         ];
         self.read_batch(
@@ -552,7 +607,12 @@ impl StableMemory {
         self.capture = CapturePrefetch {
             ruleset: (container != 0).then(|| ruleset_word.ptr(4)),
             retries: (mode_holder != 0).then(|| retries.i32(8)),
-            settings: settings.then(|| (config_word.ptr(0), bindings_word.ptr(0))),
+            settings: settings.then(|| PrefetchedSettings {
+                config: cp,
+                bindings: bp,
+                items: prefetch_setting_items.then(|| (config_items.ptr(8), binding_items.ptr(8))),
+            }),
+            user: prefetch_user.then(|| (user_object.ptr(0), login_status_word.ptr(0))),
             audio: (prefetched_ruleset != 0).then(|| ruleset_fields.ptr(0x44)),
             leaderboard: (prefetched_ruleset != 0).then(|| {
                 (
@@ -645,7 +705,7 @@ impl StableMemory {
                 game
             }
         };
-        let (b, hp) = (game.ptr(0x38), game.ptr(0x40));
+        let (b, hp, acc) = (game.ptr(0x38), game.ptr(0x40), game.ptr(0x48));
         if b == 0 || hp == 0 {
             return self.not_ready();
         }
@@ -654,16 +714,22 @@ impl StableMemory {
         let mut mode_and_max_combo = Span::<0x64, 6>::new();
         let mut score_value = Span::<0x78, 4>::new();
         let mut counts = Span::<0x88, 14>::new();
-        self.read_batch([
-            references.request(b)?,
-            score_processor.request(b)?,
-            mode_and_max_combo.request(b)?,
-            score_value.request(b)?,
-            counts.request(b)?,
-        ])?;
-        let mode = mode_and_max_combo.i32(0x64);
         let mut health = Span::<0x14, 16>::new();
-        self.read_batch([health.request(hp)?])?;
+        let mut accuracy = Span::<0xc, 8>::new();
+        {
+            let mut batch = [
+                references.request(b)?,
+                score_processor.request(b)?,
+                mode_and_max_combo.request(b)?,
+                score_value.request(b)?,
+                counts.request(b)?,
+                health.request(hp)?,
+                accuracy.request(acc)?,
+            ];
+            batch.sort_unstable_by_key(|request| request.address);
+            self.read_requests(&mut batch)?;
+        }
+        let mode = mode_and_max_combo.i32(0x64);
         let retries = match self.capture.retries.take() {
             Some(retries) => retries,
             None => {
@@ -678,11 +744,23 @@ impl StableMemory {
                 retries.i32(8)
             }
         };
-        let [player_name] = self.strings([references.ptr(0x28)])?;
+        let mut name_slot = StringSlot::new(references.ptr(0x28))?;
         let mut mod_fields = ModSpan::new();
-        self.read_batch([mod_fields.request(references.ptr(0x1c))?])?;
-        let mut accuracy = Span::<0xc, 8>::new();
-        self.read_batch([accuracy.request(game.ptr(0x48))?])?;
+        {
+            let mod_req = mod_fields.request(references.ptr(0x1c))?;
+            match name_slot.request() {
+                Some(name_req) => {
+                    let mut batch = [mod_req, name_req];
+                    if batch[1].address < batch[0].address {
+                        batch.swap(0, 1);
+                    }
+                    self.read_requests(&mut batch)?;
+                }
+                None => self.read_requests(&mut [mod_req])?,
+            }
+        }
+        self.finish_strings(std::slice::from_mut(&mut name_slot))?;
+        let player_name = name_slot.decode()?;
 
         let started = score_has_started(play_time, first_object_time);
         let vals = if started {
@@ -733,159 +811,5 @@ impl StableMemory {
             max_combo: vals[7],
             pp: None,
         }))
-    }
-
-    pub(super) fn leaderboard_batched(&mut self, mode: i64) -> MemoryRead<Leaderboard> {
-        let r = self.ruleset()?;
-        let (base, addr) = match self.capture.leaderboard.take() {
-            Some(prefetched) => prefetched,
-            None => {
-                let mut base_holder = Span::<0x78, 4>::new();
-                self.read_batch([base_holder.request(r)?])?;
-                let base = base_holder.ptr(0x78);
-                if base == 0 {
-                    (0, 0)
-                } else {
-                    let mut addr_holder = Span::<0x24, 4>::new();
-                    self.read_batch([addr_holder.request(base)?])?;
-                    (base, addr_holder.ptr(0x24))
-                }
-            }
-        };
-        if base == 0 || addr == 0 {
-            return Ok(ReadStatus::Ready((false, None, vec![])));
-        }
-        // List at +4, current player at +0x10.
-        let mut board = Span::<4, 0x10>::new();
-        self.read_batch([board.request(addr)?])?;
-        let (list, current) = (board.ptr(4), board.ptr(0x10));
-        // Items at +4, size at +0xc.
-        let mut current_fields = PlayerSpan::new();
-        let mut list_fields = Span::<4, 0xc>::new();
-        self.read_batch([current_fields.request(current)?, list_fields.request(list)?])?;
-        let raw_n = list_fields.i32(0xc);
-        if !(0..=MAX_LEADERBOARD_PLAYERS as i64).contains(&raw_n) {
-            return Err(MemoryError::Corrupt {
-                context: "leaderboard",
-                address: list,
-                message: "invalid count",
-            });
-        }
-        let n = raw_n as usize;
-        let items = list_fields.ptr(4);
-        let items_address = if n == 0 {
-            0
-        } else {
-            self.add(items, LEADER_START)?
-        };
-        let current_entry = current_fields.ptr(0x20);
-        let mut visible = Span::<0x20, 1>::new();
-        let mut item_bytes = [0u8; 4 * MAX_LEADERBOARD_PLAYERS];
-        let mut current_score = ScoreSpan::new();
-        self.read_batch(
-            [
-                Some(visible.request(current_fields.ptr(0x24))?),
-                (n != 0).then(|| ReadRequest::new(items_address, &mut item_bytes[..4 * n])),
-                (current_entry != 0)
-                    .then(|| current_score.request(current_entry))
-                    .transpose()?,
-            ]
-            .into_iter()
-            .flatten(),
-        )?;
-
-        let mut fields = (0..n).map(|_| PlayerSpan::new()).collect::<Vec<_>>();
-        let mut requests = fields
-            .iter_mut()
-            .zip(item_bytes.chunks_exact(4))
-            .map(|(span, pointer)| {
-                span.request(u32::from_le_bytes(pointer.try_into().unwrap()) as usize)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        self.read_requests(&mut requests)?;
-        drop(requests);
-        // The sequential reader stops at the first entry without a score.
-        let used = fields
-            .iter()
-            .position(|span| span.ptr(0x20) == 0)
-            .unwrap_or(n);
-        let mut scores = (0..used).map(|_| ScoreSpan::new()).collect::<Vec<_>>();
-        let mut requests = scores
-            .iter_mut()
-            .zip(&fields)
-            .map(|(score, span)| score.request(span.ptr(0x20)))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.read_requests(&mut requests)?;
-        drop(requests);
-
-        // Entry 0 is the current player when it has a score; the rest follow the list.
-        let entries = (current_entry != 0)
-            .then_some((&current_fields, &current_score))
-            .into_iter()
-            .chain(fields.iter().zip(&scores))
-            .collect::<Vec<_>>();
-        let mut mod_fields = (0..entries.len())
-            .map(|_| ModSpan::new())
-            .collect::<Vec<_>>();
-        let mut user_ids = (0..entries.len())
-            .map(|_| Span::<0x70, 4>::new())
-            .collect::<Vec<_>>();
-        let mut names = entries
-            .iter()
-            .map(|(span, _)| StringSlot::new(span.ptr(8)))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut requests = Vec::with_capacity(entries.len() * 3);
-        for (((_, score), mod_span), (user_id, name)) in entries
-            .iter()
-            .zip(mod_fields.iter_mut())
-            .zip(user_ids.iter_mut().zip(names.iter_mut()))
-        {
-            requests.push(mod_span.request(score.ptr(0x1c))?);
-            let user = score.ptr(0x48);
-            if user != 0 {
-                requests.push(user_id.request(user)?);
-            }
-            requests.extend(name.request());
-        }
-        self.read_requests(&mut requests)?;
-        drop(requests);
-        self.finish_strings(&mut names)?;
-
-        let mut decoded = Vec::with_capacity(entries.len());
-        for (index, (span, score)) in entries.iter().enumerate() {
-            let user_id = if score.ptr(0x48) == 0 {
-                0
-            } else {
-                user_ids[index].i32(0x70)
-            };
-            decoded.push(player(
-                mode,
-                span,
-                score,
-                &mod_fields[index],
-                user_id,
-                names[index].decode()?,
-            ));
-        }
-        let mut decoded = decoded.into_iter();
-        let current = if current_entry == 0 {
-            None
-        } else {
-            decoded.next()
-        };
-        let mut out = Vec::with_capacity(used);
-        let mut name_bytes = 0usize;
-        for entry in decoded {
-            name_bytes = name_bytes.saturating_add(entry.name.len());
-            if name_bytes > MAX_LEADERBOARD_NAME_BYTES {
-                return Err(MemoryError::Corrupt {
-                    context: "leaderboard",
-                    address: items_address,
-                    message: "aggregate name budget exceeded",
-                });
-            }
-            out.push(entry);
-        }
-        Ok(ReadStatus::Ready((visible.u8(0x20) != 0, current, out)))
     }
 }

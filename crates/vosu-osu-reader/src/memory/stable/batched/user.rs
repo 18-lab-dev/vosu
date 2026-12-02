@@ -1,24 +1,29 @@
 use super::*;
 
 impl StableMemory {
-    pub(in super::super) fn user_batched(&self) -> MemoryRead<User> {
-        let (mut profile_object, mut login_status) = (Word::new(), Word::new());
-        self.process.read_indirect_many(
-            &mut [
-                IndirectReadRequest::new(
-                    self.patterns.user_profile_ptr,
-                    0,
-                    &mut profile_object.bytes,
-                ),
-                IndirectReadRequest::new(
-                    self.patterns.raw_login_status_ptr,
-                    0,
-                    &mut login_status.bytes,
-                ),
-            ],
-            ProcessBitness::X86,
-        )?;
-        let (b, login_status) = (profile_object.ptr(0), login_status.ptr(0));
+    pub(in super::super) fn user_batched(&mut self) -> MemoryRead<User> {
+        let (b, login_status) = match self.capture.user.take() {
+            Some(prefetched) => prefetched,
+            None => {
+                let (mut profile_object, mut login_status) = (Word::new(), Word::new());
+                self.process.read_indirect_many(
+                    &mut [
+                        IndirectReadRequest::new(
+                            self.patterns.user_profile_ptr,
+                            0,
+                            &mut profile_object.bytes,
+                        ),
+                        IndirectReadRequest::new(
+                            self.patterns.raw_login_status_ptr,
+                            0,
+                            &mut login_status.bytes,
+                        ),
+                    ],
+                    ProcessBitness::X86,
+                )?;
+                (profile_object.ptr(0), login_status.ptr(0))
+            }
+        };
         if b == 0 {
             return self.not_ready();
         }
