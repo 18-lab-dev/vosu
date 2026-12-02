@@ -147,8 +147,8 @@
 //! On Windows run the built executable directly under an explicit affinity
 //! launcher (children inherit it), e.g.
 //! `cmd /c start /b /wait /affinity FFFF target\release\deps\brokered_reads_bench-HASH.exe --bench`.
-//! The production variants start `target\release\vosu.exe` (Cargo's
-//! `CARGO_BIN_EXE_vosu` for this bench), which must stay in place.
+//! A copied binary should use a manifest-bound bundle for all three helpers
+//! (see `docs/testing/benchmarks.md`).
 
 #[cfg(any(target_os = "linux", windows))]
 #[path = "support/brokered/mod.rs"]
@@ -365,7 +365,12 @@ mod runner {
     }
 
     pub fn run(args: &[String]) {
+        use super::production::{ProductionArtifacts, ProductionHost, artifacts::Bundle};
+
         let options = parse(args);
+        let bundle = Bundle::from_env();
+        let production = ProductionArtifacts::resolve(bundle.as_ref());
+        let target_exe = Target::binary_path(bundle.as_ref());
         let output = tempfile::tempdir().expect("Criterion and summary directory");
         let criterion_ms = options
             .criterion_ms
@@ -413,7 +418,7 @@ mod runner {
                 .join(",")
         );
 
-        let target = Target::spawn();
+        let target = Target::spawn(&target_exe);
         assert_eq!(
             os::child_affinity(&target.child),
             own_cpus,
@@ -449,7 +454,7 @@ mod runner {
         }
         // Core's plugin host starts threads, so it exists only after every
         // forking prototype finished.
-        let host = super::production::ProductionHost::new();
+        let host = ProductionHost::new(production);
         for (shape, plan, direct, reference) in &measured {
             production_arm::run_executor(shape, plan, &target, &settings, direct);
             let baseline = production_arm::Baseline {

@@ -3,7 +3,7 @@
 //!
 //! This bench process is core: a real `PluginHost` with the real process
 //! launcher, starting the real `vosu plugin-host` child of the `vosu`
-//! executable Cargo built for this bench (`CARGO_BIN_EXE_vosu`). The child
+//! executable for this bench (Cargo's default or a manifest-bound copy). The child
 //! loads the bench plugin (`examples/brokered_reads_plugin.rs`), which
 //! submits its read plans through the real relay, ring and core ingress to
 //! the real broker and executor. Nothing on that path is a bench copy: the
@@ -14,6 +14,7 @@
 //! Core drives the plugin with [`protocol`] commands outside every timed
 //! window; the plugin times its own round trips.
 
+pub mod artifacts;
 pub mod protocol;
 
 use std::cell::Cell;
@@ -26,6 +27,7 @@ use vosu_core::plugin::{LoadedPlugin, PluginHost, PluginInstanceId, ProcessRecor
 use vosu_plugin_api::memory::{ProcessBitness, ProcessMemory};
 use vosu_plugin_api::{Bitness, DemandChanged, Message};
 
+use artifacts::{Bundle, Helper};
 use protocol::Fields;
 
 /// The longest any one command, attachment or startup may take.
@@ -69,21 +71,18 @@ impl vosu_core::plugin::settings::SettingsStorage for EmptySettings {
     }
 }
 
-/// The bench plugin library, built into this profile's `examples`
-/// directory by `cargo build --release --example brokered_reads_plugin`
-/// (`cargo bench` builds no examples). Missing is a failure, not a skip.
-pub fn plugin_library() -> PathBuf {
-    let mut path = std::env::current_exe().expect("locate this bench's own executable");
-    path.pop();
-    path.pop();
-    path.push("examples");
-    path.push(library_name());
-    assert!(
-        path.is_file(),
-        "missing {}; run `cargo build --locked --release --example brokered_reads_plugin` first",
-        path.display()
-    );
-    path
+pub struct ProductionArtifacts {
+    host: PathBuf,
+    plugin: PathBuf,
+}
+
+impl ProductionArtifacts {
+    pub fn resolve(bundle: Option<&Bundle>) -> Self {
+        Self {
+            host: Helper::Host.resolve(bundle, || PathBuf::from(env!("CARGO_BIN_EXE_vosu"))),
+            plugin: Helper::Plugin.resolve(bundle, || artifacts::example(library_name())),
+        }
+    }
 }
 
 fn library_name() -> &'static str {
@@ -122,10 +121,14 @@ pub struct ProductionHost {
 }
 
 impl ProductionHost {
-    pub fn new() -> Self {
-        let library = std::fs::read(plugin_library()).expect("read the bench plugin library");
+    pub fn new(artifacts: ProductionArtifacts) -> Self {
+        let library = std::fs::read(&artifacts.plugin).expect("read the bench plugin library");
         let root = tempfile::tempdir().expect("production bench scratch directory");
-        let runtime = tokio::runtime::Runtime::new().expect("core runtime");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("core runtime");
         let host = {
             let _enter = runtime.enter();
             let logger = vosu_core::logging::Logger::new(
@@ -144,7 +147,7 @@ impl ProductionHost {
             PluginHost::new(logger, settings, runtime.handle().clone())
         };
         let launcher = ProcessHostLauncher::with_executable(
-            Path::new(env!("CARGO_BIN_EXE_vosu")),
+            &artifacts.host,
             vosu::BUNDLE.plugin_host_identity,
         )
         .expect("the production process launcher");

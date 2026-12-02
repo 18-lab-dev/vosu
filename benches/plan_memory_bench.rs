@@ -546,31 +546,41 @@ fn bench(c: &mut Criterion) {
             let _ = black_box(lazer.gameplay(0.0, None));
         })
     });
-    // X1: the same four captures through the process runtime. Digests come
-    // from the `_plan` readers after their own cases ran.
+    // Criterion calls the setup closure only for matching IDs. Share the
+    // child if several process cases are selected, and skip all of its work
+    // (including the parity captures) otherwise.
     use plan_process_cases::{self as cases, Case};
-    let expected = [
-        (
-            Case::StablePrecise,
-            cases::digest(&cases::stable_precise(&mut stable).unwrap()),
-        ),
-        (
-            Case::LazerPrecise,
-            cases::digest(&cases::lazer_precise(&mut active_plan, plan_sync).unwrap()),
-        ),
-        (
-            Case::StableRegularFields,
-            cases::digest(&cases::stable_regular_fields(&mut stable)),
-        ),
-        (
-            Case::LazerRegularFields,
-            cases::digest(&cases::lazer_regular_fields(&mut lazer)),
-        ),
-    ];
-    let process_host = production::ProductionHost::new();
-    let process = plan_process::ProcessCases::start(&process_host, &expected);
+    let process_host = std::cell::OnceCell::new();
+    let process = std::cell::OnceCell::new();
     for case in Case::ALL {
         group.bench_function(format!("{}_process", case.name()), |b| {
+            let process = process.get_or_init(|| {
+                let bundle = production::artifacts::Bundle::from_env();
+                let host = process_host.get_or_init(|| {
+                    production::ProductionHost::new(production::ProductionArtifacts::resolve(
+                        bundle.as_ref(),
+                    ))
+                });
+                let expected = [
+                    (
+                        Case::StablePrecise,
+                        cases::digest(&cases::stable_precise(&mut stable).unwrap()),
+                    ),
+                    (
+                        Case::LazerPrecise,
+                        cases::digest(&cases::lazer_precise(&mut active_plan, plan_sync).unwrap()),
+                    ),
+                    (
+                        Case::StableRegularFields,
+                        cases::digest(&cases::stable_regular_fields(&mut stable)),
+                    ),
+                    (
+                        Case::LazerRegularFields,
+                        cases::digest(&cases::lazer_regular_fields(&mut lazer)),
+                    ),
+                ];
+                plan_process::ProcessCases::start(host, &expected)
+            });
             b.iter_custom(|iterations| process.batch(case, iterations))
         });
     }

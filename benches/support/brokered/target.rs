@@ -3,6 +3,7 @@
 //! real native memory handle to it.
 
 use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use vosu_plugin_api::memory::ProcessMemory;
@@ -16,31 +17,20 @@ pub struct Target {
     expected: Vec<(String, String)>,
 }
 
-/// `CARGO_BIN_EXE_<name>` covers only `[[bin]]` targets; this bench's
-/// executable sits at `target/<profile>/deps/<hash>`, one level below the
-/// `examples` directory the helper is built into.
-fn target_binary_path() -> std::path::PathBuf {
-    let mut dir = std::env::current_exe()
-        .expect("locate this bench's own executable")
-        .parent()
-        .expect("bench executable has a parent directory")
-        .to_path_buf();
-    dir.pop();
-    dir.push("examples");
-    dir.push(format!(
-        "brokered_reads_target{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    assert!(
-        dir.is_file(),
-        "missing {dir:?}; run `cargo build --release --locked --example brokered_reads_target` first"
-    );
-    dir
-}
-
 impl Target {
-    pub fn spawn() -> Self {
-        let mut child = Command::new(target_binary_path())
+    pub fn binary_path(bundle: Option<&crate::production::artifacts::Bundle>) -> PathBuf {
+        use crate::production::artifacts::{self, Helper};
+
+        Helper::Target.resolve(bundle, || {
+            artifacts::example(&format!(
+                "brokered_reads_target{}",
+                std::env::consts::EXE_SUFFIX
+            ))
+        })
+    }
+
+    pub fn spawn(executable: &Path) -> Self {
+        let mut child = Command::new(executable)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

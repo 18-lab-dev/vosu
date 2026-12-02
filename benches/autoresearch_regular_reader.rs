@@ -179,6 +179,21 @@ pub mod fixture {
     }
     impl Fixture {
         pub fn new(lazer: bool, status: i64) -> Self {
+            Self::with_fixture_values(lazer, status, "Title", false)
+        }
+
+        /// Independent result guard inputs: a long managed string or an
+        /// unreadable score pointer, never used by a scored workload.
+        pub fn result_guard(title: &str, unreadable_score: bool) -> Self {
+            Self::with_fixture_values(true, 7, title, unreadable_score)
+        }
+
+        fn with_fixture_values(
+            lazer: bool,
+            status: i64,
+            title: &str,
+            unreadable_score: bool,
+        ) -> Self {
             let mut image = Image::new(if lazer { 8 } else { 4 });
             let counts = Arc::new(Counts {
                 calls: AtomicU64::new(0),
@@ -306,8 +321,8 @@ pub mod fixture {
                 for (off, text) in [
                     (m.artist_k_backing_field, "Artist"),
                     (m.artist_unicode_k_backing_field, "Artist"),
-                    (m.title_k_backing_field, "Title"),
-                    (m.title_unicode_k_backing_field, "Title"),
+                    (m.title_k_backing_field, title),
+                    (m.title_unicode_k_backing_field, title),
                     (m.audio_file_k_backing_field, "audio.mp3"),
                     (m.background_file_k_backing_field, "bg.jpg"),
                 ] {
@@ -475,7 +490,9 @@ pub mod fixture {
                             + o.osu_game_screens_ranking_solo_results_screen
                                 .selected_score,
                     );
-                    image.ptr(bind + 0x20, score);
+                    // The first page is unmapped: a non-null invalid target
+                    // must remain a read error, not become NotReady or an empty score.
+                    image.ptr(bind + 0x20, if unreadable_score { 1 } else { score });
                 }
                 let mut memory = LazerMemory::new(process, o, LazerPattern::source_default());
                 memory.set_resolved_state(base, screen);
@@ -746,13 +763,55 @@ pub mod fixture {
                 }
             }
             if self.status == 7 {
-                let r = ready(s.result_screen().unwrap());
-                assert_eq!(r.player_name, "Player");
-                assert_eq!(r.score, 123456.0);
-                assert_eq!(r.max_combo, 321);
-                assert_eq!(r.statistics.great, 100);
+                assert!(
+                    has_expected_result(s),
+                    "expected a populated result: {:?}",
+                    s.result_screen()
+                );
+                assert!(s.gameplay().is_none());
+                assert!(s.leaderboard().is_none());
             }
         }
+    }
+
+    pub fn has_expected_result(snapshot: &RawRegularSnapshot) -> bool {
+        matches!(
+            snapshot.result_screen(),
+            Some(Ok(ReadStatus::Ready(result)))
+                if result.player_name == "Player"
+                    && result.score == 123456.0
+                    && result.max_combo == 321
+                    && result.statistics.great == 100
+        )
+    }
+
+    pub(super) fn register_case(
+        group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+        group_name: &str,
+        name: &str,
+        lazer: bool,
+        status: i64,
+    ) {
+        let mut fixture = None;
+        group.bench_function(name, |b| {
+            let fixture = fixture.get_or_insert_with(|| {
+                let mut fixture = Fixture::new(lazer, status);
+                // Prime configuration identity caches as in a live steady cycle.
+                let s = fixture.capture();
+                fixture.assert_snapshot(&s);
+                let (s, calls, bytes) = fixture.measured_capture();
+                fixture.assert_snapshot(&s);
+                assert!(
+                    calls > 20 && bytes > 100,
+                    "capture did not read a populated graph"
+                );
+                println!(
+                    "READS {group_name}/{name} native_calls={calls} requested_bytes={bytes}"
+                );
+                fixture
+            });
+            b.iter(|| std::hint::black_box(fixture.capture()));
+        });
     }
     #[track_caller]
     fn ready<T: std::fmt::Debug>(read: &Result<ReadStatus<T>, MemoryError>) -> &T {
@@ -773,16 +832,11 @@ fn bench(c: &mut Criterion) {
             ("stable_gameplay", false, 2),
             ("stable_menu", false, 0),
         ] {
-            let mut fixture = fixture::Fixture::new(lazer, status);
-            // Prime decoder-owned configuration identity caches, as a live steady cycle does.
-            let s = fixture.capture();
-            fixture.assert_snapshot(&s);
-            let (s, calls, bytes) = fixture.measured_capture();
-            fixture.assert_snapshot(&s);
-            println!("READS regular_reader/{name} native_calls={calls} requested_bytes={bytes}");
-            group.bench_function(name, |b| b.iter(|| std::hint::black_box(fixture.capture())));
+            fixture::register_case(&mut group, "regular_reader", name, lazer, status);
         }
         group.finish();
+        let mut guard = c.benchmark_group("regular_reader_guard");
+        fixture::register_case(&mut guard, "regular_reader_guard", "lazer_result", true, 7);
     }
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     {
