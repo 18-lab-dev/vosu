@@ -254,7 +254,10 @@ impl P1 {
         samples.sort_unstable();
         let mean = samples.iter().sum::<u128>() as f64 / count as f64;
         let reply = Fields::new()
-            .with("allocation_census", u8::from(os::allocation_census_enabled()))
+            .with(
+                "allocation_census",
+                u8::from(os::allocation_census_enabled()),
+            )
             .with("p50_ns", samples[count / 2])
             .with("p99_ns", samples[(count * 99 / 100).min(count - 1)])
             .with("mean_ns", format_args!("{mean:.1}"))

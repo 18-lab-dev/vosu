@@ -10,7 +10,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use vosu_core::api::{ApiPlan, ApiSubscription, SessionTarget};
 use vosu_core::state::{SessionKey, StateValue};
-use vosu_plugin_api::{HostServices, PublishBatchWriter, PublishValueRef, vosu_opcode, vosu_status};
+use vosu_plugin_api::{
+    HostServices, PublishBatchWriter, PublishValueRef, vosu_opcode, vosu_status,
+};
 use vosu_plugin_testkit::publisher::{self, LiveHost, PublisherEvent};
 
 #[path = "../tests/api_v1/support.rs"]

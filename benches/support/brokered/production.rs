@@ -149,7 +149,10 @@ pub fn run_session(
             .with("pid", pid)
             .with("root", format_args!("{:x}", target.root))
             .with("warmup", settings.warmup)
-            .with("allocation_census", u8::from(os::allocation_census_enabled()))
+            .with(
+                "allocation_census",
+                u8::from(os::allocation_census_enabled()),
+            )
             .with("samples", settings.samples),
     );
     let core = Usage::end().since(usage_before);
@@ -317,7 +320,11 @@ pub fn run_session(
         "plugin_wakeups",
         format_args!("{plugin_wakeups:.2}"),
     );
-    stats::allocation_metric(&prefix, "allocations", core_allocations + plugin_allocations);
+    stats::allocation_metric(
+        &prefix,
+        "allocations",
+        core_allocations + plugin_allocations,
+    );
     stats::allocation_metric(&prefix, "core_allocations", core_allocations);
     stats::allocation_metric(&prefix, "plugin_allocations", plugin_allocations);
     // Production code has no copy or clock counters; the bench does not

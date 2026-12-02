@@ -381,7 +381,11 @@ pub fn run_session(
         "plugin_wakeups",
         format_args!("{plugin_wakeups:.2}"),
     );
-    stats::allocation_metric(&prefix, "allocations", core_allocations + plugin_allocations);
+    stats::allocation_metric(
+        &prefix,
+        "allocations",
+        core_allocations + plugin_allocations,
+    );
     stats::allocation_metric(&prefix, "core_allocations", core_allocations);
     stats::allocation_metric(&prefix, "plugin_allocations", plugin_allocations);
     metric(

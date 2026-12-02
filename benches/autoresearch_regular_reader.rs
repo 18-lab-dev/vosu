@@ -805,9 +805,7 @@ pub mod fixture {
                     calls > 20 && bytes > 100,
                     "capture did not read a populated graph"
                 );
-                println!(
-                    "READS {group_name}/{name} native_calls={calls} requested_bytes={bytes}"
-                );
+                println!("READS {group_name}/{name} native_calls={calls} requested_bytes={bytes}");
                 fixture
             });
             b.iter(|| std::hint::black_box(fixture.capture()));

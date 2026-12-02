@@ -405,7 +405,11 @@ mod runner {
         metric(
             "run",
             "allocation_census",
-            if options.allocation_census { "on" } else { "off" },
+            if options.allocation_census {
+                "on"
+            } else {
+                "off"
+            },
         );
         println!("METRIC run_os={}", std::env::consts::OS);
         println!("METRIC run_affinity={}", os::cpu_list(&own_cpus));
