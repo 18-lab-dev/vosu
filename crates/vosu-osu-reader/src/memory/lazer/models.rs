@@ -106,6 +106,13 @@ pub(super) struct CapturedSkin {
     pub(super) name_object: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct CapturedConfigHeaders {
+    pub(super) local: [u8; DICTIONARY_HEADER_LEN],
+    pub(super) framework: [u8; DICTIONARY_HEADER_LEN],
+    pub(super) cache: [u8; DICTIONARY_HEADER_LEN],
+}
+
 /// Source-faithful osu!lazer managed-memory decoder.
 pub struct LazerMemory {
     pub(super) process: ProcessHandle,
@@ -149,6 +156,12 @@ pub struct LazerMemory {
     pub(super) captured_clock: Option<CapturedClock>,
     /// Current skin chain carried from the batched `global` for `read_current_skin` and `settings`.
     pub(super) captured_skin: Option<CapturedSkin>,
+    /// Dictionary headers for local/framework/ruleset configs carried from `global` for `settings`.
+    pub(super) captured_config_headers: Option<CapturedConfigHeaders>,
+    /// OsuLogo visualizer frequency array pointer carried from `global` for `audio_velocity_base`.
+    pub(super) captured_audio_array: Option<usize>,
+    /// Decoded local API user carried from `room_batched` when it matches `capture_user`.
+    pub(super) captured_user: Option<(usize, User)>,
     /// Non-player `global` reads taken ahead this capture (see `menu_global.rs`).
     pub(super) menu_global: MenuGlobal,
     /// The room head the batched `global` read this capture (see `room_batch.rs`).

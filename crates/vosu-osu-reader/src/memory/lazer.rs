@@ -55,9 +55,9 @@ mod skin;
 mod tests_presentation;
 
 use batch::*;
-use global_batch::BeatmapHead;
+use global_batch::{BeatmapHead, BeatmapHeadFields};
 use helpers::*;
-use menu_global::MenuGlobal;
+use menu_global::{MenuGlobal, RootPrefetch};
 use models::*;
 pub use models::{LazerMemory, LazerPattern};
 use room_batch::{RankedState, RoomHead};

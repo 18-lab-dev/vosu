@@ -55,6 +55,9 @@ impl LazerMemory {
             captured_track_length: None,
             captured_clock: None,
             captured_skin: None,
+            captured_config_headers: None,
+            captured_audio_array: None,
+            captured_user: None,
             menu_global: MenuGlobal::default(),
             captured_room: None,
             current_screen: 0,
@@ -116,6 +119,9 @@ impl LazerMemory {
         self.captured_track_length = None;
         self.captured_clock = None;
         self.captured_skin = None;
+        self.captured_config_headers = None;
+        self.captured_audio_array = None;
+        self.captured_user = None;
         self.batched_skin = None;
         self.batched_ruleset_cache = None;
         self.menu_global = MenuGlobal::default();

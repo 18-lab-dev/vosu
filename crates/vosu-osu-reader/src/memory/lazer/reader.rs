@@ -24,19 +24,23 @@ impl SynchronizedMemoryReader for LazerMemory {
 
 impl MemoryReader for LazerMemory {
     fn audio_velocity_base(&mut self) -> MemoryRead<AudioVelocityBase> {
-        let logo = self.root(GameRoot::OsuLogo)?;
-        let array = self.pointer_chain(
-            add(logo, self.offsets.osu_game_screens_menu_osu_logo.visualizer)?,
-            &[self
-                .offsets
-                .osu_game_screens_menu_logo_visualisation
-                .frequency_amplitudes],
-        )?;
+        let array = match self.captured_audio_array.take() {
+            Some(array) => array,
+            None => {
+                let logo = self.root(GameRoot::OsuLogo)?;
+                self.pointer_chain(
+                    add(logo, self.offsets.osu_game_screens_menu_osu_logo.visualizer)?,
+                    &[self
+                        .offsets
+                        .osu_game_screens_menu_logo_visualisation
+                        .frequency_amplitudes],
+                )?
+            }
+        };
         if array == 0 {
             return self.not_ready();
         }
-        let out = audio::read(&self.process, array)?;
-        Ok(ReadStatus::Ready(out))
+        Ok(ReadStatus::Ready(audio::read(&self.process, array)?))
     }
     fn user(&mut self) -> MemoryRead<User> {
         // The batched `global` may already have walked this chain in this capture.
@@ -63,6 +67,11 @@ impl MemoryReader for LazerMemory {
         };
         if user == 0 {
             return self.not_ready();
+        }
+        if let Some((cached_ptr, cached_user)) = self.captured_user.take()
+            && cached_ptr == user
+        {
+            return Ok(ReadStatus::Ready(cached_user));
         }
         Ok(ReadStatus::Ready(self.read_user_at(user)?))
     }
@@ -352,14 +361,16 @@ impl MemoryReader for LazerMemory {
     fn global(&mut self) -> MemoryRead<Global> {
         self.precise_player = None;
         let mut beatmap_hash = None;
+        let mut root_prefetch = None;
         match self.gamemode_and_screen_batched() {
-            Some((gamemode, screen, head)) => {
+            Some((gamemode, screen, head, prefetched)) => {
                 self.selected_gamemode = gamemode;
                 self.current_screen = screen;
                 if let Some(head) = head {
                     beatmap_hash = (head.info != 0).then_some(head.hash);
                     self.captured_beatmap = Some((head, gamemode, None));
                 }
+                root_prefetch = Some(prefetched);
             }
             None => {
                 self.selected_gamemode = self.read_gamemode()?;
@@ -374,43 +385,17 @@ impl MemoryReader for LazerMemory {
         }
         let player = self.player()?;
         if player != 0
-            && let Some(batched) = self.player_global_batched(player, beatmap_hash)
+            && let Some(batched) =
+                self.player_global_batched(player, beatmap_hash, root_prefetch.as_ref())
         {
-            if let Some((_, _, hash)) = &mut self.captured_beatmap {
-                *hash = batched.beatmap_hash.clone();
-            }
-            self.captured_track_length = batched.track_length;
-            self.captured_clock = batched.clock;
-            self.captured_skin = batched.skin;
-            self.captured_room = batched.room_head;
-            // The same transitions `global` and its nested `global_precise` apply.
-            self.set_playback_source(batched.replay, batched.spectator);
-            self.show_interface = batched.show_interface;
-            self.status = GameState::Play.value() as i64;
-            self.player_loading = false;
-            self.precise_player = None;
-            return Ok(ReadStatus::Ready(Global {
-                render: Some(self.render_state(player)),
-                is_watching_replay: self.watching_replay,
-                is_replay_ui_hidden: !self.replay_settings_overlay,
-                is_multi_spectating: batched.is_multi_spectating,
-                show_interface: self.show_interface,
-                chat_status: batched.chat_status,
-                status: GameState::Play.value() as i64,
-                paused: batched.paused,
-                play_time: js_round_number(batched.time),
-                game_time: 0,
-                menu_mods: self.menu_mods.clone(),
-                skin_folder: String::new(),
-                current_skin: self.read_current_skin().ok(),
-                memory_songs_folder: Path::new(&batched.base_path)
-                    .join("files")
-                    .to_string_lossy()
-                    .into_owned(),
-            }));
+            return Ok(ReadStatus::Ready(self.finish_player_global(player, batched)));
         }
         if player == 0 {
-            self.prefetch_menu_global(beatmap_hash);
+            if let Some(rp) = root_prefetch {
+                self.apply_root_prefetch_for_menu(rp);
+            } else {
+                self.prefetch_menu_global(beatmap_hash);
+            }
         }
         let is_loader = if player == 0 {
             self.check_player_loader(self.current_screen)?
@@ -584,7 +569,11 @@ impl MemoryReader for LazerMemory {
             if head.info == 0 {
                 return no_beatmap_menu(gamemode, lazer_ranked_status(head.status));
             }
-            let hash = hash.or_else(|| self.string_prefetched(head.hash));
+            let hash = if hash.is_some() || !previous.is_empty() || head.full.is_none() {
+                hash.or_else(|| self.string_prefetched(head.hash))
+            } else {
+                None
+            };
             if hash.as_deref() == Some(previous) {
                 return Ok(ReadStatus::Ready(Menu::Checksum(MenuChecksum {
                     gamemode,
@@ -593,7 +582,7 @@ impl MemoryReader for LazerMemory {
             }
             // The rest of the full read, from the carried pair; `current_beatmap` and
             // `read_gamemode` would read the same values.
-            if let Some(menu) = self.menu_full_from(head.info, head.set, gamemode, previous) {
+            if let Some(menu) = self.menu_full_from_head(head, gamemode, previous) {
                 return menu;
             }
         } else if let Some(checksum) = self.menu_checksum_batched(previous) {
@@ -769,7 +758,8 @@ impl MemoryReader for LazerMemory {
         if room == 0 {
             return self.not_ready();
         }
-        if let Some(room) = self.room_batched(room) {
+        if let Some((room, carried_user)) = self.room_batched(room) {
+            self.captured_user = carried_user;
             return Ok(ReadStatus::Ready(room));
         }
         let room_offsets = &self.offsets.osu_game_online_multiplayer_multiplayer_room;

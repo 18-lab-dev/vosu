@@ -1,6 +1,5 @@
 //! Batched pieces of [`MemoryReader::global`] and [`MemoryReader::menu`]; each returns
 //! `None` to defer to the sequential decoder (see `batch.rs`).
-use super::resolver::list_shape;
 use super::*;
 
 /// What `global` and its nested `global_precise` derive for a player screen.
@@ -23,6 +22,24 @@ pub(super) struct PlayerGlobal {
     pub(super) skin: Option<CapturedSkin>,
     /// The room's id, users list, and ranked-play state fields, for `room` and `ranked_play`.
     pub(super) room_head: Option<RoomHead>,
+    /// Dictionary headers for local/framework/ruleset configs, for `settings`.
+    pub(super) config_headers: Option<CapturedConfigHeaders>,
+    /// OsuLogo visualizer frequency array pointer, for `audio_velocity_base`.
+    pub(super) audio_array: Option<usize>,
+}
+
+/// Remaining `BeatmapInfo` and `BeatmapSetInfo` fields read alongside [`BeatmapHead`] in
+/// `gamemode_and_screen_batched`, allowing `menu_full_from_head` to skip its first batch.
+#[derive(Clone, Copy)]
+pub(super) struct BeatmapHeadFields {
+    pub(super) metadata: usize,
+    pub(super) difficulty: usize,
+    pub(super) file_hash: usize,
+    pub(super) difficulty_name: usize,
+    pub(super) map_id: [u8; 4],
+    pub(super) object_count: [u8; 4],
+    pub(super) set_id: [u8; 4],
+    pub(super) files: usize,
 }
 
 /// What `menu` needs for its checksum comparison, read by the batched `global` from the same
@@ -35,6 +52,8 @@ pub(super) struct BeatmapHead {
     pub(super) status: i32,
     /// The MD5 string object (`0`: null).
     pub(super) hash: usize,
+    /// Remaining `BeatmapInfo`/`BeatmapSetInfo` fields when both `info` and `set` were non-null.
+    pub(super) full: Option<BeatmapHeadFields>,
 }
 
 impl LazerMemory {
@@ -92,128 +111,257 @@ impl LazerMemory {
         })
     }
 
-    /// `(read_gamemode(), get_current_screen())` with the two pointer chains sharing batches.
-    /// The current beatmap's head (`menu` reads it next) rides along when every link of its
-    /// chain is non-null; otherwise `menu` reads it itself.
-    pub(super) fn gamemode_and_screen_batched(&self) -> Option<(i64, usize, Option<BeatmapHead>)> {
-        if self.process.pointer_size() != 8 || usize::BITS != 64 {
-            return None;
+    /// Commits a batched [`PlayerGlobal`] result onto `self` and builds the [`Global`] DTO.
+    pub(super) fn finish_player_global(&mut self, player: usize, batched: PlayerGlobal) -> Global {
+        if let Some((_, _, hash)) = &mut self.captured_beatmap {
+            *hash = batched.beatmap_hash.clone();
         }
-        let ruleset = self.root(GameRoot::Ruleset).ok()?;
-        let stack = self.root(GameRoot::ScreenStack).ok()?;
-        let beatmap = self.root(GameRoot::Beatmap).ok()?;
-        let working_offsets = &self
-            .offsets
-            .osu_game_beatmaps_working_beatmap_cache_beatmap_manager_working_beatmap;
-        // `current_beatmap` reads the info/set pair together only in this layout.
-        let beatmap = (beatmap != 0
-            && working_offsets.beatmap_info.checked_add(8)
-                == Some(working_offsets.beatmap_set_info))
-        .then_some(beatmap);
-
-        let (mut info, mut list, mut working) = ([0u8; 8], [0u8; 8], [0u8; 8]);
-        let mut stage = Stage::<3>::new();
-        stage.push(add(ruleset, 0x20).ok()?, &mut info);
-        stage.push(
-            add(stack, self.offsets.osu_framework_screens_screen_stack.stack).ok()?,
-            &mut list,
-        );
-        if let Some(beatmap) = beatmap {
-            stage.push(add(beatmap, 0x20).ok()?, &mut working);
+        self.captured_track_length = batched.track_length;
+        self.captured_clock = batched.clock;
+        self.captured_skin = batched.skin;
+        self.captured_room = batched.room_head;
+        self.captured_config_headers = batched.config_headers;
+        self.captured_audio_array = batched.audio_array;
+        // The same transitions `global` and its nested `global_precise` apply.
+        self.set_playback_source(batched.replay, batched.spectator);
+        self.show_interface = batched.show_interface;
+        self.status = GameState::Play.value() as i64;
+        self.player_loading = false;
+        self.precise_player = None;
+        Global {
+            render: Some(self.render_state(player)),
+            is_watching_replay: self.watching_replay,
+            is_replay_ui_hidden: !self.replay_settings_overlay,
+            is_multi_spectating: batched.is_multi_spectating,
+            show_interface: self.show_interface,
+            chat_status: batched.chat_status,
+            status: GameState::Play.value() as i64,
+            paused: batched.paused,
+            play_time: js_round_number(batched.time),
+            game_time: 0,
+            menu_mods: self.menu_mods.clone(),
+            skin_folder: String::new(),
+            current_skin: self.read_current_skin().ok(),
+            memory_songs_folder: Path::new(&batched.base_path)
+                .join("files")
+                .to_string_lossy()
+                .into_owned(),
         }
-        stage.read(&self.process)?;
-        let [info, list, working] = pointers([info, list, working])?;
-        if list == 0 {
-            return None;
-        }
-
-        let mut gamemode = [0u8; 4];
-        let mut header = [0u8; 12];
-        let mut pair = [0u8; 16];
-        let mut stage = Stage::<3>::new();
-        stage.push(
-            add(
-                info,
-                self.offsets
-                    .osu_game_rulesets_ruleset_info
-                    .online_id_k_backing_field,
-            )
-            .ok()?,
-            &mut gamemode,
-        );
-        stage.push(add(list, 8).ok()?, &mut header);
-        let working = (beatmap.is_some() && working != 0).then_some(working);
-        if let Some(working) = working {
-            stage.push(add(working, working_offsets.beatmap_info).ok()?, &mut pair);
-        }
-        stage.read(&self.process)?;
-        let marker = le_i32(&header[8..]);
-        let value = u64::from_le_bytes(header[..8].try_into().unwrap());
-        let (size, items) = list_shape(list, marker, value).ok()?;
-        // The set pointer is read with the info, as `current_beatmap` does; `menu` starts
-        // from the pair when the beatmap changed.
-        let beatmap_pair = match working {
-            Some(_) => Some((le_pointer(&pair[..8])?, le_pointer(&pair[8..])?)),
-            None => None,
-        };
-
-        let b = &self.offsets.osu_game_beatmaps_beatmap_info;
-        let len = size.checked_mul(8).filter(|len| *len <= BATCHED_LIST_BYTES)?;
-        let (mut status, mut hash) = ([0u8; 4], [0u8; 8]);
-        let mut screen = 0;
-        if len <= 64 {
-            let mut slots = [0u8; 64];
-            let mut stage = Stage::<3>::new();
-            if len > 0 {
-                stage.push(items, &mut slots[..len]);
-            }
-            if let Some((info, _)) = beatmap_pair.filter(|(info, _)| *info != 0) {
-                stage.push(add(info, b.status_int_k_backing_field).ok()?, &mut status);
-                stage.push(add(info, b.md5_hash_k_backing_field).ok()?, &mut hash);
-            }
-            stage.read(&self.process)?;
-            for slot in slots[..len].chunks_exact(8) {
-                screen = le_pointer(slot)?;
-            }
-        } else {
-            let mut slots = [0u8; BATCHED_LIST_BYTES];
-            let mut stage = Stage::<3>::new();
-            stage.push(items, &mut slots[..len]);
-            if let Some((info, _)) = beatmap_pair.filter(|(info, _)| *info != 0) {
-                stage.push(add(info, b.status_int_k_backing_field).ok()?, &mut status);
-                stage.push(add(info, b.md5_hash_k_backing_field).ok()?, &mut hash);
-            }
-            stage.read(&self.process)?;
-            for slot in slots[..len].chunks_exact(8) {
-                screen = le_pointer(slot)?;
-            }
-        }
-        let head = match beatmap_pair {
-            None => None,
-            Some((0, _)) => Some(BeatmapHead {
-                info: 0,
-                set: 0,
-                status: 0,
-                hash: 0,
-            }),
-            Some((info, set)) => Some(BeatmapHead {
-                info,
-                set,
-                status: le_i32(&status),
-                hash: le_pointer(&hash)?,
-            }),
-        };
-        Some((le_i32(&gamemode) as i64, screen, head))
     }
 
     /// The reads `global` and its nested `global_precise` make for a player screen after
-    /// classifying it, one native batch per pointer level. Independent chains share levels;
-    /// optional links follow the sequential decision trees (gameplay clock, else beatmap
-    /// clock; drawable-ruleset pause bindable, else the clock container's). Shapes needing the
-    /// framed-clock source path defer.
-    /// `beatmap_hash` is the current beatmap's MD5 string object read by
-    /// [`Self::gamemode_and_screen_batched`], decoded here for `menu` when present.
+    /// classifying it, one native batch per pointer level. When [`RootPrefetch`] already walked
+    /// the game-root chains in `gamemode_and_screen_batched`, only screen-local chains run here
+    /// (2 batches when the beatmap clock is used).
     pub(super) fn player_global_batched(
+        &self,
+        player: usize,
+        beatmap_hash: Option<usize>,
+        root_prefetch: Option<&RootPrefetch>,
+    ) -> Option<PlayerGlobal> {
+        match root_prefetch {
+            Some(rp) => self.player_global_with_prefetch(player, beatmap_hash, rp),
+            None => self.player_global_full(player, beatmap_hash),
+        }
+    }
+
+    fn player_global_with_prefetch(
+        &self,
+        player: usize,
+        beatmap_hash: Option<usize>,
+        rp: &RootPrefetch,
+    ) -> Option<PlayerGlobal> {
+        if self.process.pointer_size() != 8 {
+            return None;
+        }
+        let chat_status = rp.chat_status?;
+        let base_path = rp.base_path.as_ref()?.clone();
+        let screen = self.current_screen;
+        let play = &self.offsets.osu_game_screens_play_player;
+        let clock_group = self
+            .offsets
+            .osu_game_screens_play_gameplay_clock_container
+            .as_ref();
+        let container_offset = play
+            .gameplay_clock_container_k_backing_field
+            .filter(|offset| *offset != 0);
+        let clock_offset = clock_group
+            .map(|group| group.gameplay_clock)
+            .filter(|offset| *offset != 0);
+        let container_pause_offset = clock_group
+            .map(|group| group.is_paused)
+            .filter(|offset| *offset != 0);
+        let drawable_pause_offset = self
+            .offsets
+            .osu_game_rulesets_ui_drawable_ruleset
+            .is_paused
+            .filter(|offset| *offset != 0);
+
+        let spectator = self.check_spectator(screen).ok()?;
+        let drawable = self
+            .screen_ptr(player, play.drawable_ruleset_k_backing_field)
+            .ok()?;
+        let hud = self
+            .screen_ptr(player, play.hudoverlay_k_backing_field)
+            .ok()?;
+        let container = match container_offset {
+            Some(offset) => self.screen_ptr(player, offset).ok()?,
+            None => 0,
+        };
+        let decoupled_offset = self
+            .offsets
+            .osu_game_beatmaps_framed_beatmap_clock
+            .decoupled_track;
+
+        // Level 1: screen-child fields + beatmap MD5 hash string.
+        let mut level = [[0u8; 8]; 5];
+        let [replay_score, show, clock, drawable_pause, container_pause] = &mut level;
+        let mut hash_head = [0u8; STRING_HEAD];
+        let hash_len = {
+            let mut stage = Stage::<6>::new();
+            let hash_len = match beatmap_hash {
+                Some(hash) if hash != 0 => {
+                    let (address, len) = self.string_head_span(hash)?;
+                    stage.push(address, &mut hash_head[..len]);
+                    len
+                }
+                _ => 0,
+            };
+            if drawable != 0 {
+                stage.push(
+                    add(
+                        drawable,
+                        self.offsets
+                            .osu_game_rulesets_ui_drawable_ruleset
+                            .replay_score_k_backing_field,
+                    )
+                    .ok()?,
+                    replay_score,
+                );
+            }
+            stage.push(
+                add(
+                    hud,
+                    self.offsets
+                        .osu_game_screens_play_hudoverlay
+                        .show_hud_k_backing_field,
+                )
+                .ok()?,
+                show,
+            );
+            if let (Some(offset), true) = (clock_offset, container != 0) {
+                stage.push(add(container, offset).ok()?, clock);
+            }
+            if let (Some(offset), true) = (drawable_pause_offset, drawable != 0) {
+                stage.push(add(drawable, offset).ok()?, drawable_pause);
+            }
+            if let (Some(offset), true) = (container_pause_offset, container != 0) {
+                stage.push(add(container, offset).ok()?, container_pause);
+            }
+            stage.read(&self.process)?;
+            hash_len
+        };
+        let [replay_score, show, clock, drawable_pause, container_pause] = pointers(level)?;
+
+        // Level 2: bindable values and gameplay decoupled clock.
+        let (mut show_value, mut drawable_paused, mut container_paused) =
+            ([0u8; 1], [0u8; 1], [0u8; 1]);
+        let mut gameplay_decoupled = [0u8; 8];
+        {
+            let mut stage = Stage::<4>::new();
+            stage.push(add(show, 0x40).ok()?, &mut show_value);
+            if clock != 0 {
+                stage.push(add(clock, decoupled_offset).ok()?, &mut gameplay_decoupled);
+            }
+            if drawable_pause != 0 {
+                stage.push(add(drawable_pause, 0x40).ok()?, &mut drawable_paused);
+            }
+            if container_pause != 0 {
+                stage.push(add(container_pause, 0x40).ok()?, &mut container_paused);
+            }
+            stage.read(&self.process)?;
+        }
+        let gameplay_decoupled = le_pointer(&gameplay_decoupled)?;
+        let uses_gameplay_clock =
+            container_offset.is_some() && clock_offset.is_some() && clock != 0;
+
+        // Level 3: only needed when a gameplay clock overrides the prefetched beatmap clock.
+        let time = if uses_gameplay_clock {
+            if gameplay_decoupled == 0 {
+                return None;
+            }
+            let mut gameplay_time = [0u8; 8];
+            self.process
+                .read_exact(add(gameplay_decoupled, 0x20).ok()?, &mut gameplay_time)
+                .ok()?;
+            le_f64(&gameplay_time)
+        } else {
+            if rp.beatmap_decoupled == 0 {
+                return None;
+            }
+            rp.beatmap_time
+        };
+        let paused = if drawable_pause_offset.is_some() && drawable != 0 && drawable_pause != 0 {
+            Some(drawable_paused[0] == 1)
+        } else if container_offset.is_some()
+            && container_pause_offset.is_some()
+            && container != 0
+            && container_pause != 0
+        {
+            Some(container_paused[0] == 1)
+        } else {
+            None
+        };
+        let multi_room = if rp.client == 0 || !rp.connected {
+            0
+        } else {
+            rp.room
+        };
+        let is_multi_spectating = multi_room != 0 && self.check_multi_spectator(screen).ok()?;
+        let replay = drawable != 0
+            && replay_score != 0
+            && self
+                .screen_ptr(
+                    screen,
+                    self.offsets
+                        .osu_game_screens_play_spectator_player
+                        .spectator_client_k_backing_field,
+                )
+                .ok()?
+                != self.spectator_client().ok()?;
+        let beatmap_hash = match beatmap_hash {
+            Some(0) => Some(String::new()),
+            Some(hash) => Some(self.string_from_head(hash, &hash_head[..hash_len])?),
+            None => None,
+        };
+        // Commit carried root atomics only after every fallible step succeeded.
+        self.commit_root_prefetch_atomics(rp);
+        Some(PlayerGlobal {
+            spectator,
+            replay,
+            show_interface: show_value[0] == 1,
+            is_multi_spectating,
+            chat_status,
+            base_path,
+            time,
+            paused,
+            beatmap_hash,
+            track_length: rp.track_length,
+            clock: (!uses_gameplay_clock && rp.has_clock).then_some(CapturedClock {
+                player,
+                decoupled: rp.beatmap_decoupled,
+                running: rp.beatmap_running,
+                track: rp.track,
+                audio: rp.track_adjustments,
+            }),
+            skin: rp.skin,
+            room_head: rp.room_head,
+            config_headers: rp.config_headers,
+            audio_array: rp.audio_array,
+        })
+    }
+
+    fn player_global_full(
         &self,
         player: usize,
         beatmap_hash: Option<usize>,
@@ -707,6 +855,8 @@ impl LazerMemory {
                 users_header: (room_users != 0).then_some(users_header),
                 ranked: (ranked_state != 0).then_some((ranked_state, ranked_fields)),
             }),
+            config_headers: None,
+            audio_array: None,
         })
     }
 }

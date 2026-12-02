@@ -122,55 +122,66 @@ impl LazerMemory {
         }
         let o = &self.offsets;
         let local_fields = o.local_config_keys.as_ref()?.fields();
-        let local = self.root(GameRoot::LocalConfig).ok()?;
-        let framework = self.root(GameRoot::FrameworkConfig).ok()?;
-        let cache = self.root(GameRoot::RulesetConfigCache).ok()?;
-        if local == 0 || framework == 0 || cache == 0 {
-            return None;
-        }
-        // The skin name chain shares these levels. When `global` already carried the skin
-        // pointers for this capture, reuse them instead of walking them a second time.
         let link = |object: usize, offset: usize| {
             (object != 0).then(|| object.checked_add(offset)).flatten()
         };
         let carried_skin = self.captured_skin;
-        let manager = carried_skin
-            .map(|s| s.manager)
-            .unwrap_or_else(|| self.root(GameRoot::SkinManager).unwrap_or(0));
-        let [local_store, framework_store, dict, current_read] = pointers(read_fixed(
-            &self.process,
-            [
-                Some(add(local, 0x20).ok()?),
-                Some(add(framework, 0x20).ok()?),
-                Some(add(cache, o.osu_game_rulesets_ruleset_config_cache.config_cache).ok()?),
-                if carried_skin.is_some() {
-                    None
-                } else {
-                    link(manager, o.osu_game_skinning_skin_manager.current_skin)
-                },
-            ],
-        )?)?;
-        let current = carried_skin.map_or(current_read, |s| s.current);
-        if local_store == 0 || framework_store == 0 || dict == 0 {
-            return None;
-        }
-        let mut headers = [[0u8; DICTIONARY_HEADER_LEN]; 3];
-        let mut skin_value = [0u8; 8];
+        let (headers, manager, current, skin_value) = if let (Some(prefetched), Some(skin)) =
+            (self.captured_config_headers, carried_skin)
         {
-            let mut stage = Stage::<4>::new();
-            for (header, store) in headers.iter_mut().zip([local_store, framework_store, dict]) {
-                stage.push(add(store, DICTIONARY_HEADER).ok()?, header);
+            (
+                [prefetched.local, prefetched.framework, prefetched.cache],
+                skin.manager,
+                skin.current,
+                skin.skin,
+            )
+        } else {
+            let local = self.root(GameRoot::LocalConfig).ok()?;
+            let framework = self.root(GameRoot::FrameworkConfig).ok()?;
+            let cache = self.root(GameRoot::RulesetConfigCache).ok()?;
+            if local == 0 || framework == 0 || cache == 0 {
+                return None;
             }
-            if carried_skin.is_none()
-                && let Some(address) = link(current, 0x20)
+            let manager = carried_skin
+                .map(|s| s.manager)
+                .unwrap_or_else(|| self.root(GameRoot::SkinManager).unwrap_or(0));
+            let [local_store, framework_store, dict, current_read] = pointers(read_fixed(
+                &self.process,
+                [
+                    Some(add(local, 0x20).ok()?),
+                    Some(add(framework, 0x20).ok()?),
+                    Some(add(cache, o.osu_game_rulesets_ruleset_config_cache.config_cache).ok()?),
+                    if carried_skin.is_some() {
+                        None
+                    } else {
+                        link(manager, o.osu_game_skinning_skin_manager.current_skin)
+                    },
+                ],
+            )?)?;
+            let current = carried_skin.map_or(current_read, |s| s.current);
+            if local_store == 0 || framework_store == 0 || dict == 0 {
+                return None;
+            }
+            let mut headers = [[0u8; DICTIONARY_HEADER_LEN]; 3];
+            let mut skin_value = [0u8; 8];
             {
-                stage.push(address, &mut skin_value);
+                let mut stage = Stage::<4>::new();
+                for (header, store) in headers.iter_mut().zip([local_store, framework_store, dict])
+                {
+                    stage.push(add(store, DICTIONARY_HEADER).ok()?, header);
+                }
+                if carried_skin.is_none()
+                    && let Some(address) = link(current, 0x20)
+                {
+                    stage.push(address, &mut skin_value);
+                }
+                stage.read(&self.process)?;
             }
-            stage.read(&self.process)?;
-        }
-        let skin_value = match carried_skin {
-            Some(s) => s.skin,
-            None => le_pointer(&skin_value)?,
+            let skin_value = match carried_skin {
+                Some(s) => s.skin,
+                None => le_pointer(&skin_value)?,
+            };
+            (headers, manager, current, skin_value)
         };
         let (local_entries, local_count) = dictionary_shape(&headers[0], MAX_COLLECTION)?;
         let (framework_entries, framework_count) = dictionary_shape(&headers[1], MAX_COLLECTION)?;

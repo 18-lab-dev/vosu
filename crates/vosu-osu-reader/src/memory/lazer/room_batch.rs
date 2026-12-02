@@ -254,8 +254,12 @@ impl LazerMemory {
         }))
     }
 
-    /// [`MemoryReader::room`] for a non-null room.
-    pub(super) fn room_batched(&self, room: usize) -> Option<vosu_osu_model::memory::LazerRoom> {
+    /// [`MemoryReader::room`] for a non-null room. Also returns the decoded local `User` when
+    /// one of the room members matches `capture_user`, so `user()` can reuse it this capture.
+    pub(super) fn room_batched(
+        &self,
+        room: usize,
+    ) -> Option<(vosu_osu_model::memory::LazerRoom, Option<(usize, User)>)> {
         if self.process.pointer_size() != 8 {
             return None;
         }
@@ -323,6 +327,8 @@ impl LazerMemory {
             .offsets
             .osu_game_online_api_requests_responses_apiuser
             .avatar_url;
+        let capture_user = self.capture_user.load(Ordering::Relaxed);
+        let mut carried_user = None;
         let mut result = Vec::new();
         for (current, (id, api_user)) in members.iter().zip(fields) {
             if *current == 0 {
@@ -333,16 +339,27 @@ impl LazerMemory {
                 continue;
             }
             let (user, avatar_url) = self.read_user_batched(api_user, avatar)?;
+            let country_code = user.country_code;
+            let username = if capture_user != UNCACHED_POINTER && api_user == capture_user {
+                let name = user.name.clone();
+                carried_user = Some((api_user, user));
+                name
+            } else {
+                user.name
+            };
             result.push(vosu_osu_model::memory::LazerRoomUser {
                 id: le_i32(&id) as i64,
-                username: user.name,
-                country_code: user.country_code,
+                username,
+                country_code,
                 avatar_url,
             });
         }
-        Some(vosu_osu_model::memory::LazerRoom {
-            room_id: le_i64(&room_id),
-            users: result,
-        })
+        Some((
+            vosu_osu_model::memory::LazerRoom {
+                room_id: le_i64(&room_id),
+                users: result,
+            },
+            carried_user,
+        ))
     }
 }

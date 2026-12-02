@@ -24,8 +24,7 @@ impl Text {
             len: 0,
         }
     }
-    fn new(memory: &LazerMemory, pointer: &[u8; 8]) -> Option<Self> {
-        let object = le_pointer(pointer)?;
+    fn from_object(memory: &LazerMemory, object: usize) -> Option<Self> {
         let (address, len) = if object == 0 {
             (0, 0)
         } else {
@@ -37,6 +36,9 @@ impl Text {
             head: [0; STRING_HEAD],
             len,
         })
+    }
+    fn new(memory: &LazerMemory, pointer: &[u8; 8]) -> Option<Self> {
+        Self::from_object(memory, le_pointer(pointer)?)
     }
     fn request(&mut self) -> Option<ReadRequest<'_>> {
         (self.object != 0).then(|| ReadRequest::new(self.address, &mut self.head[..self.len]))
@@ -107,6 +109,26 @@ impl LazerMemory {
         self.menu_full_from(info, set, gamemode, previous)
     }
 
+    /// [`Self::menu_full_batched`] from a carried [`BeatmapHead`], skipping Level 1 when
+    /// `gamemode_and_screen_batched` already read the beatmap/set fields in the same batch.
+    pub(super) fn menu_full_from_head(
+        &self,
+        head: BeatmapHead,
+        gamemode: i64,
+        previous: &str,
+    ) -> Option<MemoryRead<Menu>> {
+        if let Some(full) = head.full {
+            return self.menu_full_after_head(
+                head.status,
+                head.hash,
+                full,
+                gamemode,
+                previous,
+            );
+        }
+        self.menu_full_from(head.info, head.set, gamemode, previous)
+    }
+
     /// [`Self::menu_full_batched`] from a non-null beatmap info and its set, as
     /// `current_beatmap` reads them, and the gamemode `read_gamemode` returns.
     pub(super) fn menu_full_from(
@@ -120,8 +142,6 @@ impl LazerMemory {
             return None;
         }
         let b = &self.offsets.osu_game_beatmaps_beatmap_info;
-        let m = &self.offsets.osu_game_beatmaps_beatmap_metadata;
-        let d = &self.offsets.osu_game_beatmaps_beatmap_difficulty;
         let (mut status, mut map_id, mut object_count, mut set_id) =
             ([0u8; 4], [0u8; 4], [0u8; 4], [0u8; 4]);
         let (mut md5, mut metadata, mut difficulty, mut file_hash, mut difficulty_name, mut files) =
@@ -160,16 +180,52 @@ impl LazerMemory {
             let count = if set != 0 { 10 } else { 9 };
             self.read_sorted(&mut requests[..count])?;
         }
-        let ranked_status = lazer_ranked_status(le_i32(&status));
-        let (metadata, difficulty, files) = (
-            le_pointer(&metadata)?,
-            le_pointer(&difficulty)?,
-            le_pointer(&files)?,
-        );
+        self.menu_full_after_head(
+            le_i32(&status),
+            le_pointer(&md5)?,
+            BeatmapHeadFields {
+                metadata: le_pointer(&metadata)?,
+                difficulty: le_pointer(&difficulty)?,
+                file_hash: le_pointer(&file_hash)?,
+                difficulty_name: le_pointer(&difficulty_name)?,
+                map_id,
+                object_count,
+                set_id,
+                files: le_pointer(&files)?,
+            },
+            gamemode,
+            previous,
+        )
+    }
 
-        let mut md5 = Text::new(self, &md5)?;
-        let mut file_hash = Text::new(self, &file_hash)?;
-        let mut difficulty_name = Text::new(self, &difficulty_name)?;
+    fn menu_full_after_head(
+        &self,
+        raw_status: i32,
+        md5_object: usize,
+        head: BeatmapHeadFields,
+        gamemode: i64,
+        previous: &str,
+    ) -> Option<MemoryRead<Menu>> {
+        if self.process.pointer_size() != 8 || usize::BITS != 64 {
+            return None;
+        }
+        let m = &self.offsets.osu_game_beatmaps_beatmap_metadata;
+        let d = &self.offsets.osu_game_beatmaps_beatmap_difficulty;
+        let ranked_status = lazer_ranked_status(raw_status);
+        let BeatmapHeadFields {
+            metadata,
+            difficulty,
+            file_hash: file_hash_obj,
+            difficulty_name: diff_name_obj,
+            map_id,
+            object_count,
+            set_id,
+            files,
+        } = head;
+
+        let mut md5 = Text::from_object(self, md5_object)?;
+        let mut file_hash = Text::from_object(self, file_hash_obj)?;
+        let mut difficulty_name = Text::from_object(self, diff_name_obj)?;
         let mut fields = [[0u8; 8]; 7];
         let mut floats = [[0u8; 4]; 4];
         let mut header = [0u8; 12];
