@@ -329,7 +329,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fallback_returns_when_peer_drains_after_readiness() {
+    fn shutdown_drain_returns_when_peer_consumes_after_readiness() {
         let bell = Doorbell::create().unwrap();
         let peer = Doorbell::from_inherited(bell.as_fd().try_clone_to_owned().unwrap()).unwrap();
         peer.ring().unwrap();
@@ -338,9 +338,9 @@ mod tests {
             // Force the old-kernel path, ordering the competing consume
             // between readiness and the read that channel shutdown relies on.
             let consumed = bell.consume_fallback(|| {
-                let ready = bell.poll(libc::POLLIN, Some(Duration::ZERO))?;
+                assert!(bell.poll(libc::POLLIN, Some(Duration::ZERO))?);
                 assert!(peer.read_counter()?);
-                Ok(ready)
+                Ok(true)
             });
             done.send(consumed).unwrap();
         });

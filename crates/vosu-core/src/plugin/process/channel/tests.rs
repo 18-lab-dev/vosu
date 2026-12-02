@@ -448,6 +448,31 @@ fn a_peer_exit_wakes_a_parked_receiver() {
     ));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn closing_while_the_peer_drains_the_outbound_wake_releases_the_receiver() {
+    let Pair { core, child, .. } = pair();
+    core.closer.shared.outbound_bell.ring().unwrap();
+    let receiver = service(core.receiver);
+    let race = Arc::new(Barrier::new(2));
+    let peer = thread::spawn({
+        let race = Arc::clone(&race);
+        move || {
+            race.wait();
+            child.closer.shared.inbound_bell.consume().unwrap();
+        }
+    });
+    bounded(move || {
+        race.wait();
+        core.closer.close().unwrap();
+        peer.join().unwrap();
+        assert!(matches!(
+            receiver.join().unwrap().1,
+            RecvError::Terminated(Termination::Closed)
+        ));
+    });
+}
+
 #[test]
 fn an_acknowledged_pair_is_never_split_by_another_sender() {
     let Pair {
