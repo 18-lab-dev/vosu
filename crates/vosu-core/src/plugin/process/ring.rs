@@ -189,20 +189,44 @@ impl RingProducer {
         payload: &[u8],
     ) -> Result<bool, RingError> {
         let needed = (HEAD_BYTES + payload.len()) as u64;
-        if self.free()? < needed {
+        if !self.ensure_free(needed)? {
             return Ok(false);
         }
-        copy_in(&self.region, self.write, head)?;
-        copy_in(
-            &self.region,
-            self.write.wrapping_add(HEAD_BYTES as u64),
-            payload,
-        )?;
+        copy_in_two(&self.region, self.write, head, payload)?;
         self.write = self.write.wrapping_add(needed);
         // Publishes the complete frame: the consumer's acquiring load of
         // this cursor makes every byte above visible to it.
         store(&self.region, WRITE_CURSOR, self.write)?;
         Ok(true)
+    }
+
+    /// Copies an empty-payload control frame followed by its paired frame and
+    /// publishes both with a single write-cursor store, or returns `false`
+    /// without writing anything when the pair does not fit.
+    pub fn try_write_pair(
+        &mut self,
+        control_head: &[u8; HEAD_BYTES],
+        head: &[u8; HEAD_BYTES],
+        payload: &[u8],
+    ) -> Result<bool, RingError> {
+        let needed = (HEAD_BYTES * 2 + payload.len()) as u64;
+        if !self.ensure_free(needed)? {
+            return Ok(false);
+        }
+        let mut heads = [0_u8; HEAD_BYTES * 2];
+        heads[..HEAD_BYTES].copy_from_slice(control_head);
+        heads[HEAD_BYTES..].copy_from_slice(head);
+        copy_in_two(&self.region, self.write, &heads, payload)?;
+        self.write = self.write.wrapping_add(needed);
+        store(&self.region, WRITE_CURSOR, self.write)?;
+        Ok(true)
+    }
+
+    fn ensure_free(&mut self, needed: u64) -> Result<bool, RingError> {
+        if CAPACITY as u64 - self.write.wrapping_sub(self.peer_read) >= needed {
+            return Ok(true);
+        }
+        Ok(self.free()? >= needed)
     }
 
     /// Free bytes after a fresh, validated read of the consumer's cursor.
@@ -280,43 +304,65 @@ impl RingConsumer {
         buffer: &mut PayloadBuffer,
         policy: &mut dyn FramePolicy,
     ) -> Result<Option<(FrameHeader, bool)>, RingError> {
-        let available = self.available()?;
+        let mut available = self.published.wrapping_sub(self.read);
         if available == 0 {
-            return Ok(None);
+            available = self.available()?;
+            if available == 0 {
+                return Ok(None);
+            }
         }
         if available < HEAD_BYTES as u64 {
-            return Err(RingError::PartialFrame {
-                available,
-                needed: HEAD_BYTES as u64,
-            });
+            available = self.available()?;
+            if available < HEAD_BYTES as u64 {
+                return Err(RingError::PartialFrame {
+                    available,
+                    needed: HEAD_BYTES as u64,
+                });
+            }
         }
         let mut head = [0_u8; HEAD_BYTES];
         copy_out(&self.region, self.read, &mut head)?;
         let (header, payload_len) = decode_head(&head)?;
         let needed = (HEAD_BYTES + payload_len) as u64;
         if needed > available {
-            return Err(RingError::PartialFrame { available, needed });
+            available = self.available()?;
+            if needed > available {
+                return Err(RingError::PartialFrame { available, needed });
+            }
         }
         policy.admit(&header, payload_len)?;
         let payload = buffer.prepare(payload_len);
-        copy_out(
-            &self.region,
-            self.read.wrapping_add(HEAD_BYTES as u64),
-            payload,
-        )?;
+        if payload_len > 0 {
+            copy_out(
+                &self.region,
+                self.read.wrapping_add(HEAD_BYTES as u64),
+                payload,
+            )?;
+        }
         policy.admit_payload(&header, payload)?;
         self.read = self.read.wrapping_add(needed);
         // Releases the bytes: the producer's acquiring load of this cursor
         // orders its next writes there after the copy above.
         store(&self.region, READ_CURSOR, self.read)?;
-        let space_wanted = self.region.word(SPACE_WANTED)?.swap(0, Ordering::SeqCst) != 0;
+        let space_word = self.region.word(SPACE_WANTED)?;
+        let space_wanted =
+            space_word.load(Ordering::SeqCst) != 0 && space_word.swap(0, Ordering::SeqCst) != 0;
         Ok(Some((header, space_wanted)))
     }
 
     /// Marks the consumer parked (or not). After marking itself parked the
     /// consumer must recheck [`available`](Self::available) before waiting.
     pub fn set_parked(&self, parked: bool) -> Result<(), RingError> {
-        store(&self.region, CONSUMER_PARKED, u64::from(parked))
+        if parked {
+            store(&self.region, CONSUMER_PARKED, 1)
+        } else {
+            // Unparking only clears the wake hint; a stale 1 causes at most
+            // one harmless extra ring.
+            self.region
+                .word(CONSUMER_PARKED)?
+                .store(0, Ordering::Relaxed);
+            Ok(())
+        }
     }
 }
 
@@ -358,21 +404,48 @@ fn store(region: &SharedRegion, offset: usize, value: u64) -> Result<(), RingErr
 
 /// Copies `src` into the data area starting at `cursor`, wrapping once.
 fn copy_in(region: &SharedRegion, cursor: u64, src: &[u8]) -> Result<(), RingError> {
+    if src.is_empty() {
+        return Ok(());
+    }
     let index = (cursor & INDEX_MASK) as usize;
     let first = src.len().min(CAPACITY - index);
     region.write(HEADER_BYTES + index, &src[..first])?;
-    region.write(HEADER_BYTES, &src[first..])?;
+    if first < src.len() {
+        region.write(HEADER_BYTES, &src[first..])?;
+    }
     Ok(())
+}
+
+/// Copies `first` immediately followed by `second` into the data area starting
+/// at `cursor`, using a single stitched write when the pair does not wrap.
+fn copy_in_two(
+    region: &SharedRegion,
+    cursor: u64,
+    first: &[u8],
+    second: &[u8],
+) -> Result<(), RingError> {
+    let index = (cursor & INDEX_MASK) as usize;
+    if first.len() + second.len() <= CAPACITY - index {
+        region.write_two(HEADER_BYTES + index, first, second)?;
+        return Ok(());
+    }
+    copy_in(region, cursor, first)?;
+    copy_in(region, cursor.wrapping_add(first.len() as u64), second)
 }
 
 /// Copies `dst.len()` bytes out of the data area starting at `cursor`,
 /// wrapping once.
 fn copy_out(region: &SharedRegion, cursor: u64, dst: &mut [u8]) -> Result<(), RingError> {
+    if dst.is_empty() {
+        return Ok(());
+    }
     let index = (cursor & INDEX_MASK) as usize;
     let first = dst.len().min(CAPACITY - index);
     let (head, tail) = dst.split_at_mut(first);
     region.read(HEADER_BYTES + index, head)?;
-    region.read(HEADER_BYTES, tail)?;
+    if !tail.is_empty() {
+        region.read(HEADER_BYTES, tail)?;
+    }
     Ok(())
 }
 

@@ -44,6 +44,33 @@ fn heap_region_round_trips_every_offset_and_length_across_word_edges() {
 }
 
 #[test]
+fn heap_region_write_two_round_trips_every_offset_and_split() {
+    let region = SharedRegion::heap(64).unwrap();
+    let fill: Vec<u8> = (0..64).map(|index| 0xa0 ^ index as u8).collect();
+    for offset in 0..16 {
+        for first_len in 0..=18 {
+            for second_len in 0..=18 {
+                region.write(0, &fill).unwrap();
+                let first: Vec<u8> = (0..first_len).map(|i| (i as u8).wrapping_add(1)).collect();
+                let second: Vec<u8> = (0..second_len)
+                    .map(|i| (i as u8).wrapping_add(0x41))
+                    .collect();
+                region.write_two(offset, &first, &second).unwrap();
+                let mut whole = vec![0_u8; 64];
+                region.read(0, &mut whole).unwrap();
+                let end = offset + first_len + second_len;
+                assert_eq!(&whole[..offset], &fill[..offset], "before preserved");
+                assert_eq!(&whole[offset..offset + first_len], &first[..]);
+                assert_eq!(&whole[offset + first_len..end], &second[..]);
+                assert_eq!(&whole[end..], &fill[end..], "after preserved");
+            }
+        }
+    }
+    assert!(region.write_two(60, &[1, 2, 3], &[4, 5]).is_err());
+    assert!(region.write_two(0, &[1; 16], &[2; 49]).is_err());
+}
+
+#[test]
 fn region_refuses_out_of_bounds_overflowing_and_misaligned_accesses() {
     let region = SharedRegion::heap(32).unwrap();
     assert!(region.read(30, &mut [0; 3]).is_err());

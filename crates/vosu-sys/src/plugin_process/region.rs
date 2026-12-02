@@ -141,18 +141,29 @@ impl SharedRegion {
     /// Copies `dst.len()` bytes starting at byte `offset` out of the region.
     pub fn read(&self, offset: usize, dst: &mut [u8]) -> Result<(), OutOfBounds> {
         self.check_range(offset, dst.len())?;
-        let mut position = offset;
-        let mut done = 0;
-        while done < dst.len() {
-            let within = position % WORD;
-            let take = (WORD - within).min(dst.len() - done);
-            let bytes = self
-                .word_at(position / WORD)
-                .load(Ordering::Relaxed)
-                .to_ne_bytes();
-            dst[done..done + take].copy_from_slice(&bytes[within..within + take]);
-            position += take;
-            done += take;
+        if dst.is_empty() {
+            return Ok(());
+        }
+        let mut word_idx = offset / WORD;
+        let within = offset % WORD;
+        let mut rest = dst;
+        if within != 0 {
+            let take = (WORD - within).min(rest.len());
+            let bytes = self.word_at(word_idx).load(Ordering::Relaxed).to_ne_bytes();
+            rest[..take].copy_from_slice(&bytes[within..within + take]);
+            rest = &mut rest[take..];
+            word_idx += 1;
+        }
+        let mut chunks = rest.chunks_exact_mut(WORD);
+        for chunk in &mut chunks {
+            let bytes = self.word_at(word_idx).load(Ordering::Relaxed).to_ne_bytes();
+            chunk.copy_from_slice(&bytes);
+            word_idx += 1;
+        }
+        let tail = chunks.into_remainder();
+        if !tail.is_empty() {
+            let bytes = self.word_at(word_idx).load(Ordering::Relaxed).to_ne_bytes();
+            tail.copy_from_slice(&bytes[..tail.len()]);
         }
         Ok(())
     }
@@ -162,26 +173,112 @@ impl SharedRegion {
     /// atomically, so a concurrent reader of those bytes is unaffected.
     pub fn write(&self, offset: usize, src: &[u8]) -> Result<(), OutOfBounds> {
         self.check_range(offset, src.len())?;
-        let mut position = offset;
-        let mut done = 0;
-        while done < src.len() {
-            let within = position % WORD;
-            let take = (WORD - within).min(src.len() - done);
-            let word = self.word_at(position / WORD);
-            let mut value = [0_u8; WORD];
-            value[within..within + take].copy_from_slice(&src[done..done + take]);
-            if take == WORD {
-                word.store(u64::from_ne_bytes(value), Ordering::Relaxed);
-            } else {
-                let mut mask = [0_u8; WORD];
-                mask[within..within + take].fill(0xff);
-                word.fetch_and(!u64::from_ne_bytes(mask), Ordering::Relaxed);
-                word.fetch_or(u64::from_ne_bytes(value), Ordering::Relaxed);
+        self.write_checked(offset, src);
+        Ok(())
+    }
+
+    /// Copies `first` followed immediately by `second` starting at byte
+    /// `offset`, stitching the word at their boundary so only the outer edges
+    /// need atomic read-modify-write when unaligned.
+    pub fn write_two(&self, offset: usize, first: &[u8], second: &[u8]) -> Result<(), OutOfBounds> {
+        let total = first.len().checked_add(second.len()).ok_or(OutOfBounds {
+            offset,
+            len: usize::MAX,
+            region_len: self.len,
+        })?;
+        self.check_range(offset, total)?;
+        if first.is_empty() {
+            self.write_checked(offset, second);
+            return Ok(());
+        }
+        if second.is_empty() {
+            self.write_checked(offset, first);
+            return Ok(());
+        }
+        let mut word_idx = offset / WORD;
+        let within = offset % WORD;
+        let mut a = first;
+        let mut b = second;
+
+        if within != 0 {
+            let mut buf = [0_u8; WORD];
+            let cap = WORD - within;
+            let from_a = cap.min(a.len());
+            buf[..from_a].copy_from_slice(&a[..from_a]);
+            a = &a[from_a..];
+            let mut written = from_a;
+            if written < cap {
+                let from_b = (cap - written).min(b.len());
+                buf[written..written + from_b].copy_from_slice(&b[..from_b]);
+                b = &b[from_b..];
+                written += from_b;
             }
-            position += take;
-            done += take;
+            write_partial(self.word_at(word_idx), within, &buf[..written]);
+            word_idx += 1;
+        }
+
+        let mut a_chunks = a.chunks_exact(WORD);
+        for chunk in &mut a_chunks {
+            let value = u64::from_ne_bytes(chunk.try_into().expect("8-byte chunk"));
+            self.word_at(word_idx).store(value, Ordering::Relaxed);
+            word_idx += 1;
+        }
+        let a_rem = a_chunks.remainder();
+
+        if !a_rem.is_empty() {
+            let mut buf = [0_u8; WORD];
+            buf[..a_rem.len()].copy_from_slice(a_rem);
+            let need = WORD - a_rem.len();
+            let from_b = need.min(b.len());
+            buf[a_rem.len()..a_rem.len() + from_b].copy_from_slice(&b[..from_b]);
+            b = &b[from_b..];
+            let total_seam = a_rem.len() + from_b;
+            if total_seam == WORD {
+                self.word_at(word_idx)
+                    .store(u64::from_ne_bytes(buf), Ordering::Relaxed);
+                word_idx += 1;
+            } else {
+                write_partial(self.word_at(word_idx), 0, &buf[..total_seam]);
+                return Ok(());
+            }
+        }
+
+        let mut b_chunks = b.chunks_exact(WORD);
+        for chunk in &mut b_chunks {
+            let value = u64::from_ne_bytes(chunk.try_into().expect("8-byte chunk"));
+            self.word_at(word_idx).store(value, Ordering::Relaxed);
+            word_idx += 1;
+        }
+        let b_rem = b_chunks.remainder();
+        if !b_rem.is_empty() {
+            write_partial(self.word_at(word_idx), 0, b_rem);
         }
         Ok(())
+    }
+
+    fn write_checked(&self, offset: usize, src: &[u8]) {
+        if src.is_empty() {
+            return;
+        }
+        let mut word_idx = offset / WORD;
+        let within = offset % WORD;
+        let mut rest = src;
+        if within != 0 {
+            let take = (WORD - within).min(rest.len());
+            write_partial(self.word_at(word_idx), within, &rest[..take]);
+            rest = &rest[take..];
+            word_idx += 1;
+        }
+        let mut chunks = rest.chunks_exact(WORD);
+        for chunk in &mut chunks {
+            let value = u64::from_ne_bytes(chunk.try_into().expect("8-byte chunk"));
+            self.word_at(word_idx).store(value, Ordering::Relaxed);
+            word_idx += 1;
+        }
+        let tail = chunks.remainder();
+        if !tail.is_empty() {
+            write_partial(self.word_at(word_idx), 0, tail);
+        }
     }
 
     fn check_range(&self, offset: usize, len: usize) -> Result<(), OutOfBounds> {
@@ -203,6 +300,18 @@ impl SharedRegion {
         // and `AtomicU64` has the size and alignment of `u64`.
         unsafe { &*self.base.as_ptr().add(index) }
     }
+}
+
+fn write_partial(word: &AtomicU64, within: usize, src: &[u8]) {
+    let mut mask_bytes = [0_u8; WORD];
+    let mut value_bytes = [0_u8; WORD];
+    mask_bytes[within..within + src.len()].fill(0xff);
+    value_bytes[within..within + src.len()].copy_from_slice(src);
+    let keep = !u64::from_ne_bytes(mask_bytes);
+    let value = u64::from_ne_bytes(value_bytes);
+    let _ = word.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+        Some((old & keep) | value)
+    });
 }
 
 fn check_len(len: usize) -> io::Result<()> {

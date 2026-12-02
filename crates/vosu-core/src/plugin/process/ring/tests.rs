@@ -332,6 +332,53 @@ fn space_and_parked_flags_cross_between_ends() {
     assert!(!wanted, "the request is consumed once");
 }
 
+#[test]
+fn try_write_pair_publishes_both_frames_across_wrap_boundaries_and_refuses_when_full() {
+    let mut buffer = PayloadBuffer::new();
+    for base in [CAPACITY as u64, 0] {
+        for back in [0_u64, 1, 7, 23, 24, 25, 47, 48, 49, 64] {
+            let start = base.wrapping_sub(back);
+            let (_, mut producer, mut consumer) = ring_at(start);
+            let (ctrl_header, _) = frame(100 + back, 0);
+            let (data_header, data_payload) = frame(200 + back, 37);
+            let ctrl_head = encode_head(&ctrl_header, 0).unwrap();
+            let data_head = encode_head(&data_header, data_payload.len()).unwrap();
+            assert!(
+                producer
+                    .try_write_pair(&ctrl_head, &data_head, &data_payload)
+                    .unwrap()
+            );
+            assert_eq!(
+                read(&mut consumer, &mut buffer).unwrap(),
+                (ctrl_header, vec![])
+            );
+            assert_eq!(
+                read(&mut consumer, &mut buffer).unwrap(),
+                (data_header, data_payload)
+            );
+            assert_eq!(read(&mut consumer, &mut buffer), None);
+        }
+    }
+
+    // Refuses atomically when the pair does not fit without publishing either frame.
+    let (_, mut producer, mut consumer) = ring_at(0);
+    let (big_header, big_payload) = frame(1, MAX_PAYLOAD_BYTES);
+    assert!(write(&mut producer, &big_header, &big_payload));
+    let (ctrl_header, _) = frame(2, 0);
+    let ctrl_head = encode_head(&ctrl_header, 0).unwrap();
+    let data_head = encode_head(&big_header, big_payload.len()).unwrap();
+    assert!(
+        !producer
+            .try_write_pair(&ctrl_head, &data_head, &big_payload)
+            .unwrap()
+    );
+    assert_eq!(
+        read(&mut consumer, &mut buffer).unwrap(),
+        (big_header, big_payload)
+    );
+    assert_eq!(read(&mut consumer, &mut buffer), None);
+}
+
 proptest! {
     #![proptest_config(vosu_proptest::vosu_proptest_config())]
 

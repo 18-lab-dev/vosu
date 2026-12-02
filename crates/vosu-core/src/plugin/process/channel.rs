@@ -170,7 +170,7 @@ struct Shared {
 
 impl Shared {
     fn termination(&self) -> Option<Termination> {
-        match self.termination.load(Ordering::SeqCst) {
+        match self.termination.load(Ordering::Acquire) {
             OPEN => None,
             1 => Some(Termination::Closed),
             2 => Some(Termination::Stalled),
@@ -319,13 +319,12 @@ impl Sender {
         payload: &[u8],
         reserve: impl FnOnce() -> Result<u64, E>,
     ) -> Result<u64, AcknowledgedSendError<E>> {
-        let deadline = Instant::now().checked_add(FULL_RING_WAIT);
         let producer = lock(&self.shared.producer);
         let request = reserve().map_err(AcknowledgedSendError::Refused)?;
         encode_frame(header, payload)
             .and_then(|frame| {
                 let ack = encode_control_frame(control::ACK_NEXT, request);
-                self.publish_frames(producer, &[ack, frame], deadline)
+                self.publish_frames(producer, &[ack, frame], FULL_RING_WAIT)
             })
             .map_err(|error| AcknowledgedSendError::Send { request, error })?;
         Ok(request)
@@ -356,8 +355,7 @@ impl Sender {
     }
 
     fn send_frames(&self, frames: &[EncodedFrame<'_>], window: Duration) -> Result<(), SendError> {
-        let deadline = Instant::now().checked_add(window);
-        self.publish_frames(lock(&self.shared.producer), frames, deadline)
+        self.publish_frames(lock(&self.shared.producer), frames, window)
     }
 
     /// Writes the frames under one hold of the producer lock, then rings
@@ -366,10 +364,24 @@ impl Sender {
         &self,
         mut producer: MutexGuard<'_, RingProducer>,
         frames: &[EncodedFrame<'_>],
-        deadline: Option<Instant>,
+        window: Duration,
     ) -> Result<(), SendError> {
-        for (head, payload) in frames {
-            self.write_one(&mut producer, head, payload, deadline)?;
+        let mut wrote_pair = false;
+        if let [(control_head, control_payload), (head, payload)] = frames
+            && control_payload.is_empty()
+        {
+            if let Some(cause) = self.shared.termination() {
+                return Err(SendError::Terminated(cause));
+            }
+            wrote_pair = producer
+                .try_write_pair(control_head, head, payload)
+                .map_err(|error| self.violation(error))?;
+        }
+        if !wrote_pair {
+            let mut deadline = None;
+            for (head, payload) in frames {
+                self.write_one(&mut producer, head, payload, window, &mut deadline)?;
+            }
         }
         let parked = producer
             .consumer_parked()
@@ -382,13 +394,14 @@ impl Sender {
     }
 
     /// Writes one frame with the producer lock held, parking until
-    /// `deadline` for space.
+    /// `deadline` (initialized lazily from `window`) for space.
     fn write_one(
         &self,
         producer: &mut RingProducer,
         head: &[u8; HEAD_BYTES],
         payload: &[u8],
-        deadline: Option<Instant>,
+        window: Duration,
+        deadline: &mut Option<Option<Instant>>,
     ) -> Result<(), SendError> {
         let shared = &*self.shared;
         loop {
@@ -401,6 +414,7 @@ impl Sender {
             {
                 return Ok(());
             }
+            let deadline = *deadline.get_or_insert_with(|| Instant::now().checked_add(window));
             // A frame this hold already published (the first of a pair)
             // may be all a parked peer consumer has to read before it frees
             // space: ring it before parking.
@@ -410,11 +424,11 @@ impl Sender {
             {
                 self.ring_peer()?;
             }
-            // Full: capture the epoch, ask for a ring, then recheck, so a
-            // consumer that freed space just before seeing the flag (and
-            // so never rings) is still noticed.
-            let seen = shared.space_epoch();
+            // Full: publish `space_waiters` before reading the epoch and
+            // requesting a ring, so the receiver's post-wake check sees a
+            // waiting sender and never misses a space announcement.
             shared.space_waiters.fetch_add(1, Ordering::SeqCst);
+            let seen = shared.space_epoch();
             let outcome = producer
                 .want_space()
                 .and_then(|()| producer.free())
@@ -537,10 +551,7 @@ impl Receiver {
             self.consumer
                 .set_parked(false)
                 .map_err(|error| self.violation(error))?;
-            if woke.map_err(|error| self.os(error))? {
-                // Any wake may be the peer announcing freed outbound space.
-                self.shared.announce_space();
-            }
+            woke.map_err(|error| self.os(error))?;
         }
     }
 
