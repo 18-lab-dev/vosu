@@ -39,6 +39,10 @@ All notable user-visible changes to vosu are documented here. Older sections are
   requirement are separate.
 - The [API field differences reference](docs/v2/field-differences.md) explains
   compatibility quirks, 1.x removals and API v1 replacements for overlay and tool authors.
+- API v1 reports stable osu!standard's combo-end bonus counts as `legacyGeki`
+  and `legacyKatu` in live and result statistics. Compatible feeds are unchanged.
+- Game-file requests with a stale `If-Range` validator return the full file
+  instead of a partial response.
 
 ## Unreleased — 2.0 M8
 

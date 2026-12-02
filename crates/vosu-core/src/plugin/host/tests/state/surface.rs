@@ -194,7 +194,7 @@ fn surface_reader_without_grant_never_sees_internal_and_granted_reader_sees_inte
         .register_versioned(
             "vosu.osu",
             "vosu.osu",
-            &semver::Version::parse("1.3.0").unwrap(),
+            &semver::Version::parse("1.4.0").unwrap(),
             vosu_plugin_api::manifest::schema::SchemaProvenance::TrustedOfficial,
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -202,7 +202,7 @@ fn surface_reader_without_grant_never_sees_internal_and_granted_reader_sees_inte
             )),
         )
         .unwrap();
-    let manifest = vosu_plugin_api::manifest::PackageManifest::parse("kind='plugin'\nmanifest_version=1\nid='vosu.osu'\nname='osu'\nversion='1.0.0'\nhost='>=2.0.0-alpha.1, <3.0.0'\nabi_version=1\nruntime='in-process'\n[[provides]]\nid='field:vosu.osu'\nversion='1.3.0'\nschema='osu.json'\n").and_then(vosu_plugin_api::manifest::PackageManifest::into_plugin).unwrap();
+    let manifest = vosu_plugin_api::manifest::PackageManifest::parse("kind='plugin'\nmanifest_version=1\nid='vosu.osu'\nname='osu'\nversion='1.0.0'\nhost='>=2.0.0-alpha.1, <3.0.0'\nabi_version=1\nruntime='in-process'\n[[provides]]\nid='field:vosu.osu'\nversion='1.4.0'\nschema='osu.json'\n").and_then(vosu_plugin_api::manifest::PackageManifest::into_plugin).unwrap();
     let grant = PublisherGrant::from_manifest(&manifest).unwrap();
     host.state().store.close_session(SessionKey(handle));
     host.state().store.open_session(
@@ -283,7 +283,7 @@ fn surface_reader_without_grant_never_sees_internal_and_granted_reader_sees_inte
             official: true,
             builtin: true,
             replaces: Vec::new(),
-            revision: Some(semver::Version::parse("1.3.0").unwrap()),
+            revision: Some(semver::Version::parse("1.4.0").unwrap()),
         });
     let loaded = registry::load_bundled(
         &semver::Version::parse("2.0.0-alpha.1").unwrap(),

@@ -236,8 +236,7 @@ fn player(
         score.i16(0x88),
         score.i16(0x8c),
         score.i16(0x92),
-        0,
-        0,
+        None,
     );
     LeaderboardPlayer {
         user_id,
@@ -676,7 +675,8 @@ impl StableMemory {
         let mut accuracy = Span::<0xc, 8>::new();
         self.read_batch([accuracy.request(game.ptr(0x48))?])?;
 
-        let vals = if score_has_started(play_time, first_object_time) {
+        let started = score_has_started(play_time, first_object_time);
+        let vals = if started {
             let mut values = [0i64; 8];
             for (index, value) in values[..7].iter_mut().enumerate() {
                 *value = counts.i16(0x88 + 2 * index);
@@ -686,7 +686,7 @@ impl StableMemory {
         } else {
             [0; 8]
         };
-        let st = legacy_stats(mode, vals[1], vals[0], vals[2], vals[5], vals[3], vals[4]);
+        let st = score_statistics(mode, &vals, started);
         let score_processor = score_processor.i32(0x54);
         let total = if score_processor == 0 {
             score_value.i32(0x78)

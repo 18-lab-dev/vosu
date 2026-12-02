@@ -1157,15 +1157,15 @@ fn key_overlay_rejects_oversized_collections_before_reading_entries() {
 fn accuracy_statistics_mod_order_and_defaults_match_source() {
     let no_mods = mods(0);
     assert_eq!(
-        accuracy(0, &legacy_stats(0, 300, 0, 0, 0, 0, 0), &no_mods),
+        accuracy(0, &legacy_stats(0, 300, 0, 0, 0, Some([0, 0])), &no_mods),
         100.0
     );
-    let taiko = legacy_stats(1, 1, 2, 0, 3, 4, 5);
+    let taiko = legacy_stats(1, 1, 2, 0, 3, Some([4, 5]));
     assert_eq!(taiko.large_bonus, 9);
-    let catch = legacy_stats(2, 1, 2, 3, 4, 0, 5);
+    let catch = legacy_stats(2, 1, 2, 3, 4, Some([0, 5]));
     assert_eq!(catch.small_tick_miss, 5);
     let v2 = mods(1 << 29);
-    let mania = legacy_stats(3, 1, 0, 0, 0, 1, 0);
+    let mania = legacy_stats(3, 1, 0, 0, 0, Some([1, 0]));
     assert_eq!(accuracy(3, &mania, &v2), 99.18);
     assert_eq!(v2.name, "v2");
     assert_eq!(v2.array[0].acronym, "V2");

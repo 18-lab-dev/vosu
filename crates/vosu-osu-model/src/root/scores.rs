@@ -271,5 +271,6 @@ pub fn empty_statistics() -> Statistics {
         combo_break: 0,
         slider_tail_hit: 0,
         legacy_combo_increase: None,
+        legacy_combo_bonus: None,
     }
 }

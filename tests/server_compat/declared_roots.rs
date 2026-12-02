@@ -380,6 +380,79 @@ fn declared_root_http_range_head_validators_and_directory_contract() {
             .contains("map.osu")
     );
 }
+
+#[test]
+fn declared_root_http_if_range_requires_a_matching_strong_validator() {
+    let case = Case::new(false);
+    // An old mtime is still weak at the origin, even if a cache was free to use it.
+    std::fs::File::options()
+        .write(true)
+        .open(case.songs().join("Set/audio.mp3"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        .unwrap();
+    let path = "/files/beatmap/audio";
+    let full = dispatch(&case, Method::GET, path, &[]);
+    let etag = full.headers()[header::ETAG].to_str().unwrap();
+    let date = full.headers()[header::LAST_MODIFIED].to_str().unwrap();
+    let weak = format!("W/{etag}");
+
+    let partial = dispatch(
+        &case,
+        Method::GET,
+        path,
+        &[("Range", "bytes=2-5"), ("If-Range", etag)],
+    );
+    assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(partial.headers()[header::CONTENT_RANGE], "bytes 2-5/10");
+    assert_eq!(body(&case, partial), "2345");
+
+    for (range, condition) in [
+        ("bytes=2-5", "\"stale\""),
+        ("bytes=2-5", weak.as_str()),
+        ("bytes=2-5", date),
+        ("bytes=2-5", "not a validator"),
+        ("bytes=20-30", "\"stale\""),
+    ] {
+        let response = dispatch(
+            &case,
+            Method::GET,
+            path,
+            &[("Range", range), ("If-Range", condition)],
+        );
+        assert_eq!(response.status(), StatusCode::OK, "{condition}");
+        assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "10");
+        assert_eq!(body(&case, response), "0123456789");
+    }
+
+    let not_modified = dispatch(
+        &case,
+        Method::GET,
+        path,
+        &[
+            ("Range", "bytes=2-5"),
+            ("If-Range", "\"stale\""),
+            ("If-None-Match", etag),
+        ],
+    );
+    assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+    assert!(body(&case, not_modified).is_empty());
+
+    let no_range = dispatch(&case, Method::GET, path, &[("If-Range", "\"stale\"")]);
+    assert_eq!(no_range.status(), StatusCode::OK);
+    assert_eq!(body(&case, no_range), "0123456789");
+
+    let no_validator = dispatch(
+        &case,
+        Method::GET,
+        "/backgroundImage",
+        &[("Range", "bytes=2-5"), ("If-Range", etag)],
+    );
+    assert_eq!(no_validator.status(), StatusCode::OK);
+    assert!(!no_validator.headers().contains_key(header::CONTENT_RANGE));
+    assert_eq!(body(&case, no_validator), "stable-bg");
+}
 #[test]
 fn declared_root_http_lazer_skin_404_and_calculation_security_divergence() {
     let case = Case::new(true);
@@ -408,6 +481,27 @@ fn declared_root_http_lazer_skin_404_and_calculation_security_divergence() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let json: Value = serde_json::from_slice(&body(&case, response)).unwrap();
     assert!(json["error"].as_str().unwrap().contains("declared roots"));
+}
+
+#[test]
+fn calculation_lazer_override_changes_slider_scoring_but_default_is_lazer() {
+    let case = Case::new(false);
+    let mut map = support::MAP.to_vec();
+    map.extend_from_slice(b"256,192,2000,2,0,B|384:192,1,140\n");
+    std::fs::write(case.songs().join("Set/map.osu"), map).unwrap();
+    let calculate = |query: &str| {
+        let response = dispatch(
+            &case,
+            Method::GET,
+            &format!("/api/calculate/pp?sliderEndHits=0{query}"),
+            &[],
+        );
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        serde_json::from_slice::<Value>(&body(&case, response)).unwrap()
+    };
+    let default = calculate("");
+    assert_eq!(calculate("&lazer=true"), default);
+    assert_ne!(calculate("&lazer=false")["pp"], default["pp"]);
 }
 
 #[test]

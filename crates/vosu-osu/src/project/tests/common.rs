@@ -649,7 +649,7 @@ fn optional_stats_omit_only_missing_components_and_match_embedded_schema() {
         json!({"live":7.89,"total":6.12,"flashlight":3.12,"sliderFactor":4.12,"stamina":5.12,"rhythm":6.12,"color":7.12,"hitWindow":50.12})
     );
     let schema: Value = serde_json::from_str(crate::OSU_NAMESPACE_SCHEMA).unwrap();
-    assert_eq!(schema["version"], "1.3.0");
+    assert_eq!(schema["version"], "1.4.0");
     assert_eq!(
         schema["$defs"]["stats"]["properties"]["stars"]["properties"]["hitWindow"],
         json!({"type":"number"})

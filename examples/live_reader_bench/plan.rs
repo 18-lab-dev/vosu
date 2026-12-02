@@ -201,7 +201,7 @@ impl Attachment {
             ))?
             .into_plugin()?;
             format!(
-                "kind='plugin'\nmanifest_version=1\nid='{id}'\nname='Bus benchmark'\nversion='2.0.0-alpha.0'\nhost='>=2.0.0-alpha.1, <3.0.0'\nabi_version=1\nruntime='in-process'\ncovers={}\n[[provides]]\nid='field:vosu.osu'\nversion='1.3.0'\nschema='schema.json'\n[match]\nprocess_names=[{}]\n[[provides]]\nid='game:osu'\nversion='*'\n",
+                "kind='plugin'\nmanifest_version=1\nid='{id}'\nname='Bus benchmark'\nversion='2.0.0-alpha.0'\nhost='>=2.0.0-alpha.1, <3.0.0'\nabi_version=1\nruntime='in-process'\ncovers={}\n[[provides]]\nid='field:vosu.osu'\nversion='1.4.0'\nschema='schema.json'\n[match]\nprocess_names=[{}]\n[[provides]]\nid='game:osu'\nversion='*'\n",
                 serde_json::to_string(&production.covers)?,
                 serde_json::to_string(&record.name)?
             )

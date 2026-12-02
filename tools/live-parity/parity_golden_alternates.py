@@ -57,6 +57,17 @@ def _with_settings(text: str, case: dict) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
+def if_range_rules() -> list[dict]:
+    """Apply the conditional range contract without changing captured upstream bytes."""
+    cases = ["files.conditional.if-range-other", "files.conditional.if-range-past"]
+    return [
+        {"ledger_id": "legacy-if-range-validator-mismatch",
+         "platforms": ["windows-lazer"], "cases": cases, "part": part, "vosu_value": value}
+        for part, value in (("body", {"full_asset": True}), ("headers.content-range", None),
+                            ("status", 200))
+    ]
+
+
 def rules(cases: list[dict], files: dict[str, bytes], render_text: Any) -> list[dict]:
     capture = {case["id"]: case for case in cases}
     expected = {case: json.loads(files[f"cases/{case}.json"])["expected"] for case in capture}
@@ -203,4 +214,5 @@ def rules(cases: list[dict], files: dict[str, bytes], render_text: Any) -> list[
         indices = ([0, 2] if case == "ws.v2.filter.invalid-json" else [0]) if is_ws else None
         add(case, S3, "ws.frame" if is_ws else "body", replacements=True,
             value=replacements, indices=indices)
+    out.extend(if_range_rules())
     return sorted(out, key=lambda rule: (rule["cases"][0], rule["part"]))

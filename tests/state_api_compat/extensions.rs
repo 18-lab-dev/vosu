@@ -156,6 +156,36 @@ fn seeded_sources_change_every_schema_while_extensions_stay_off_the_wire() {
 }
 
 #[test]
+fn stable_standard_combo_bonuses_are_available_on_the_bus_but_not_the_adapters() {
+    let mut input: oracle::Input = serde_json::from_str(include_str!(
+        "../fixtures/oracle/stable-defaults/input.json"
+    ))
+    .unwrap();
+    let baseline = {
+        let replay = oracle::replay(&input);
+        SCHEMAS.map(|schema| ready(&input.id, schema, replay.fixture.outcome(schema)))
+    };
+    input.services.gameplay["statistics"]["legacyComboBonus"] = json!({"geki": 44, "katu": 2});
+    input.services.result_screen["statistics"]["legacyComboBonus"] = json!({"geki": 48, "katu": 3});
+    let replay = oracle::replay(&input);
+    for (path, count) in [
+        ("/play/statistics/legacyGeki", 44),
+        ("/play/statistics/legacyKatu", 2),
+        ("/result/statistics/legacyGeki", 48),
+        ("/result/statistics/legacyKatu", 3),
+    ] {
+        assert_eq!(bus::fact(&replay, "vosu.osu", path), Some(json!(count)));
+    }
+    for (schema, expected) in SCHEMAS.into_iter().zip(baseline) {
+        assert_eq!(
+            ready(&input.id, schema, replay.fixture.outcome(schema)),
+            expected,
+            "{schema} must not expose the raw combo-end bonuses"
+        );
+    }
+}
+
+#[test]
 fn extension_detector_rejects_each_removed_member_and_spares_upstream_names() {
     for (schema, leaking) in [
         ("v2", json!({"keys": {"k1": {}}})),

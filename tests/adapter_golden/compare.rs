@@ -804,6 +804,18 @@ pub fn compare(
                 divergence::apply_text(&r.change, text).map(|text| Cow::Owned(text.into_bytes()))
             }
             (Body::Text(text), None) => Ok(Cow::Borrowed(text.as_bytes())),
+            (Body::Asset { id, .. }, Some(r))
+                if matches!(r.change, divergence::Change::FullAsset) =>
+            {
+                report.used.insert(r.index);
+                Ok(Cow::Borrowed(
+                    platform
+                        .asset(id)
+                        .expect("validated asset")
+                        .bytes
+                        .as_slice(),
+                ))
+            }
             (Body::Asset { .. }, Some(r)) => {
                 report.used.insert(r.index);
                 divergence::apply_text(&r.change, "").map(|text| Cow::Owned(text.into_bytes()))

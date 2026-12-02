@@ -684,6 +684,8 @@ All calculation parameters are optional: `path`, `lazer`, `mode` (`0` osu,
 `mods` (legacy numeric bitmask, concatenated two-letter acronyms such as
 `HDDT`, or a JSON mod object/array with optional settings), `acc`,
 `sliderEndHits`, `smallTickHits`, `largeTickHits`, and `hitresultPriority`.
+The optional `lazer` boolean is a vosu extension: omit it or use `true` for
+the calculator's default lazer scoring, or use `false` for stable scoring.
 With a ready chart, successes return JSON (`application/json; charset=utf-8`)
 with ECMAScript number spelling. Malformed accuracy, out-of-range clock rate
 (outside `0.01..=100`), malformed mod acronyms, invalid unsigned counts, and
@@ -706,6 +708,10 @@ credential but retain peer/Origin checks, and the dashboard listener does
 not serve these routes. See the [API v1 specification](docs/v2/api-v1.md)
 for selected state and the [overlay migration notes](docs/v2/migration-from-1x.md#overlays-that-used-removed-apis)
 for removed routes. A notice **does not disable the overlay**.
+
+For stable osu!standard, `vosu.osu.play.statistics` and
+`vosu.osu.result.statistics` expose the captured combo-end bonus counts
+as `legacyGeki` and `legacyKatu`. The compatible routes are unchanged.
 
 Plugin actions use `POST /api/v1/sessions/{id|active}/actions/{action}` or
 `POST /api/v1/actions/{action}`, according to the action's declared session mode.

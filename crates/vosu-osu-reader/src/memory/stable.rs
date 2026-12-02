@@ -12,8 +12,8 @@ use vosu_osu_model::memory::{
     StableReplayFrameBatch, Tourney, TourneyChat, TourneyUser, User,
 };
 use vosu_osu_model::states::{
-    CalculateMods, HitErrorArray, KeyOverlayButton, LeaderboardPlayer, Mod, Statistics,
-    TourneyManagerChatItem,
+    CalculateMods, HitErrorArray, KeyOverlayButton, LeaderboardPlayer, LegacyComboBonus, Mod,
+    Statistics, TourneyManagerChatItem,
 };
 use vosu_plugin_api::memory::{
     IndirectReadRequest, MemoryError, MemoryRead, Pattern, ProcessBitness, ReadRequest, ReadStatus,

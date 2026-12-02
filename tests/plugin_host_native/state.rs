@@ -245,7 +245,7 @@ fn osu_publisher(run: &Services) -> std::sync::mpsc::Receiver<PublisherEvent> {
     let manifest = format!(
         "kind='plugin'\nmanifest_version=1\nid='{id}'\nname='{id}'\nversion='0.1.0'\n\
          host='>=2.0.0-alpha.1, <3.0.0'\nabi_version=1\nruntime='in-process'\n\
-         [[provides]]\nid='field:{id}'\nversion='1.3.0'\nschema='state.json'\n\
+         [[provides]]\nid='field:{id}'\nversion='1.4.0'\nschema='state.json'\n\
          [[provides]]\nid='game:fixture'\nversion='*'\n[match]\nprocess_names=['{id}']\n"
     );
     publisher::register_manifest(id, &manifest);

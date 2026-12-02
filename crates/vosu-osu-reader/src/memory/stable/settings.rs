@@ -47,8 +47,7 @@ impl StableMemory {
             self.process.read_i16(self.add(e, 0x88)?)? as i64,
             self.process.read_i16(self.add(e, 0x8c)?)? as i64,
             self.process.read_i16(self.add(e, 0x92)?)? as i64,
-            0,
-            0,
+            None,
         );
         Ok(Some(LeaderboardPlayer {
             user_id: uid,

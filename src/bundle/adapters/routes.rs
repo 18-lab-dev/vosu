@@ -239,7 +239,18 @@ async fn surface_game_response(
                     body: ResponseBody::Empty,
                 }
             } else {
-                let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+                let range = headers
+                    .get(header::RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|_| {
+                        let mut conditions = headers.get_all(header::IF_RANGE).iter();
+                        conditions.next().is_none_or(|value| {
+                            conditions.next().is_none()
+                                && validators
+                                    .as_ref()
+                                    .is_some_and(|v| v.matches_if_range(value))
+                        })
+                    });
                 match files::plan_response(
                     file.metadata.size,
                     matches!(route, Route::Beatmap | Route::Background | Route::Audio)

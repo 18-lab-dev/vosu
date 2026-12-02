@@ -265,6 +265,45 @@ fn score(mode: i64, combo: i64) -> Score {
     }
 }
 
+#[test]
+fn stable_expected_grade_matches_upstream_except_for_stale_object_totals() {
+    // Upstream updateGrade at 2359305 keeps live accuracy and replaces only great.
+    for (mode, objects, [perfect, great, good, ok, meh, miss], accuracy, upstream_rank, rank) in [
+        (0, 100, [0, 24, 0, 0, 0, 0], 100.0, "X", "X"),
+        (0, 100, [0, 24, 0, 1, 0, 0], 97.33, "S", "S"),
+        (1, 100, [0, 24, 0, 0, 0, 1], 96.0, "A", "A"),
+        (2, 100, [0, 24, 0, 0, 0, 1], 96.0, "A", "A"),
+        (3, 100, [10, 9, 2, 1, 0, 0], 93.94, "A", "A"),
+        (3, 100, [10, 9, 0, 0, 0, 1], 95.0, "A", "A"),
+        (0, 20, [0, 95, 0, 0, 0, 5], 95.0, "C", "A"),
+        (1, 20, [0, 95, 0, 0, 0, 5], 95.0, "C", "A"),
+    ] {
+        let mut raw = score(mode, 1);
+        raw.accuracy = accuracy;
+        raw.statistics.perfect = perfect;
+        raw.statistics.great = great;
+        raw.statistics.good = good;
+        raw.statistics.ok = ok;
+        raw.statistics.meh = meh;
+        raw.statistics.miss = miss;
+
+        let mut upstream = raw.statistics.clone();
+        upstream.great = objects - ok - meh - miss;
+        assert_eq!(
+            calculate_grade(false, &raw.mods.array, mode as i32, accuracy, &upstream),
+            upstream_rank,
+            "upstream: mode {mode}, objects {objects}",
+        );
+
+        let mut gameplay = GameplayState::default();
+        gameplay.apply_score(&raw, ClientType::Stable, objects);
+        assert_eq!(
+            gameplay.grade_expected, rank,
+            "vosu: mode {mode}, objects {objects}",
+        );
+    }
+}
+
 fn raw_leaderboard_player() -> LeaderboardPlayer {
     LeaderboardPlayer {
         user_id: 1,

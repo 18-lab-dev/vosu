@@ -89,7 +89,7 @@ fn with_osu() -> SchemaRegistry {
         .register_versioned(
             "vosu.osu",
             "vosu.osu",
-            &"1.3.0".parse().unwrap(),
+            &"1.4.0".parse().unwrap(),
             vosu_plugin_api::manifest::schema::SchemaProvenance::TrustedOfficial,
             OSU,
         )

@@ -89,6 +89,8 @@ pub enum Change {
     /// Minimal replacements inside a JSON body or frame.
     Replacements(Vec<(String, Value)>),
     Frames(Vec<ExpectedFrame>),
+    /// The complete bytes of the same asset that upstream sent as a range.
+    FullAsset,
 }
 
 #[derive(Clone, Debug)]
@@ -114,7 +116,7 @@ impl Rule {
         match (&self.part, &self.change) {
             (Part::Status | Part::WsHandshake | Part::WsSequence, _)
             | (Part::Body | Part::WsFrame, Change::Value(_))
-            | (_, Change::Frames(_)) => true,
+            | (_, Change::Frames(_) | Change::FullAsset) => true,
             (_, Change::Replacements(list)) => list.iter().any(|(pointer, _)| pointer.is_empty()),
             (Part::Header(_), Change::Value(_)) => false,
         }
@@ -315,7 +317,18 @@ fn rule(
             .values()
             .any(|ids| ids.iter().all(|id| rule.cases.iter().any(|c| c == id)));
     }
-    for (_, case) in &targets {
+    for (platform, case) in &targets {
+        if matches!(rule.change, Change::FullAsset)
+            && !(rule.ledger_id == "legacy-if-range-validator-mismatch"
+                && case.expected.status == 206
+                && matches!(&case.expected.body, Body::Asset { id, length, .. }
+                    if platform.asset(id).is_some_and(|asset| *length < asset.bytes.len())))
+        {
+            return Err(format!(
+                "{}: a full-asset rule requires a partial asset under the If-Range contract",
+                rule.label()
+            ));
+        }
         if whole && !(scope_names(&row.scope, route(case)) || scope_names(&row.scope, &case.id)) {
             return Err(format!(
                 "{}: a whole-route subtraction on {} needs a ledger scope naming {} verbatim or the exact case ID",
@@ -395,6 +408,13 @@ fn change(part: &Part, value: &Value, whole: bool) -> Result<Change, String> {
         }
         return Ok(Change::Frames(frames));
     }
+    if *part == Part::Body
+        && value.as_object().is_some_and(|map| {
+            map.len() == 1 && map.get("full_asset").and_then(Value::as_bool) == Some(true)
+        })
+    {
+        return Ok(Change::FullAsset);
+    }
     let valid = match part {
         Part::Status => value.as_u64().is_some_and(|s| (100..=599).contains(&s)),
         Part::Header(_) => value.is_string() || value.is_null(),
@@ -445,6 +465,9 @@ fn derive(rule: &Rule, expected: &Expected) -> Result<bool, String> {
             }
         }
         Part::Body => {
+            if matches!(rule.change, Change::FullAsset) {
+                return Ok(true);
+            }
             let Body::Text(text) = &expected.body else {
                 return Ok(rule.ledger_id == "legacy-beatmap-shortcut-exact"
                     && matches!(&rule.change, Change::Value(value) if value == "Not Found"));
@@ -510,7 +533,7 @@ fn derive(rule: &Rule, expected: &Expected) -> Result<bool, String> {
 pub fn status(change: &Change) -> Option<u16> {
     match change {
         Change::Value(value) => value.as_u64().and_then(|s| u16::try_from(s).ok()),
-        Change::Replacements(_) | Change::Frames(_) => None,
+        Change::Replacements(_) | Change::Frames(_) | Change::FullAsset => None,
     }
 }
 
@@ -562,7 +585,7 @@ pub fn apply_text(change: &Change, upstream: &str) -> Result<String, String> {
             }
             Ok(out)
         }
-        Change::Frames(_) => Err("a frame sequence is not text".into()),
+        Change::Frames(_) | Change::FullAsset => Err("rule does not contain text".into()),
     }
 }
 

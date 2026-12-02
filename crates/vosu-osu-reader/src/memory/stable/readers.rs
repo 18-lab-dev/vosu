@@ -47,9 +47,7 @@ impl StableMemory {
             mode,
         )?;
         let counts = self.score_counts(b)?;
-        let s = legacy_stats(
-            mode, counts[1], counts[0], counts[2], counts[5], counts[3], counts[4],
-        );
+        let s = score_statistics(mode, &counts, true);
         let accuracy = accuracy(mode, &s, &m);
         Ok(ReadStatus::Ready(ResultScreen {
             online_id: js_long(self.process.read_i64(self.add(b, 4)?)?),
@@ -361,12 +359,13 @@ impl StableMemory {
         let mode = i32::from_le_bytes(mode_bytes) as i64;
         self.gameplay_mode = mode;
         let x = u32::from_le_bytes(x_bytes) as usize;
-        let vals = if score_has_started(play_time, first_object_time) {
+        let started = score_has_started(play_time, first_object_time);
+        let vals = if started {
             self.score_counts(b)?
         } else {
             [0; 8]
         };
-        let st = legacy_stats(mode, vals[1], vals[0], vals[2], vals[5], vals[3], vals[4]);
+        let st = score_statistics(mode, &vals, started);
         let score = if self.ptr(self.add(b, 0x54)?)? == 0 {
             self.i32(self.add(b, 0x78)?)?
         } else {

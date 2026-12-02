@@ -497,6 +497,32 @@
       "vosu_value": 304
     },
     {
+      "ledger_id": "legacy-if-range-validator-mismatch",
+      "platforms": [
+        "windows-lazer"
+      ],
+      "cases": [
+        "files.conditional.if-range-other",
+        "files.conditional.if-range-past"
+      ],
+      "part": "body",
+      "vosu_value": {
+        "full_asset": true
+      }
+    },
+    {
+      "ledger_id": "legacy-if-range-validator-mismatch",
+      "platforms": [
+        "windows-lazer"
+      ],
+      "cases": [
+        "files.conditional.if-range-other",
+        "files.conditional.if-range-past"
+      ],
+      "part": "headers.content-range",
+      "vosu_value": null
+    },
+    {
       "ledger_id": "legacy-file-media-type",
       "platforms": [
         "windows-lazer"
@@ -506,6 +532,18 @@
       ],
       "part": "headers.content-type",
       "vosu_value": "audio/wav"
+    },
+    {
+      "ledger_id": "legacy-if-range-validator-mismatch",
+      "platforms": [
+        "windows-lazer"
+      ],
+      "cases": [
+        "files.conditional.if-range-other",
+        "files.conditional.if-range-past"
+      ],
+      "part": "status",
+      "vosu_value": 200
     },
     {
       "ledger_id": "legacy-file-media-type",

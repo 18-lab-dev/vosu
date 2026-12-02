@@ -53,6 +53,15 @@ pub struct Statistics {
         skip_serializing_if = "Option::is_none"
     )]
     pub legacy_combo_increase: Option<i64>,
+    #[serde(rename = "legacyComboBonus", skip_serializing_if = "Option::is_none")]
+    pub legacy_combo_bonus: Option<LegacyComboBonus>,
+}
+
+/// Stable osu!standard combo-end bonuses, not top-level judgements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyComboBonus {
+    pub geki: i16,
+    pub katu: i16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

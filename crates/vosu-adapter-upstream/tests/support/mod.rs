@@ -240,7 +240,7 @@ impl Case {
         );
         let (send, recv) = sync_channel(1);
         PENDING.lock().unwrap().insert(root.path().to_owned(), send);
-        let manifest = "kind='plugin'\nmanifest_version=1\nid='vosu.osu'\nname='R1 Fixture'\nversion='1.0.0'\nhost='>=2.0.0-alpha.1, <3.0.0'\nabi_version=1\nruntime='in-process'\nroot_slots=['songs','files','skins']\n[[provides]]\nid='field:vosu.osu'\nversion='1.3.0'\nschema='osu.json'\n[[provides]]\nid='game:osu'\nversion='*'\n[[resource_kinds]]\nkind='file'\nfamilies=['chart-text']\n[match]\nprocess_names=['r1-fixture']\n";
+        let manifest = "kind='plugin'\nmanifest_version=1\nid='vosu.osu'\nname='R1 Fixture'\nversion='1.0.0'\nhost='>=2.0.0-alpha.1, <3.0.0'\nabi_version=1\nruntime='in-process'\nroot_slots=['songs','files','skins']\n[[provides]]\nid='field:vosu.osu'\nversion='1.4.0'\nschema='osu.json'\n[[provides]]\nid='game:osu'\nversion='*'\n[[resource_kinds]]\nkind='file'\nfamilies=['chart-text']\n[match]\nprocess_names=['r1-fixture']\n";
         // As composition does, the batch's bundled source is a known provider.
         let mut snapshot = host.validation_snapshot();
         snapshot.providers.push(plugin::ProviderRegistration {

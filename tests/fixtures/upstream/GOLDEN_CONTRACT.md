@@ -585,6 +585,14 @@ the five cases `calculation.invalid-{accuracy,clock-rate,count,mode}` and
 `calculation.mods-invalid` use their exact documented 400 JSON errors.
 The actual fixtures retain the upstream observations in every case.
 
+For the two Windows-lazer `files.conditional.if-range-other` and
+`files.conditional.if-range-past` cases, upstream sent 206 because it
+ignored `If-Range`. The `legacy-if-range-validator-mismatch` rules expect a
+200 without `Content-Range`. The `body` value `{"full_asset": true}` is
+allowed only for that contract and a partial upstream asset, and compares
+the complete bytes of that same asset rather than allowing a different
+asset or dropping the body comparison.
+
 ## 11. Pin policy (A4b.10)
 
 `adapter_golden` reads only `tests/fixtures/upstream/<Cargo source-commit>/`

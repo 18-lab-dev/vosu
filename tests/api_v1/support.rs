@@ -159,7 +159,7 @@ impl Harness {
         pid: u32,
     ) -> (u64, std::sync::mpsc::Receiver<PublisherEvent>) {
         let manifest = format!(
-            "{}\n[[provides]]\nid='field:{id}'\nversion='1.3.0'\nschema='state.json'\n[match]\nprocess_names=['{id}']\n[[provides]]\nid='game:fixture'\nversion='*'\n",
+            "{}\n[[provides]]\nid='field:{id}'\nversion='1.4.0'\nschema='state.json'\n[match]\nprocess_names=['{id}']\n[[provides]]\nid='game:fixture'\nversion='*'\n",
             manifest(id)
         );
         publisher::register_manifest(id, &manifest);
@@ -167,7 +167,7 @@ impl Harness {
         let schema = if id == "vosu.osu" {
             include_str!("../../docs/v2/schemas/vosu.osu.schema.json").to_owned()
         } else {
-            format!(r#"{{"title":"{id}","version":"1.3.0","type":"object","properties":{{}}}}"#)
+            format!(r#"{{"title":"{id}","version":"1.4.0","type":"object","properties":{{}}}}"#)
         };
         self.load(&manifest, &[&schema], &[], publisher::vosu_plugin_vtable);
         self.host.process_appeared(record(pid, id));

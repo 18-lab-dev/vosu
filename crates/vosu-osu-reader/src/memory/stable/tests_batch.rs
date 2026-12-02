@@ -827,3 +827,54 @@ fn precise_batch_refreshes_holders_and_preserves_selection_fault_fallback() {
         }
     }
 }
+
+#[test]
+fn stable_standard_retains_legacy_combo_bonus_counts() {
+    let statistics = legacy_stats(0, 124, 0, 0, 0, Some([44, 3]));
+    let decoded = serde_json::to_value(&statistics).unwrap();
+    assert_eq!(
+        decoded["legacyComboBonus"],
+        serde_json::json!({"geki": 44, "katu": 3})
+    );
+    assert_eq!((statistics.perfect, statistics.good), (0, 0));
+
+    for mode in [1, 2, 3] {
+        let statistics =
+            serde_json::to_value(legacy_stats(mode, 124, 0, 0, 0, Some([44, 3]))).unwrap();
+        assert!(statistics.get("legacyComboBonus").is_none(), "mode {mode}");
+    }
+    let unobserved = legacy_stats(0, 0, 0, 0, 0, None);
+    assert!(unobserved.legacy_combo_bonus.is_none());
+}
+
+#[test]
+fn stable_standard_live_and_result_read_the_combo_bonus_offsets() {
+    let mut variant = Variant {
+        status: 2,
+        watching: false,
+        gameplay_mode: 0,
+        mod_bits: 0,
+        checksum_matches: true,
+        first_object_time: Some(1_000),
+    };
+    let (mut gameplay_reader, _) = reader(graph(&variant), None);
+    gameplay_reader.synchronize_capture_config(false, true);
+    let ReadStatus::Ready(gameplay) = gameplay_reader
+        .gameplay(4_321.0, variant.first_object_time)
+        .unwrap()
+    else {
+        panic!("stable gameplay should contain a score");
+    };
+    let bonuses = Some(LegacyComboBonus {
+        geki: 133,
+        katu: 144,
+    });
+    assert_eq!(gameplay.statistics.legacy_combo_bonus, bonuses);
+
+    variant.status = 7;
+    let (mut result_reader, _) = reader(graph(&variant), None);
+    let ReadStatus::Ready(result) = result_reader.result_screen().unwrap() else {
+        panic!("stable ranking screen should contain a score");
+    };
+    assert_eq!(result.statistics.legacy_combo_bonus, bonuses);
+}

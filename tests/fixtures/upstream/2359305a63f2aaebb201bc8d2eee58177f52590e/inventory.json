@@ -5,8 +5,8 @@
   "files": [
     {
       "path": "divergence-rules.json",
-      "bytes": 142669,
-      "sha256": "f00bcd8b9e52cf01326ccf73d75bc9481a5e19221e7bb574076633a1686028ee"
+      "bytes": 143568,
+      "sha256": "aa6e79b7f600cc2ca840cb16437e5a2e36a0debdcf4c37c575f4d56083ca8312"
     },
     {
       "path": "manifest.json",

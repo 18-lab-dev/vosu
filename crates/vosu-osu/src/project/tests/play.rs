@@ -188,6 +188,7 @@ fn statistics_rename_includes_good() {
         combo_break: 15,
         slider_tail_hit: 16,
         legacy_combo_increase: Some(17),
+        legacy_combo_bonus: None,
     };
     g.slider_breaks = 18;
     g.leaderboard_scores.push(LeaderboardPlayer {
@@ -225,6 +226,72 @@ fn statistics_rename_includes_good() {
     assert_eq!(
         leader,
         json!({"isFailed":true,"position":4,"team":2,"id":27,"name":"leader","score":12345.0,"accuracy":98.2,"combo":{"current":19,"max":29},"mods":serde_json::to_value(&s.regular.gameplay.mods).unwrap(),"rank":""})
+    );
+}
+
+#[test]
+fn legacy_standard_combo_bonuses_publish_only_on_play_and_result() {
+    let mut s = fixture();
+    let r = Arc::make_mut(&mut s.regular);
+    let mut stats = serde_json::to_value(&r.gameplay.statistics).unwrap();
+    stats["legacyComboBonus"] = json!({"geki": 44, "katu": 0});
+    r.gameplay.statistics = serde_json::from_value(stats.clone()).unwrap();
+    stats["legacyComboBonus"] = json!({"geki": 48, "katu": 2});
+    r.result_screen.raw.statistics = serde_json::from_value(stats).unwrap();
+
+    let doc = collect(&s);
+    for (statistics, geki, katu) in [
+        (&doc["/play/statistics"], 44, 0),
+        (&doc["/result"]["statistics"], 48, 2),
+    ] {
+        assert_eq!(statistics["legacyGeki"], geki);
+        assert_eq!(statistics["legacyKatu"], katu);
+    }
+    assert_eq!(doc["/play/judgements"]["perfect"], 0);
+    assert_eq!(doc["/play/judgements"]["good"], 0);
+
+    let mut lazer = fixture();
+    lazer.source = ClientType::Lazer;
+    let mut lazer_facts = facts();
+    lazer_facts.client = ClientType::Lazer;
+    let mut c = Collect::default();
+    project(&lazer, &lazer_facts, &mut c);
+    for statistics in [&c.0["/play/statistics"], &c.0["/result"]["statistics"]] {
+        assert!(statistics.get("legacyGeki").is_none());
+        assert!(statistics.get("legacyKatu").is_none());
+    }
+}
+
+#[test]
+fn gameplay_only_change_republishes_play_player_name() {
+    let mut before = Arc::new(fixture());
+    Arc::make_mut(&mut Arc::make_mut(&mut before).regular)
+        .gameplay
+        .player_name = "before".into();
+    let mut after = before.as_ref().clone();
+    Arc::make_mut(&mut after.regular).gameplay.player_name = "after".into();
+
+    let mut projector = super::super::Projector::default();
+    let mut writer = PublishBatchWriter::new();
+    let mut caches = super::super::Caches::default();
+    writer.begin(4);
+    projector.project_into(&before, &facts(), &mut writer, &[project], &mut caches);
+    projector.last_snapshot = Some(before);
+    projector.prepare(&after);
+    writer.begin(4);
+    projector.project_into(&after, &facts(), &mut writer, &[project], &mut caches);
+    let mut encoded = Vec::new();
+    writer.finish_into(&mut encoded).unwrap();
+    let batch = decode_publish_batch_ref(&encoded).unwrap();
+    let entry = batch
+        .entries()
+        .find(|entry| entry.pointer == "/play/playerName")
+        .unwrap();
+    assert!(matches!(entry.value, V::String("after")));
+    assert!(
+        !batch
+            .entries()
+            .any(|entry| matches!(entry.pointer, "/play/source" | "/play/pp"))
     );
 }
 
@@ -524,7 +591,7 @@ fn mods_settings_preserve_json_values_and_integer_extremes() {
 #[test]
 fn embedded_schema_requires_the_good_statistics_count() {
     let schema: Value = serde_json::from_str(crate::OSU_NAMESPACE_SCHEMA).unwrap();
-    assert_eq!(schema["version"], "1.3.0");
+    assert_eq!(schema["version"], "1.4.0");
     assert_eq!(
         schema["$defs"]["statistics"]["properties"]["good"]["type"],
         "integer"

@@ -140,7 +140,7 @@ pub(super) fn counts(b: &mut Vec<u8>, s: &Statistics) {
     }
 }
 fn statistics(b: &mut Vec<u8>, s: &Statistics, breaks: i64) {
-    map(b, 14);
+    statistics_map(b, 14, s);
     for (name, value) in [
         ("smallTickMiss", s.small_tick_miss),
         ("smallTickHit", s.small_tick_hit),
@@ -159,6 +159,14 @@ fn statistics(b: &mut Vec<u8>, s: &Statistics, breaks: i64) {
         field(b, name, &value);
     }
     field(b, "legacyComboIncrease", &s.legacy_combo_increase);
+}
+
+pub(super) fn statistics_map(b: &mut Vec<u8>, fields: u64, s: &Statistics) {
+    map(b, fields + 2 * u64::from(s.legacy_combo_bonus.is_some()));
+    if let Some(bonus) = s.legacy_combo_bonus {
+        field(b, "legacyGeki", &i64::from(bonus.geki));
+        field(b, "legacyKatu", &i64::from(bonus.katu));
+    }
 }
 
 // Small direct CBOR writer: no intermediate Value tree, cloned histories or DTOs.

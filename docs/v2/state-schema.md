@@ -44,7 +44,9 @@ every namespace at this freeze except `vosu.osu` (bumped to `1.1.0` by two
 additive, optional-field changes — the D2/D8 `internal` subtree and D6's
 `session.ipcId` — then to `1.2.0` by the additive changes `session.state`/
 `.server`, the `result`/leaderboard `good` field, the lazer tourney-client
-fields, `settings.skin`, and `internal.paths.current`/`.skinFolder`, R31) —
+fields, `settings.skin`, and `internal.paths.current`/`.skinFolder`, R31;
+then to `1.3.0` for source fidelity additions and `1.4.0` for the optional
+stable standard combo-end bonuses) —
 never a value a plugin or catalog entry picks
 independently (`docs/v2/catalog-v2.md`).
 
@@ -193,8 +195,7 @@ inside the upstream adapter, ADR 0021). `schemas/vosu.osu.schema.json` is
 authoritative for types; this section explains the restructuring and gives the
 full 1.x-to-2.0 mapping.
 
-Schema `1.2.0` is unreleased. The A2b corrections below amend that version
-without a version bump.
+The A2b corrections below amended schema `1.2.0` before publication.
 
 ### Restructuring, at a glance
 
@@ -218,6 +219,12 @@ without a version bump.
   it in 2.0); osu!-only extras with no judgement-list equivalent (slider/hold
   ticks, bonuses, combo breaks, legacy combo-increase bookkeeping) stay in
   `vosu.osu.play.statistics`.
+- Schema `1.4.0` adds `legacyGeki` and `legacyKatu` to
+  `vosu.osu.play.statistics` and `vosu.osu.result.statistics`. These are
+  stable osu!standard's raw combo-end bonus counts, not additional 300s or
+  the `perfect` / `good` judgements. A captured zero is `0`; both keys are
+  absent when the counts have not been captured, in other rulesets, and on
+  lazer. Compatible routes still report `0` for standard geki and katu.
 - 1.x's "current file" lookups (`folders`, `files`, `directPath`,
   `GET /Songs/{path}`, `GET /files/beatmap/*`, `GET /files/skin/*`) are
   removed from the 2.0 surface by ADR 0021 in favor of

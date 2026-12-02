@@ -111,7 +111,7 @@ fn production_selectors_capture_live_time_stats_and_preserve_descendant_lanes() 
         runtime.handle().clone(),
         Arc::new(plugin::SyntheticForegroundSource::new(None)),
     );
-    let source_manifest = "kind='plugin'\nmanifest_version=1\nid='vosu.osu'\nname='SC fixture source'\nversion='0.1.0'\nhost='>=2.0.0-alpha.1, <3.0.0'\nabi_version=1\nruntime='in-process'\n[match]\nprocess_names=['fixture.exe']\n[[provides]]\nid='field:vosu.osu'\nversion='1.3.0'\nschema='state.json'\n[[provides]]\nid='game:osu'\nversion='*'\n";
+    let source_manifest = "kind='plugin'\nmanifest_version=1\nid='vosu.osu'\nname='SC fixture source'\nversion='0.1.0'\nhost='>=2.0.0-alpha.1, <3.0.0'\nabi_version=1\nruntime='in-process'\n[match]\nprocess_names=['fixture.exe']\n[[provides]]\nid='field:vosu.osu'\nversion='1.4.0'\nschema='state.json'\n[[provides]]\nid='game:osu'\nversion='*'\n";
     // As composition does, the batch's bundled source is a known provider.
     let mut snapshot = host.validation_snapshot();
     snapshot.providers.push(plugin::ProviderRegistration {

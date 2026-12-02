@@ -96,6 +96,12 @@ impl FileValidators {
             .is_some_and(|since| modified.as_secs() <= since.as_secs())
     }
 
+    pub fn matches_if_range(&self, value: &HeaderValue) -> bool {
+        // File mtime cannot tell us that the representation did not change twice
+        // in the same second, so Last-Modified is not strong (RFC 9110 §8.8.2.2).
+        self.etag.starts_with('"') && value.to_str().is_ok_and(|tag| tag.trim() == self.etag)
+    }
+
     pub fn apply(&self, headers: &mut HeaderMap) {
         headers.insert(
             header::ETAG,

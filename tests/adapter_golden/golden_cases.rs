@@ -146,6 +146,43 @@ fn golden_fixtures_replay_at_the_cargo_pin() {
 }
 
 #[test]
+fn if_range_golden_checks_the_same_full_asset() {
+    let Pinned::Present(fixture) =
+        fixture::discover(&repo_root().join("tests/fixtures/upstream"), &pin()).unwrap()
+    else {
+        return;
+    };
+    let rules = divergence::rules(fixture.rules.as_ref(), &ledger(), &fixture).unwrap();
+    let mut platform = fixture
+        .platforms
+        .into_iter()
+        .find(|platform| platform.name == "windows-lazer")
+        .unwrap();
+    platform.cases.retain(|case| {
+        matches!(
+            case.id.as_str(),
+            "files.conditional.if-range-other" | "files.conditional.if-range-past"
+        )
+    });
+    assert_eq!(platform.cases.len(), 2);
+    let mut observed = compare::observe(&platform).unwrap();
+    let report = compare::compare(&platform, &observed, &rules);
+    assert!(report.mismatches.is_empty(), "{:#?}", report.mismatches);
+
+    let changed = observed[0].as_mut().unwrap();
+    *changed.body.last_mut().unwrap() ^= 1;
+    let report = compare::compare(&platform, &observed, &rules);
+    assert_eq!(
+        report
+            .mismatches
+            .into_iter()
+            .map(|Mismatch { case, part, .. }| (case, part))
+            .collect::<Vec<_>>(),
+        pairs(&[(&platform.cases[0].id, "body")])
+    );
+}
+
+#[test]
 fn precise_filter_goldens_replay_in_command_order() {
     let fixture = fixture::discover(&repo_root().join("tests/fixtures/upstream"), &pin()).unwrap();
     let Pinned::Present(fixture) = fixture else {

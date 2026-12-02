@@ -1,25 +1,7 @@
 use super::*;
 
 pub(super) fn empty_stats() -> Statistics {
-    Statistics {
-        perfect: 0,
-        great: 0,
-        good: 0,
-        ok: 0,
-        meh: 0,
-        miss: 0,
-        small_tick_miss: 0,
-        small_tick_hit: 0,
-        large_tick_miss: 0,
-        large_tick_hit: 0,
-        small_bonus: 0,
-        large_bonus: 0,
-        ignore_miss: 0,
-        ignore_hit: 0,
-        combo_break: 0,
-        slider_tail_hit: 0,
-        legacy_combo_increase: None,
-    }
+    vosu_osu_model::empty_statistics()
 }
 pub(super) fn default_stats() -> Statistics {
     let mut value = empty_stats();
@@ -32,16 +14,27 @@ pub(super) fn score_has_started(play_time: f64, first_object_time: Option<i64>) 
 pub(super) fn js_long(value: i64) -> f64 {
     value as f64
 }
+pub(super) fn score_statistics(mode: i64, counts: &[i64; 8], captured: bool) -> Statistics {
+    legacy_stats(
+        mode,
+        counts[1],
+        counts[0],
+        counts[2],
+        counts[5],
+        captured.then_some([counts[3], counts[4]]),
+    )
+}
+
 pub(super) fn legacy_stats(
     mode: i64,
     h300: i64,
     h100: i64,
     h50: i64,
     miss: i64,
-    geki: i64,
-    katu: i64,
+    combo_bonus: Option<[i64; 2]>,
 ) -> Statistics {
     let mut s = empty_stats();
+    let [geki, katu] = combo_bonus.unwrap_or_default();
     s.great = h300;
     s.miss = miss;
     match mode {
@@ -62,7 +55,13 @@ pub(super) fn legacy_stats(
         }
         _ => {
             s.ok = h100;
-            s.meh = h50
+            s.meh = h50;
+            if mode == 0 {
+                s.legacy_combo_bonus = combo_bonus.map(|[geki, katu]| LegacyComboBonus {
+                    geki: geki as i16,
+                    katu: katu as i16,
+                });
+            }
         }
     };
     s

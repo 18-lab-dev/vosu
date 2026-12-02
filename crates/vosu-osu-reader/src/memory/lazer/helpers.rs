@@ -191,23 +191,8 @@ pub(super) fn lazer_ranked_status(raw_status: i32) -> f64 {
 
 pub(super) fn empty_statistics() -> Statistics {
     Statistics {
-        perfect: 0,
-        great: 0,
-        good: 0,
-        ok: 0,
-        meh: 0,
-        miss: 0,
-        small_tick_miss: 0,
-        small_tick_hit: 0,
-        large_tick_miss: 0,
-        large_tick_hit: 0,
-        small_bonus: 0,
-        large_bonus: 0,
-        ignore_miss: 0,
-        ignore_hit: 0,
-        combo_break: 0,
-        slider_tail_hit: 0,
         legacy_combo_increase: Some(0),
+        ..vosu_osu_model::empty_statistics()
     }
 }
 pub(super) fn set_stat(s: &mut Statistics, key: i32, v: i64) {

@@ -1,5 +1,5 @@
 //! Results-screen fields retain the unrounded 1.x result pp values.
-use super::play::{counts, field, map, number_name, text};
+use super::play::{counts, field, map, number_name, statistics_map, text};
 use super::{OsuPointer as P, ProjectionSink};
 use vosu_osu_state::StateBundleSnapshot;
 
@@ -16,7 +16,7 @@ pub(super) fn project(s: &StateBundleSnapshot, sink: &mut dyn ProjectionSink) {
         field(b, "accuracy", &raw.accuracy);
         field(b, "name", raw.player_name.as_str());
         text(b, "statistics");
-        map(b, 10);
+        statistics_map(b, 10, &raw.statistics);
         counts(b, &raw.statistics);
         field(b, "sliderEndHits", &raw.statistics.slider_tail_hit);
         field(b, "smallTickHits", &raw.statistics.small_tick_hit);

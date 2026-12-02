@@ -103,7 +103,7 @@ impl Bus {
             .register_versioned(
                 "vosu.osu",
                 "vosu.osu",
-                &semver::Version::new(1, 3, 0),
+                &semver::Version::new(1, 4, 0),
                 vosu_plugin_api::manifest::schema::SchemaProvenance::TrustedOfficial,
                 vosu_osu::OSU_NAMESPACE_SCHEMA,
             )
