@@ -435,10 +435,7 @@ fn plan_memory_stable_capture_backend_call_count() {
         plan_ops.load(Ordering::Relaxed),
         plan_health.load(Ordering::Relaxed),
     );
-    assert!(
-        native_regular_calls <= 11,
-        "native regular fixture backend-call budget: {native_regular_calls}"
-    );
+    assert_eq!(native_regular_calls, 11);
     // The executor reads each dependency level of a plan in one native
     // batch (no longer one call per stage), so the plan path makes as many
     // backend calls as the native reader.
