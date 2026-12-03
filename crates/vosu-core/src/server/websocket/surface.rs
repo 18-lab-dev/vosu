@@ -26,7 +26,7 @@ impl FeedControl for Control {
         }
         self.control.client.set_filters(filters);
         drop(demand);
-        self.control.hub.mark_shared_plans();
+        self.control.hub.rebuild_groups();
         self.control.hub.wake();
         Ok(())
     }

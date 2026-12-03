@@ -214,3 +214,37 @@ fn client_writable_mid_pass_never_receives_older_shared_bytes() {
         f.finish();
     }
 }
+
+#[test]
+fn non_lagging_ack_skips_spurious_writable_wake_while_filter_replacement_still_delivers() {
+    let mut f = fixture();
+    let unfiltered = f.provider.unfiltered.load(Ordering::Relaxed);
+    let filtered = f.provider.filtered.load(Ordering::Relaxed);
+
+    // Both clients already received generation 1; acknowledging at generation 1
+    // must not trigger a catch-up capture or duplicate encoding before cadence.
+    f.plain.0.write_completed();
+    f.filtered.0.write_completed();
+    assert!(f.plain.1.try_recv().is_none());
+    assert!(f.filtered.1.try_recv().is_none());
+    assert_eq!(f.provider.unfiltered.load(Ordering::Relaxed), unfiltered);
+    assert_eq!(f.provider.filtered.load(Ordering::Relaxed), filtered);
+
+    // Replacing a filter while writable still wakes and delivers the new plan.
+    f.plain.0.set_filters(vec![Filter::Field("play".into())]);
+    assert_eq!(text(&f.runtime, &mut f.plain.1), "filtered:1");
+    // The filtered client did not change plan or generation, so it receives nothing.
+    assert!(f.filtered.1.try_recv().is_none());
+    // Now both share the same filter plan: one generation-2 filtered encode serves both.
+    f.plain.0.write_completed();
+    f.provider.generation.store(2, Ordering::Release);
+    f.hub.wake();
+    assert_eq!(text(&f.runtime, &mut f.plain.1), "filtered:2");
+    assert_eq!(text(&f.runtime, &mut f.filtered.1), "filtered:2");
+    assert_eq!(
+        f.provider.filtered.load(Ordering::Relaxed) - filtered,
+        2,
+        "one encode for the filter replacement plus one shared encode for generation 2"
+    );
+    f.finish();
+}

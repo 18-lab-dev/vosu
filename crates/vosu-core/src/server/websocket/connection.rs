@@ -22,7 +22,7 @@ impl Connection {
         }
         self.client.set_filters(filters);
         drop(demand);
-        self.hub.mark_shared_plans();
+        self.hub.rebuild_groups();
         self.hub.wake();
     }
 
@@ -87,11 +87,10 @@ impl Connection {
                     }
                 }
             }
-            let _write = lock_unpoisoned(&self.hub.0.client_writes);
-            let mut clients = HashMap::clone(&self.hub.0.clients.load());
+            let mut clients = lock_unpoisoned(&self.hub.0.clients);
             clients.remove(&self.id);
-            mark_shared_plans(&clients);
-            self.hub.0.clients.store(Arc::new(clients));
+            self.hub.publish_groups_locked(&clients);
+            drop(clients);
             self.hub.wake();
         }
     }
@@ -148,7 +147,7 @@ impl ConnectionControl {
         }
         self.client.set_filters(filters);
         drop(demand);
-        self.hub.mark_shared_plans();
+        self.hub.rebuild_groups();
         self.hub.wake();
     }
 
@@ -165,11 +164,10 @@ impl ConnectionControl {
             drop(lock_unpoisoned(&self.client.demand).take());
             self.client.cancellation.cancel();
         }
-        let _write = lock_unpoisoned(&self.hub.0.client_writes);
-        let mut clients = HashMap::clone(&self.hub.0.clients.load());
+        let mut clients = lock_unpoisoned(&self.hub.0.clients);
         clients.remove(&self.id);
-        mark_shared_plans(&clients);
-        self.hub.0.clients.store(Arc::new(clients));
+        self.hub.publish_groups_locked(&clients);
+        drop(clients);
         self.hub.wake();
     }
 }

@@ -17,8 +17,13 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 mod connection;
+mod groups;
 mod surface;
 mod upgrade;
+
+use groups::{ClientGroups, FilterPlan, build_groups};
+#[cfg(test)]
+use groups::{MAX_SHARED_PROJECTION_BYTES, MAX_SHARED_PROJECTIONS, SharedProjections};
 
 pub use upgrade::{
     MAX_FRAME_BYTES, MAX_MESSAGE_BYTES, UpgradeCallbackTracker, UpgradeDecision, decide_upgrade,
@@ -75,65 +80,6 @@ pub enum Schema {
     V2Precise,
 }
 
-/// Upper bounds for sharing filtered payloads between clients within one
-/// broadcast pass. Clients beyond either bound are still served; their
-/// projections are encoded individually instead of being retained for reuse.
-const MAX_SHARED_PROJECTIONS: usize = 64;
-const MAX_SHARED_PROJECTION_BYTES: usize = 1 << 20;
-
-/// A client's requested filter list with a hash precomputed when the filters
-/// are set, so broadcast passes compare plans without rehashing them.
-struct FilterPlan {
-    filters: Vec<Filter>,
-    hash: u64,
-}
-
-impl FilterPlan {
-    fn new(filters: Vec<Filter>) -> Self {
-        let mut hasher = DefaultHasher::new();
-        filters.hash(&mut hasher);
-        Self {
-            hash: hasher.finish(),
-            filters,
-        }
-    }
-}
-
-/// Filtered payloads encoded from one captured snapshot. It lives only for a
-/// single broadcast pass, so every reused payload belongs to that generation.
-#[derive(Default)]
-struct SharedProjections {
-    /// Each entry's plan hash, kept apart so a miss scans contiguous words
-    /// rather than every plan behind its `Arc`.
-    hashes: Vec<u64>,
-    entries: Vec<(Arc<FilterPlan>, Option<Bytes>)>,
-    bytes: usize,
-}
-
-impl SharedProjections {
-    fn encode(&mut self, snapshot: &dyn StateSnapshot, plan: &Arc<FilterPlan>) -> Option<Bytes> {
-        if let Some((_, payload)) = self
-            .hashes
-            .iter()
-            .zip(&self.entries)
-            .find(|(hash, (candidate, _))| **hash == plan.hash && candidate.filters == plan.filters)
-            .map(|(_, entry)| entry)
-        {
-            return payload.clone();
-        }
-        let payload = snapshot.encode_filtered(&plan.filters).ok();
-        let size = payload.as_ref().map_or(0, Bytes::len);
-        if self.entries.len() < MAX_SHARED_PROJECTIONS
-            && self.bytes.saturating_add(size) <= MAX_SHARED_PROJECTION_BYTES
-        {
-            self.bytes += size;
-            self.hashes.push(plan.hash);
-            self.entries.push((Arc::clone(plan), payload.clone()));
-        }
-        payload
-    }
-}
-
 /// One immutable state generation. Every projection in one broadcast pass is
 /// derived from the same captured object.
 pub trait StateSnapshot: Send + Sync + 'static {
@@ -182,12 +128,10 @@ struct Fragments {
 struct Client {
     publishes_state: bool,
     filters: ArcSwap<FilterPlan>,
-    /// Whether another client had a filter plan with the same hash at the
-    /// last plan or membership change; only such clients go through a pass's
-    /// shared projections. A mark made stale by a concurrent change costs
-    /// only performance: shared lookups compare whole plans, and an unmarked
-    /// client gets its own encoding.
-    shares_plan: AtomicBool,
+    /// Monotonically incremented on every filter-plan replacement so a
+    /// broadcast pass skips a client whose plan changed mid-pass rather than
+    /// sending bytes encoded for the previous group.
+    plan_version: AtomicU64,
     data: Arc<DataSlot>,
     control: mpsc::Sender<Outbound>,
     state: AtomicU8,
@@ -223,7 +167,8 @@ impl Client {
 
     fn set_filters(&self, filters: Vec<Filter>) {
         self.filters.store(Arc::new(FilterPlan::new(filters)));
-        self.last_generation.store(u64::MAX, Ordering::Release);
+        self.plan_version.fetch_add(1, Ordering::Release);
+        self.last_generation.store(u64::MAX, Ordering::SeqCst);
     }
 
     fn send_data(&self, data: Bytes, generation: u64, only_if_new: bool) -> bool {
@@ -242,7 +187,15 @@ impl Client {
         {
             return false;
         }
+        let previous_generation = self.last_generation.load(Ordering::Relaxed);
+        self.last_generation.store(generation, Ordering::Release);
         if self.state.load(Ordering::Acquire) == CLIENT_CLOSED || !self.data.try_send(data) {
+            let _ = self.last_generation.compare_exchange(
+                generation,
+                previous_generation,
+                Ordering::Release,
+                Ordering::Relaxed,
+            );
             let _ = self.state.compare_exchange(
                 CLIENT_PENDING,
                 CLIENT_OPEN,
@@ -251,7 +204,6 @@ impl Client {
             );
             return false;
         }
-        self.last_generation.store(generation, Ordering::Release);
         true
     }
 
@@ -387,11 +339,20 @@ impl Drop for OutboundReceiver {
     }
 }
 
+#[inline]
+fn client_eligible(client: &Client, plan_version: u64, generation: u64, only_new: bool) -> bool {
+    client.state.load(Ordering::Acquire) == CLIENT_OPEN
+        && client.fresh_from.load(Ordering::Acquire) <= generation
+        && client.plan_version.load(Ordering::Acquire) == plan_version
+        && (!only_new || client.last_generation.load(Ordering::Acquire) != generation)
+}
+
 struct HubInner {
     schema: Schema,
     provider: Arc<dyn StateProvider>,
-    clients: ArcSwap<HashMap<ClientId, Arc<Client>>>,
-    client_writes: Mutex<()>,
+    groups: ArcSwap<ClientGroups>,
+    has_state_clients: AtomicBool,
+    clients: Mutex<HashMap<ClientId, Arc<Client>>>,
     accepting: AtomicBool,
     next_id: AtomicU64,
     wake: watch::Sender<u64>,
@@ -427,26 +388,6 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Marks each client in `clients` whose filter plan hash another filtered
-/// client shares. Callers hold `client_writes`, so marks follow the latest
-/// plan or membership change.
-fn mark_shared_plans(clients: &HashMap<ClientId, Arc<Client>>) {
-    let hash = |client: &Client| {
-        let plan = client.filters.load();
-        (client.publishes_state && !plan.filters.is_empty()).then_some(plan.hash)
-    };
-    let mut uses: HashMap<u64, usize> = HashMap::with_capacity(clients.len());
-    for client in clients.values() {
-        if let Some(hash) = hash(client) {
-            *uses.entry(hash).or_default() += 1;
-        }
-    }
-    for client in clients.values() {
-        let shared = hash(client).is_some_and(|hash| uses.get(&hash).is_some_and(|&uses| uses > 1));
-        client.shares_plan.store(shared, Ordering::Relaxed);
-    }
-}
-
 impl WebSocketHub {
     pub fn new(schema: Schema, provider: Arc<dyn StateProvider>) -> Self {
         let (wake, _) = watch::channel(0);
@@ -454,8 +395,9 @@ impl WebSocketHub {
         Self(Arc::new(HubInner {
             schema,
             provider,
-            clients: ArcSwap::from_pointee(HashMap::new()),
-            client_writes: Mutex::new(()),
+            groups: ArcSwap::from_pointee(ClientGroups::default()),
+            has_state_clients: AtomicBool::new(false),
+            clients: Mutex::new(HashMap::new()),
             accepting: AtomicBool::new(true),
             next_id: AtomicU64::new(1),
             wake,
@@ -465,6 +407,14 @@ impl WebSocketHub {
             #[cfg(feature = "test-harness")]
             replay_tick: std::sync::OnceLock::new(),
         }))
+    }
+
+    fn publish_groups_locked(&self, clients: &HashMap<ClientId, Arc<Client>>) {
+        let groups = build_groups(clients);
+        self.0
+            .has_state_clients
+            .store(groups.has_state_clients(), Ordering::Release);
+        self.0.groups.store(Arc::new(groups));
     }
 
     /// Select a manually stepped cadence before any replay socket connects.
@@ -501,7 +451,7 @@ impl WebSocketHub {
         let client = Arc::new(Client {
             publishes_state,
             filters: ArcSwap::from_pointee(FilterPlan::new(Vec::new())),
-            shares_plan: AtomicBool::new(false),
+            plan_version: AtomicU64::new(0),
             data: Arc::clone(&data),
             control,
             state: AtomicU8::new(CLIENT_OPEN),
@@ -519,11 +469,10 @@ impl WebSocketHub {
             }
         }
         {
-            let _write = lock_unpoisoned(&self.0.client_writes);
+            let mut clients = lock_unpoisoned(&self.0.clients);
             if self.0.accepting.load(Ordering::Acquire) && !client.cleaned.load(Ordering::Acquire) {
-                let mut clients = HashMap::clone(&self.0.clients.load());
                 clients.insert(id, Arc::clone(&client));
-                self.0.clients.store(Arc::new(clients));
+                self.publish_groups_locked(&clients);
             } else {
                 client.terminate_for_shutdown(1001);
             }
@@ -552,13 +501,13 @@ impl WebSocketHub {
     }
 
     pub fn client_count(&self) -> usize {
-        self.0.clients.load().len()
+        self.0.groups.load().total
     }
 
-    /// Refreshes every client's `shares_plan` mark after a plan change.
-    fn mark_shared_plans(&self) {
-        let _write = lock_unpoisoned(&self.0.client_writes);
-        mark_shared_plans(&self.0.clients.load());
+    /// Rebuilds the pre-grouped client snapshot after a filter-plan change.
+    fn rebuild_groups(&self) {
+        let clients = lock_unpoisoned(&self.0.clients);
+        self.publish_groups_locked(&clients);
     }
 
     pub fn wake(&self) {
@@ -574,10 +523,8 @@ impl WebSocketHub {
         }
         let generation = self
             .0
-            .clients
-            .load()
-            .values()
-            .any(|client| client.publishes_state)
+            .has_state_clients
+            .load(Ordering::Acquire)
             .then(|| self.0.provider.capture(self.0.schema))
             .flatten()
             .map(|snapshot| snapshot.generation());
@@ -589,13 +536,21 @@ impl WebSocketHub {
             .compare_exchange(
                 CLIENT_PENDING,
                 CLIENT_OPEN,
-                Ordering::AcqRel,
+                Ordering::SeqCst,
                 Ordering::Acquire,
             )
             .is_ok()
             && let Some(generation) = generation
         {
-            self.wake_writable(generation);
+            #[cfg(feature = "test-harness")]
+            let manual_cadence = self.0.replay_tick.get().is_some();
+            #[cfg(not(feature = "test-harness"))]
+            let manual_cadence = false;
+            // A non-lagging client that already received `generation` needs no
+            // immediate catch-up pass: cadence delivery handles the next tick.
+            if manual_cadence || client.last_generation.load(Ordering::SeqCst) != generation {
+                self.wake_writable(generation);
+            }
         }
     }
     fn wake_writable(&self, generation: u64) {
@@ -624,10 +579,11 @@ impl WebSocketHub {
     /// race into the hub after the seal point.
     pub async fn close_all(&self, code: u16) {
         let clients = {
-            let _write = lock_unpoisoned(&self.0.client_writes);
+            let mut map = lock_unpoisoned(&self.0.clients);
             self.0.accepting.store(false, Ordering::Release);
-            let clients = self.0.clients.load_full();
-            self.0.clients.store(Arc::new(HashMap::new()));
+            let clients = std::mem::take(&mut *map);
+            self.0.has_state_clients.store(false, Ordering::Release);
+            self.0.groups.store(Arc::new(ClientGroups::default()));
             clients
         };
         for client in clients.values() {
@@ -641,10 +597,11 @@ impl WebSocketHub {
         // Publication shutdown is not a transport Close command. Keep the
         // caller's explicit close_all policy while releasing every demand lease.
         let clients = {
-            let _write = lock_unpoisoned(&self.0.client_writes);
+            let mut map = lock_unpoisoned(&self.0.clients);
             self.0.accepting.store(false, Ordering::Release);
-            let clients = self.0.clients.load_full();
-            self.0.clients.store(Arc::new(HashMap::new()));
+            let clients = std::mem::take(&mut *map);
+            self.0.has_state_clients.store(false, Ordering::Release);
+            self.0.groups.store(Arc::new(ClientGroups::default()));
             clients
         };
         for client in clients.values() {
@@ -658,7 +615,7 @@ impl WebSocketHub {
 
     /// Runs the schema publication loop. Spawn exactly one per schema.
     pub async fn run(&self) {
-        let mut state_events = self.0.provider.subscribe(self.0.schema);
+        let state_events = self.0.provider.subscribe(self.0.schema);
         let mut local_wake = self.0.wake.subscribe();
         let mut writable = self.0.writable.subscribe();
         // Subscribing marks any earlier change as seen; nothing will consume it.
@@ -670,7 +627,7 @@ impl WebSocketHub {
         let mut force_delivery = false;
 
         loop {
-            if self.0.shutdown.is_cancelled() {
+            if self.0.shutdown.is_cancelled() || state_events.has_changed().is_err() {
                 break;
             }
 
@@ -692,34 +649,7 @@ impl WebSocketHub {
                 false
             };
 
-            let clients = self.0.clients.load_full();
-            let has_state_clients = clients.values().any(|client| client.publishes_state);
-
-            // If a writer still owns a preceding state frame, keep this
-            // explicit tick pending until that write finishes or it leaves.
-            #[cfg(feature = "test-harness")]
-            if manual_cadence
-                && clients.values().any(|client| {
-                    client.publishes_state && client.state.load(Ordering::Acquire) == CLIENT_PENDING
-                })
-            {
-                tokio::select! {
-                    _ = self.0.shutdown.cancelled() => break,
-                    changed = writable.changed() => {
-                        if changed.is_err() { break; }
-                        self.writable_consumed();
-                    },
-                    changed = local_wake.changed() => {
-                        if changed.is_err() { break; }
-                    },
-                }
-                continue;
-            }
-            let has_writable = clients.values().any(|client| {
-                client.publishes_state && client.state.load(Ordering::Acquire) == CLIENT_OPEN
-            });
-
-            if !has_state_clients {
+            if !self.0.has_state_clients.load(Ordering::Acquire) {
                 tokio::select! {
                     _ = self.0.shutdown.cancelled() => break,
                     changed = local_wake.changed() => {
@@ -734,84 +664,160 @@ impl WebSocketHub {
             }
 
             if !force_delivery && tokio::time::Instant::now() < next_send_at {
-                let wake_delivery = tokio::select! {
+                tokio::select! {
                     _ = self.0.shutdown.cancelled() => break,
-                    changed = state_events.changed() => {
-                        if changed.is_err() { break; }
-                        None
-                    },
                     changed = local_wake.changed() => {
                         if changed.is_err() { break; }
-                        Some((true, None, true))
+                        only_new_generation = true;
+                        generation_ceiling = None;
+                        force_delivery = true;
                     },
                     changed = writable.changed() => {
                         if changed.is_err() { break; }
                         self.writable_consumed();
-                        Some((true, Some(*writable.borrow()), true))
+                        only_new_generation = true;
+                        generation_ceiling = Some(*writable.borrow());
+                        force_delivery = true;
                     },
-                    _ = tokio::time::sleep_until(next_send_at) => Some((false, None, false)),
-                };
-                if let Some((only_if_new, ceiling, forced)) = wake_delivery {
-                    only_new_generation = only_if_new;
-                    generation_ceiling = ceiling;
-                    force_delivery = forced;
+                    _ = tokio::time::sleep_until(next_send_at) => {
+                        only_new_generation = false;
+                        generation_ceiling = None;
+                        force_delivery = false;
+                    },
                 }
-                continue;
+                if self.0.shutdown.is_cancelled()
+                    || state_events.has_changed().is_err()
+                    || !self.0.has_state_clients.load(Ordering::Acquire)
+                {
+                    continue;
+                }
+            }
+
+            // If a writer still owns a preceding state frame, keep this
+            // explicit tick pending until that write finishes or it leaves.
+            #[cfg(feature = "test-harness")]
+            {
+                let has_pending = manual_cadence
+                    && self
+                        .0
+                        .groups
+                        .load()
+                        .all_state_clients()
+                        .any(|client| client.state.load(Ordering::Acquire) == CLIENT_PENDING);
+                if has_pending {
+                    tokio::select! {
+                        _ = self.0.shutdown.cancelled() => break,
+                        changed = writable.changed() => {
+                            if changed.is_err() { break; }
+                            self.writable_consumed();
+                        },
+                        changed = local_wake.changed() => {
+                            if changed.is_err() { break; }
+                        },
+                    }
+                    continue;
+                }
             }
 
             let cadence_due = !force_delivery;
-            if has_writable && let Some(snapshot) = self.0.provider.capture(self.0.schema) {
-                let generation = snapshot.generation();
-                if generation_ceiling.is_some_and(|ceiling| generation > ceiling) {
-                    only_new_generation = false;
-                    generation_ceiling = None;
-                    force_delivery = false;
-                    continue;
-                }
-                // A client that became writable during this pass may have
-                // acknowledged a newer image than this capture: recapture
-                // rather than encode or send stale state to anyone.
-                if clients.values().any(|client| {
-                    client.publishes_state
-                        && client.state.load(Ordering::Acquire) == CLIENT_OPEN
-                        && client.fresh_from.load(Ordering::Acquire) > generation
-                }) {
-                    force_delivery = true;
-                    continue;
-                }
-                let mut projections = SharedProjections::default();
-                for client in clients.values() {
-                    if !client.publishes_state
-                        || client.state.load(Ordering::Acquire) != CLIENT_OPEN
-                        || client.fresh_from.load(Ordering::Acquire) > generation
-                    {
-                        // A client acknowledged after the check above waits
-                        // for its own pending writable wake.
+            let recapture = {
+                let groups = self.0.groups.load();
+                let has_writable = groups
+                    .all_state_clients()
+                    .any(|client| client.state.load(Ordering::Acquire) == CLIENT_OPEN);
+                if has_writable && let Some(snapshot) = self.0.provider.capture(self.0.schema) {
+                    let generation = snapshot.generation();
+                    if generation_ceiling.is_some_and(|ceiling| generation > ceiling) {
+                        only_new_generation = false;
+                        generation_ceiling = None;
+                        force_delivery = false;
                         continue;
                     }
-                    let plan = client.filters.load();
-                    let payload = if plan.filters.is_empty() {
-                        // Encode lazily for this pass's generation: a plain
-                        // client may become writable mid-pass, and bytes kept
-                        // from an earlier generation must never be sent.
-                        if cached.as_ref().is_none_or(|(seen, _)| *seen != generation) {
-                            cached = snapshot
-                                .encode_unfiltered()
-                                .ok()
-                                .map(|bytes| (generation, bytes));
-                        }
-                        cached.as_ref().map(|(_, bytes)| bytes.clone())
-                    } else if client.shares_plan.load(Ordering::Relaxed) {
-                        projections.encode(snapshot.as_ref(), &plan)
+                    // A client that became writable during this pass may have
+                    // acknowledged a newer image than this capture: recapture
+                    // rather than encode or send stale state to anyone.
+                    if groups.all_state_clients().any(|client| {
+                        client.state.load(Ordering::Acquire) == CLIENT_OPEN
+                            && client.fresh_from.load(Ordering::Acquire) > generation
+                    }) {
+                        true
                     } else {
-                        // No other client uses this plan, so nothing would
-                        // ever reuse a retained copy.
-                        snapshot.encode_filtered(&plan.filters).ok()
-                    };
-                    if let Some(payload) = payload {
-                        client.send_data(payload, generation, only_new_generation);
+                        if !groups.plain.is_empty() {
+                            let mut plain_payload: Option<Option<Bytes>> = None;
+                            for entry in &groups.plain {
+                                if !client_eligible(
+                                    &entry.client,
+                                    entry.plan_version,
+                                    generation,
+                                    only_new_generation,
+                                ) {
+                                    continue;
+                                }
+                                let payload = plain_payload.get_or_insert_with(|| {
+                                    if cached.as_ref().is_none_or(|(seen, _)| *seen != generation) {
+                                        cached = snapshot
+                                            .encode_unfiltered()
+                                            .ok()
+                                            .map(|bytes| (generation, bytes));
+                                    }
+                                    cached.as_ref().map(|(_, bytes)| bytes.clone())
+                                });
+                                if let Some(payload) = payload {
+                                    entry.client.send_data(
+                                        payload.clone(),
+                                        generation,
+                                        only_new_generation,
+                                    );
+                                }
+                            }
+                        }
+                        for group in &groups.shared {
+                            let mut group_payload: Option<Option<Bytes>> = None;
+                            for entry in &group.clients {
+                                if !client_eligible(
+                                    &entry.client,
+                                    entry.plan_version,
+                                    generation,
+                                    only_new_generation,
+                                ) {
+                                    continue;
+                                }
+                                let payload = group_payload.get_or_insert_with(|| {
+                                    snapshot.encode_filtered(&group.plan.filters).ok()
+                                });
+                                if let Some(payload) = payload {
+                                    entry.client.send_data(
+                                        payload.clone(),
+                                        generation,
+                                        only_new_generation,
+                                    );
+                                }
+                            }
+                        }
+                        for entry in &groups.unique {
+                            if !client_eligible(
+                                &entry.client,
+                                entry.plan_version,
+                                generation,
+                                only_new_generation,
+                            ) {
+                                continue;
+                            }
+                            if let Ok(payload) = snapshot.encode_filtered(&entry.plan.filters) {
+                                entry
+                                    .client
+                                    .send_data(payload, generation, only_new_generation);
+                            }
+                        }
+                        false
                     }
+                } else {
+                    false
                 }
+            };
+            if recapture {
+                force_delivery = true;
+                continue;
             }
 
             generation_ceiling = None;
