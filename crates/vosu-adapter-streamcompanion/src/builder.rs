@@ -245,4 +245,11 @@ pub fn build(view: &View, parsed: Option<&ChartFacts>) -> Result<Response, ApiEr
 pub fn encode(view: &View, chart: Option<&ChartFacts>) -> Result<Bytes, ApiError> {
     wire::encode(view, chart).map(Bytes::from)
 }
+mod direct;
+mod parse;
+mod slots;
 mod wire;
+#[cfg(test)]
+pub(crate) use direct::encode_capture;
+pub(crate) use direct::parse_capture;
+pub(crate) use parse::ScParsed;

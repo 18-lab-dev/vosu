@@ -11,6 +11,20 @@ pub use plugin::vosu_plugin_vtable;
 pub mod view;
 pub use builder::{build, encode};
 
+pub(crate) fn parse_capture(
+    capture: &vosu_surface::state::CapturedSelection,
+) -> Result<builder::ScParsed<'_>, Error> {
+    builder::parse_capture(capture)
+}
+
+#[cfg(test)]
+pub(crate) fn encode_capture(
+    capture: &vosu_surface::state::CapturedSelection,
+    chart: Option<&chart::ChartFacts>,
+) -> Result<bytes::Bytes, Error> {
+    builder::encode_capture(capture, chart).map(bytes::Bytes::from)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     NotReady,

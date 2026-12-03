@@ -1,6 +1,7 @@
 use crate::Error as ApiError;
 use serde::Serialize;
 use vosu_adapter_support::fixed::fix_decimals_to;
+use vosu_adapter_support::json::{push_str, write_str_content};
 use vosu_osu_model::enums::{CountryCodes, Rulesets};
 use vosu_osu_model::{js_json_number, safe_join};
 pub(super) fn stream_companion_status(raw: i64, watching_replay: bool) -> i64 {
@@ -119,6 +120,56 @@ pub(super) fn pad_start_2(value: String) -> String {
 
 pub(super) fn path_join(folder: Option<&str>, file: Option<&str>) -> String {
     safe_join([folder.unwrap_or_default(), file.unwrap_or_default()])
+}
+
+#[inline]
+fn is_simple_segment(segment: &str, separator: char) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && !segment
+            .bytes()
+            .any(|b| b == b'/' || b == b'\\' || (separator == '\\' && b == b':'))
+}
+
+#[inline]
+fn trim_path(segment: &str) -> &str {
+    segment.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+}
+
+/// Writes `path_join(folder, file)` as a JSON string directly into `out`
+/// without allocating on simple relative segments.
+#[inline]
+pub(super) fn push_path_join(out: &mut Vec<u8>, folder: Option<&str>, file: Option<&str>) {
+    let folder = trim_path(folder.unwrap_or_default());
+    let file = trim_path(file.unwrap_or_default());
+    let separator = std::path::MAIN_SEPARATOR;
+    if folder.is_empty() && file.is_empty() {
+        out.extend_from_slice(b"\".\"");
+        return;
+    }
+    if folder.is_empty() && is_simple_segment(file, separator) {
+        push_str(out, file);
+        return;
+    }
+    if file.is_empty() && is_simple_segment(folder, separator) {
+        push_str(out, folder);
+        return;
+    }
+    if is_simple_segment(folder, separator) && is_simple_segment(file, separator) {
+        out.push(b'"');
+        write_str_content(out, folder);
+        if separator == '\\' {
+            out.extend_from_slice(b"\\\\");
+        } else {
+            out.push(separator as u8);
+        }
+        write_str_content(out, file);
+        out.push(b'"');
+        return;
+    }
+    let fallback = safe_join([folder, file]);
+    push_str(out, &fallback);
 }
 
 pub(super) fn encode_json(value: &impl Serialize) -> Result<String, ApiError> {

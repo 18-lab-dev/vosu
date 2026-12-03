@@ -1,6 +1,6 @@
 //! Unmounted streamCompanion provider with consumer-owned chart work.
 use crate::{
-    derived::{ChartKey, ChartWorker, Counts, DerivedChart},
+    derived::{ChartKey, ChartWorker, Counts, DerivedChart, Job},
     view::View,
 };
 use bytes::Bytes;
@@ -20,7 +20,7 @@ pub struct Provider {
 struct State {
     worker: Option<ChartWorker>,
     dependents: usize,
-    last: Option<Arc<View>>,
+    last: Option<CapturedSelection>,
     key: Option<ChartKey>,
     chart: Option<Arc<DerivedChart>>,
     revision: u64,
@@ -166,12 +166,12 @@ impl Projection<Filter, Bytes> for Provider {
         state.worker.as_ref()?;
         state.dependents += 1;
         if state.dependents == 1
-            && let Some(view) = state.last.clone()
+            && let Some(capture) = state.last.clone()
         {
             state.key = state
                 .worker
                 .as_mut()
-                .and_then(|worker| worker.select(&view).ok().flatten());
+                .and_then(|worker| worker.select_capture(&capture).ok().flatten());
         }
         Some(Box::new(Retained(Arc::clone(&self.state))))
     }
@@ -199,12 +199,11 @@ impl Projection<Filter, Bytes> for Provider {
         &self,
         capture: CapturedSelection,
     ) -> Result<Arc<dyn ProjectionView<Filter, Bytes>>, ProjectionError> {
-        let decoded = View::decode(capture);
-        let mut state = self.state.lock().unwrap();
-        let view = match decoded {
-            Ok(view) => Arc::new(view),
+        let parsed = match crate::parse_capture(&capture) {
+            Ok(parsed) => parsed,
             Err(error) => {
                 // The selection is no longer valid: an explicit invalidation.
+                let mut state = self.state.lock().unwrap();
                 state.last = None;
                 if let Some(worker) = state.worker.as_mut() {
                     worker.invalidate();
@@ -217,39 +216,65 @@ impl Projection<Filter, Bytes> for Provider {
                 });
             }
         };
-        if state.worker.is_none() {
-            return Err(ProjectionError::Failed("provider is shut down".into()));
-        }
-        let dependent = state.dependents != 0;
         // Chart read/calculation errors intentionally use the pinned not-ready
         // defaults. current_for never pairs an old completion with a new view.
-        let key = ChartKey::from_view(&view).ok().flatten();
-        let state = &mut *state;
-        let worker = state.worker.as_mut().unwrap();
-        if !dependent {
-            // No consumer: start nothing, but a different map cancels and
-            // clears the previous key's job/result instead of keeping it.
-            if worker.key().is_some_and(|selected| Some(selected) != key) {
-                worker.invalidate();
+        let job_candidate = Job::from_capture(&capture);
+        let key = job_candidate
+            .as_ref()
+            .ok()
+            .and_then(|job| job.as_ref().map(|j| j.key.clone()));
+        let (chart, revision) = {
+            let mut state = self.state.lock().unwrap();
+            if state.worker.is_none() {
+                return Err(ProjectionError::Failed("provider is shut down".into()));
             }
-            state.key = None;
-        } else if key != state.key {
-            state.key = worker.select(&view).ok().flatten();
-        }
-        let chart = state.refresh();
-        state.last = Some(Arc::clone(&view));
+            let dependent = state.dependents != 0;
+            let state = &mut *state;
+            let worker = state.worker.as_mut().unwrap();
+            if !dependent {
+                // No consumer: start nothing, but a different map cancels and
+                // clears the previous key's job/result instead of keeping it.
+                if worker.key().is_some_and(|selected| Some(selected) != key) {
+                    worker.invalidate();
+                }
+                state.key = None;
+            } else if key != state.key {
+                state.key = worker.select_job(job_candidate).ok().flatten();
+            }
+            let chart = state.refresh();
+            state.last = Some(capture.clone());
+            (chart, state.revision)
+        };
+        let encoded = match parsed.encode(chart.as_ref().map(|c| &c.facts)) {
+            Ok(bytes) => Bytes::from(bytes),
+            Err(error) => {
+                let mut state = self.state.lock().unwrap();
+                state.last = None;
+                if let Some(worker) = state.worker.as_mut() {
+                    worker.invalidate();
+                }
+                state.key = None;
+                state.refresh();
+                return Err(match error {
+                    crate::Error::NotReady => ProjectionError::NotReady,
+                    other => ProjectionError::Failed(other.to_string()),
+                });
+            }
+        };
         Ok(Arc::new(Snapshot {
-            view,
+            capture,
             chart,
-            revision: state.revision,
+            revision,
+            encoded,
             response: OnceLock::new(),
         }))
     }
 }
 struct Snapshot {
-    view: Arc<View>,
+    capture: CapturedSelection,
     chart: Option<Arc<DerivedChart>>,
     revision: u64,
+    encoded: Bytes,
     response: OnceLock<Result<crate::dto::Response, String>>,
 }
 impl ProjectionView<Filter, Bytes> for Snapshot {
@@ -257,13 +282,14 @@ impl ProjectionView<Filter, Bytes> for Snapshot {
         self.revision
     }
     fn encode(&self, filters: &[Filter]) -> Result<Bytes, String> {
-        let chart = self.chart.as_ref().map(|chart| &chart.facts);
         if filters.is_empty() {
-            return crate::encode(&self.view, chart).map_err(|e| e.to_string());
+            return Ok(self.encoded.clone());
         }
-        let response = self
-            .response
-            .get_or_init(|| crate::build(&self.view, chart).map_err(|e| e.to_string()));
+        let chart = self.chart.as_ref().map(|chart| &chart.facts);
+        let response = self.response.get_or_init(|| {
+            let view = View::decode(self.capture.clone()).map_err(|e| e.to_string())?;
+            crate::build(&view, chart).map_err(|e| e.to_string())
+        });
         project_to_bytes(response.as_ref().map_err(Clone::clone)?, filters)
             .map_err(|e| e.to_string())
     }

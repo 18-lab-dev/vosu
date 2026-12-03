@@ -12,7 +12,7 @@ use vosu_osu_calc::{
     beatmap::{BeatmapCache, BeatmapInput},
     live_beatmap::LiveBeatmapEngine,
 };
-use vosu_surface::resources::ResourceRequester;
+use vosu_surface::{resources::ResourceRequester, state::CapturedSelection};
 
 #[derive(Default)]
 struct Counters {
@@ -151,7 +151,18 @@ impl ChartWorker {
     /// A dependent consumer's selection. The same key keeps its in-flight job or
     /// completed chart; a different (or unselectable) key cancels and clears.
     pub fn select(&mut self, view: &View) -> Result<Option<ChartKey>, Error> {
-        let candidate = Job::from_view(view);
+        self.select_job(Job::from_view(view))
+    }
+    pub(crate) fn select_capture(
+        &mut self,
+        capture: &CapturedSelection,
+    ) -> Result<Option<ChartKey>, Error> {
+        self.select_job(Job::from_capture(capture))
+    }
+    pub(crate) fn select_job(
+        &mut self,
+        candidate: Result<Option<Job>, Error>,
+    ) -> Result<Option<ChartKey>, Error> {
         // Bad/missing selections clear old output too; never show the prior map.
         let job = candidate.as_ref().ok().and_then(|job| job.clone());
         let key = job.as_ref().map(|j| j.key.clone());

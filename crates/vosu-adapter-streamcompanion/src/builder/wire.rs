@@ -51,7 +51,7 @@ impl<F: Fn(&mut Vec<u8>) -> io::Result<()>> Wire for Text<F> {
 }
 
 /// JavaScript `String(number)`, as [`js_number_text`] spells it.
-fn write_js_text(out: &mut Vec<u8>, value: f64) -> io::Result<()> {
+pub(super) fn write_js_text(out: &mut Vec<u8>, value: f64) -> io::Result<()> {
     if value.is_nan() {
         out.extend_from_slice(b"NaN");
     } else if value == f64::INFINITY {
@@ -75,7 +75,7 @@ fn write_js_text_padded(out: &mut Vec<u8>, value: f64) -> io::Result<()> {
 }
 
 /// [`format_milliseconds`] without allocating.
-fn write_milliseconds(out: &mut Vec<u8>, milliseconds: f64) -> io::Result<()> {
+pub(super) fn write_milliseconds(out: &mut Vec<u8>, milliseconds: f64) -> io::Result<()> {
     write_js_text_padded(out, (milliseconds / 3_600_000.0).floor())?;
     out.push(b':');
     write_js_text_padded(out, ((milliseconds % 3_600_000.0) / 60_000.0).floor())?;
@@ -86,7 +86,12 @@ fn write_milliseconds(out: &mut Vec<u8>, milliseconds: f64) -> io::Result<()> {
 }
 
 /// [`bpm_text`] without allocating.
-fn write_bpm_text(out: &mut Vec<u8>, minimum: f64, maximum: f64, common: f64) -> io::Result<()> {
+pub(super) fn write_bpm_text(
+    out: &mut Vec<u8>,
+    minimum: f64,
+    maximum: f64,
+    common: f64,
+) -> io::Result<()> {
     if minimum == maximum {
         return write_js_text(out, maximum);
     }
@@ -102,7 +107,11 @@ fn write_bpm_text(out: &mut Vec<u8>, minimum: f64, maximum: f64, common: f64) ->
 /// Writes `format!("{value:?}")` re-cased, as [`country_name`] and
 /// [`ruleset_name`] produce enum names, falling back to the Unicode-aware
 /// conversion for non-ASCII spellings.
-fn write_debug_name(out: &mut Vec<u8>, value: &dyn std::fmt::Debug, upper: bool) -> io::Result<()> {
+pub(super) fn write_debug_name(
+    out: &mut Vec<u8>,
+    value: &dyn std::fmt::Debug,
+    upper: bool,
+) -> io::Result<()> {
     out.push(b'"');
     let start = out.len();
     write!(out, "{value:?}")?;
@@ -128,7 +137,7 @@ fn write_debug_name(out: &mut Vec<u8>, value: &dyn std::fmt::Debug, upper: bool)
 
 /// Writes `value` JSON-encoded twice: the content of a JSON string that holds
 /// the JSON string `value`, as the nested-document fields carry it.
-fn write_double_escaped(out: &mut Vec<u8>, value: &str) {
+pub(super) fn write_double_escaped(out: &mut Vec<u8>, value: &str) {
     out.extend_from_slice(b"\\\"");
     if value
         .bytes()
@@ -336,11 +345,22 @@ fn write_document(out: &mut Vec<u8>, view: &View, parsed: Option<&ChartFacts>) -
         "mp3Name"?: view.paths.current.as_ref().and_then(|p| p.audio.as_ref()),
         "osuFileName"?: view.paths.current.as_ref().and_then(|p| p.beatmap_file.as_ref()),
         "backgroundImageFileName"?: view.paths.current.as_ref().and_then(|p| p.background.as_ref()),
-        "osuFileLocation": path_join(view.paths.current.as_ref().and_then(|p| p.beatmap_folder.as_deref()), view.paths.current.as_ref().and_then(|p| p.beatmap_file.as_deref())),
-        "backgroundImageLocation": path_join(
-            view.paths.current.as_ref().and_then(|p| p.beatmap_folder.as_deref()),
-            view.paths.current.as_ref().and_then(|p| p.background.as_deref()),
-        ),
+        "osuFileLocation": With(|out: &mut Vec<u8>| {
+            push_path_join(
+                out,
+                view.paths.current.as_ref().and_then(|p| p.beatmap_folder.as_deref()),
+                view.paths.current.as_ref().and_then(|p| p.beatmap_file.as_deref()),
+            );
+            Ok(())
+        }),
+        "backgroundImageLocation": With(|out: &mut Vec<u8>| {
+            push_path_join(
+                out,
+                view.paths.current.as_ref().and_then(|p| p.beatmap_folder.as_deref()),
+                view.paths.current.as_ref().and_then(|p| p.background.as_deref()),
+            );
+            Ok(())
+        }),
         "retries": view.play.retries,
         "username": view.play.player_name,
         "score": view.play.score,

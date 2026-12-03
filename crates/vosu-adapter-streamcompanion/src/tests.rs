@@ -110,6 +110,10 @@ fn parity(view: &view::View, chart: Option<&chart::ChartFacts>) -> Value {
     let expected = vosu_adapter_support::json::encode(&dto, 0).unwrap();
     let direct = encode(view, chart).unwrap();
     assert_eq!(direct.as_ref(), expected.as_slice());
+    assert_eq!(
+        encode_capture(&view.capture, chart).unwrap().as_ref(),
+        expected.as_slice()
+    );
     serde_json::from_slice(&direct).unwrap()
 }
 #[test]
@@ -416,4 +420,34 @@ fn direct_project_matches_shared_document_across_full_response() {
         let actual = project_to_bytes(&response, filters).unwrap();
         assert_eq!(actual, expected);
     }
+}
+
+#[test]
+fn direct_encode_capture_handles_reordered_and_error_contracts() {
+    let mut c = fixture();
+    let expected = encode(&view::View::decode(c.clone()).unwrap(), None).unwrap();
+    Arc::make_mut(&mut c.values).reverse();
+    assert_eq!(encode_capture(&c, None).unwrap(), expected);
+
+    let mut null_score = fixture();
+    replace(&mut null_score, "/play/score", Value::Null);
+    assert_eq!(
+        encode_capture(&null_score, None).unwrap_err(),
+        Error::NotReady
+    );
+
+    let mut missing = fixture();
+    missing.values = missing
+        .values
+        .iter()
+        .filter(|v| v.pointer != "/play/score")
+        .cloned()
+        .collect();
+    assert_eq!(encode_capture(&missing, None).unwrap_err(), Error::NotReady);
+
+    let mut null_overlay = fixture();
+    replace(&mut null_overlay, "/keys/overlay", Value::Null);
+    let expected_overlay =
+        encode(&view::View::decode(null_overlay.clone()).unwrap(), None).unwrap();
+    assert_eq!(encode_capture(&null_overlay, None).unwrap(), expected_overlay);
 }
