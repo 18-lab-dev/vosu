@@ -58,7 +58,8 @@ pub struct SettingsState {
 
 impl PartialEq for SettingsState {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.values, &other.values) || self.values == other.values
+        let Self { values } = self;
+        Arc::ptr_eq(values, &other.values) || *values == other.values
     }
 }
 
@@ -362,6 +363,59 @@ pub struct MenuState {
 }
 
 impl MenuState {
+    /// Compares the menu fields emitted by the state bus. Capture bookkeeping
+    /// and resource metadata are handled separately from field publication.
+    #[inline]
+    pub fn projected_eq(&self, other: &Self) -> bool {
+        let Self {
+            gamemode,
+            map_id,
+            set_id,
+            mp3_length,
+            ranked_status,
+            checksum,
+            title,
+            title_original,
+            artist,
+            artist_original,
+            creator,
+            difficulty,
+            folder,
+            filename,
+            background_filename,
+            audio_filename,
+            plays: _,
+            ar: _,
+            cs: _,
+            hp: _,
+            od: _,
+            audio_file_mimetype: _,
+            background_file_mimetype: _,
+            object_count: _,
+            resource_generation: _,
+            resources: _,
+            previous_md5: _,
+            pending_checksum: _,
+            map_change_time: _,
+        } = self;
+        *gamemode == other.gamemode
+            && *map_id == other.map_id
+            && *set_id == other.set_id
+            && mp3_length.map(f64::to_bits) == other.mp3_length.map(f64::to_bits)
+            && ranked_status.map(f64::to_bits) == other.ranked_status.map(f64::to_bits)
+            && *checksum == other.checksum
+            && *title == other.title
+            && *title_original == other.title_original
+            && *artist == other.artist
+            && *artist_original == other.artist_original
+            && *creator == other.creator
+            && *difficulty == other.difficulty
+            && *folder == other.folder
+            && *filename == other.filename
+            && *background_filename == other.background_filename
+            && *audio_filename == other.audio_filename
+    }
+
     pub(super) fn apply(&mut self, update: &RawMenu, tournament: bool, now: Instant) -> bool {
         match update {
             RawMenu::Checksum(short) => {

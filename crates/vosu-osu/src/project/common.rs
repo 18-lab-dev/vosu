@@ -35,7 +35,7 @@ pub(super) fn project_with<S: InternalSink>(
             text(status_map::status(s.precise.status, r.global.paused)),
         );
     }
-    if sink.wants_any(dirty::MENU) {
+    if sink.wants_any(dirty::CHART_NAMES_MASK) {
         for (at, value) in [
             (P::ChartTitle, &r.menu.title),
             (P::ChartArtist, &r.menu.artist),

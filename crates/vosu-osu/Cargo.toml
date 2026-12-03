@@ -17,7 +17,7 @@ workspace = true
 # enabled in a release build (src/lib.rs's `compile_error!` guard). Both the
 # bundled harness daemon and external osu! process fixture can replay M5's
 # source oracle through the same production publisher.
-test-harness = ["bench-harness", "dep:vosu-osu-calc"]
+test-harness = ["bench-harness"]
 # Instance-owned production-publisher fixtures, including release benchmarks.
 bench-harness = []
 
@@ -29,7 +29,7 @@ serde_json = { version = "=1.0.150", features = ["preserve_order", "raw_value"] 
 sha2 = "=0.11.0"
 tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "sync", "time", "process"] }
 tokio-util = { version = "0.7.18", features = ["io", "rt"] }
-vosu-osu-calc = { path = "../vosu-osu-calc", optional = true }
+vosu-osu-calc = { path = "../vosu-osu-calc" }
 vosu-osu-model = { path = "../vosu-osu-model" }
 vosu-osu-reader = { path = "../vosu-osu-reader" }
 vosu-osu-state = { path = "../vosu-osu-state" }
@@ -45,7 +45,6 @@ vosu-sys = { path = "../vosu-sys" }
 [dev-dependencies]
 proptest = "1.12"
 vosu-proptest = { path = "../vosu-proptest" }
-vosu-osu-calc = { path = "../vosu-osu-calc" }
 zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # M5 P0's external osu! process-runtime fixture: the bundled producer as a

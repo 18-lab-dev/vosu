@@ -64,7 +64,7 @@ fn project_stateful_with<S: sink::InternalSink>(
     snapshot: &StateBundleSnapshot,
     sink: &mut S,
 ) {
-    if sink.wants_ptr(OsuPointer::OsuSkinBuiltin) {
+    if sink.wants_any(dirty::SKIN_PATHS_MASK) {
         caches.skin.project_with(facts, snapshot, sink);
     }
     if sink.wants_any(dirty::TOURNEY_ANY_MASK) {

@@ -37,7 +37,7 @@ pub(super) fn project_with<S: InternalSink>(
     if sink.wants_any(dirty::PERFORMANCE_MASK) {
         super::performance::project_with(s, sink);
     }
-    if sink.wants_any(dirty::RESULT) {
+    if sink.wants_ptr(P::OsuResult) {
         super::result::project_with(s, sink);
     }
     let g = &s.regular.gameplay;

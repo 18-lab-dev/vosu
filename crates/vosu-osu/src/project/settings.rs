@@ -140,13 +140,13 @@ pub(super) fn project_all_with<S: InternalSink>(
     if sink.wants_any(dirty::SETTINGS_MASK) {
         project_with(snap, facts, sink);
     }
-    if sink.wants_any(dirty::USER) {
+    if sink.wants_ptr(P::OsuProfile) {
         super::profile::project_with(snap, sink);
     }
-    if sink.wants_any(dirty::ROOM | dirty::RANKED) {
+    if sink.wants_any(dirty::ROOM_MASK) {
         super::room::project_with(snap, sink);
     }
-    if sink.wants_any(dirty::GLOBAL_UI_PATHS | dirty::MENU) {
+    if sink.wants_ptr(P::OsuInternalPaths) {
         super::internal::project_with(snap, facts, sink);
     }
 }
@@ -171,7 +171,7 @@ pub(super) fn project_with<S: InternalSink>(
     let r = &snap.regular;
     let s = &r.settings.values;
     let lazer = facts.client == ClientType::Lazer;
-    if sink.wants_any(dirty::GLOBAL_UI_PATHS) {
+    if sink.wants_any(dirty::SETTINGS_VISIBILITY_MASK) {
         sink.emit_value(
             P::OsuSettingsInterfaceVisible,
             V::Bool(r.global.show_interface),
@@ -188,12 +188,12 @@ pub(super) fn project_with<S: InternalSink>(
         });
     }
     sink.emit_value(P::OsuSettingsBassDensity, V::F64(r.bass_density.density));
-    if sink.wants_any(dirty::MENU) {
+    if sink.wants_ptr(P::OsuSettingsMode) {
         emit(sink, P::OsuSettingsMode, |c| {
             c.number_name(r.menu.gamemode, r.menu.gamemode.map_or("", ruleset_name));
         });
     }
-    if sink.wants_any(dirty::SETTINGS | dirty::GP_LB_VISIBLE) {
+    if sink.wants_ptr(P::OsuSettingsLeaderboard) {
         emit(sink, P::OsuSettingsLeaderboard, |c| {
             c.map(2);
             c.text("visible");
@@ -210,7 +210,7 @@ pub(super) fn project_with<S: InternalSink>(
             );
         });
     }
-    if !sink.wants_any(dirty::SETTINGS) {
+    if !sink.wants_any(dirty::SETTINGS_VALUES_MASK) {
         return;
     }
     for (at, n, name) in [

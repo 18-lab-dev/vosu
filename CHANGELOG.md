@@ -54,6 +54,8 @@ All notable user-visible changes to vosu are documented here. Older sections are
   and `legacyKatu` in live and result statistics. Compatible feeds are unchanged.
 - Game-file requests with a stale `If-Range` validator return the full file
   instead of a partial response.
+- Live osu! performance calculations and state updates for overlays and tools
+  do less CPU work without changing the published data.
 
 ## Unreleased — 2.0 M8
 

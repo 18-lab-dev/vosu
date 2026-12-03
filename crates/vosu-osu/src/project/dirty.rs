@@ -3,13 +3,17 @@
 //! with projection reads; the dependency/convergence tests exercise isolated inputs.
 use super::OsuPointer as P;
 use std::sync::Arc;
+use vosu_osu_calc::{
+    beatmap::{EventStatus, GraphSeries, StrainGraph},
+    progressive::{PerformanceAttributes, ProgressiveAttributes},
+};
 use vosu_osu_model::{
-    memory::{Catcher, ClientRenderState},
-    states::{CalculateMods, KeypressButton, LeaderboardPlayer},
+    memory::{Catcher, ClientRenderState, PlaybackClock, ResultScreen},
+    states::{CalculateMods, HitErrorArray, KeyHitErrors, KeypressButton, LeaderboardPlayer},
 };
 use vosu_osu_state::{
-    BeatmapPPState, GameplayState, GlobalState, LeaderboardPlayerState, MenuState, PreciseState,
-    ResultScreenState, StateBundleSnapshot,
+    BassDensityState, BeatmapPPState, GameplayState, GlobalState, LeaderboardPlayerState,
+    PreciseState, RegularState, ResultScreenState, StateBundleSnapshot,
 };
 
 pub(super) const SESSION_FACTS: u64 = 1 << 0;
@@ -85,61 +89,149 @@ const GAMEPLAY: u64 = GP_SCORE
     | GP_LB_PLAYER
     | GP_LB_SCORES;
 
-// Exact union masks for module-level early returns.
-pub(super) const SESSION_MASK: u64 = GLOBAL_CLOCK | GLOBAL_PLAY | SESSION_FACTS | STATUS;
-pub(super) const BEATMAP_NON_TIME_MASK: u64 = BEATMAP_PARSED
-    | BEATMAP_EVENT
-    | BEATMAP_ATTRS
-    | GLOBAL_PLAY
-    | GP_MODE
-    | GP_MODS
-    | MENU
-    | RESULT
-    | STATUS;
-pub(super) const CHART_META_MASK: u64 = BEATMAP_PARSED | MENU | GP_MODE | RESULT | STATUS;
-pub(super) const COMMON_PLAY_MASK: u64 = GP_SCORE
-    | GP_COMBO
-    | GP_ACCURACY
-    | GP_HEALTH
-    | GP_JUDGEMENTS
-    | GP_MODE
-    | GP_MODS
-    | BEATMAP_PARSED
-    | PRECISE_TIME
-    | GLOBAL_PLAY
-    | RESULT
-    | STATUS;
-pub(super) const KEYS_MASK: u64 = STATUS
-    | PRECISE_MODE
-    | PRECISE_UR
-    | PRECISE_KEYS_OVERLAY
-    | PRECISE_KEYS_ALL
-    | PRECISE_HIT_ERRORS_MAIN
-    | PRECISE_HIT_ERRORS_OFFSETS
-    | PRECISE_HIT_ERRORS_KEY
-    | PRECISE_CATCHER;
-pub(super) const LEADERBOARD_MASK: u64 = GP_LB_VISIBLE | GP_LB_PLAYER | GP_LB_SCORES;
-pub(super) const PERFORMANCE_MASK: u64 = BEATMAP_PP_ACC | BEATMAP_GRAPH;
-pub(super) const PLAY_CORE_MASK: u64 =
-    GP_SCORE | GP_ACCURACY | GP_RETRIES | GP_COMBO | GP_HEALTH | GP_JUDGEMENTS;
-pub(super) const PLAY_EXTRA_MASK: u64 = GLOBAL_PLAY
-    | GP_MODS
-    | RESULT
-    | STATUS
-    | GP_FAILED
-    | GP_PLAYER_NAME
-    | GP_MODE
-    | GP_HEALTH
-    | GP_JUDGEMENTS
-    | GP_RANK
-    | BEATMAP_ATTRS
-    | GP_UR;
-pub(super) const PLAY_MODULE_MASK: u64 =
-    KEYS_MASK | LEADERBOARD_MASK | PERFORMANCE_MASK | RESULT | PLAY_CORE_MASK | PLAY_EXTRA_MASK;
-pub(super) const SETTINGS_MASK: u64 = GLOBAL_UI_PATHS | SETTINGS | MENU | GP_LB_VISIBLE | BASS;
-pub(super) const SETTINGS_ALL_MASK: u64 = SETTINGS_MASK | USER | ROOM | RANKED;
-pub(super) const TOURNEY_ANY_MASK: u64 =
-    TOURNEY | GLOBAL_PLAY | BEATMAP_PARSED | STATUS | TOURNEY_AGG;
+// Section guards must follow the same dependencies as their outputs.
+const fn mask(pointers: &[P]) -> u64 {
+    let mut bits = 0;
+    let mut index = 0;
+    while index < pointers.len() {
+        bits |= dependencies(pointers[index]);
+        index += 1;
+    }
+    bits
+}
+
+pub(super) const SESSION_MASK: u64 = mask(&[
+    P::OsuSessionPlayTime,
+    P::OsuSessionPlayCount,
+    P::OsuSessionPaused,
+    P::OsuInternalPlayClock,
+    P::OsuSessionWatchingReplay,
+    P::OsuSessionFocused,
+    P::OsuSessionIpcId,
+    P::OsuSessionState,
+    P::OsuSessionServer,
+]);
+pub(super) const BEATMAP_NON_TIME_MASK: u64 = mask(&[
+    P::OsuBeatmapIsKiai,
+    P::OsuBeatmapIsBreak,
+    P::OsuBeatmapIsConvert,
+    P::OsuBeatmapTimeRate,
+    P::OsuBeatmapTimeRunning,
+    P::OsuBeatmapTimeFirstObject,
+    P::OsuBeatmapTimeLastObject,
+    P::OsuBeatmapTimeMp3Length,
+    P::OsuBeatmapSelectionMode,
+    P::OsuBeatmapTimeFirstHitObject,
+    P::OsuBeatmapTimePreview,
+    P::OsuBeatmapStatus,
+    P::OsuBeatmapChecksum,
+    P::OsuBeatmapArtist,
+    P::OsuBeatmapArtistUnicode,
+    P::OsuBeatmapTitle,
+    P::OsuBeatmapTitleUnicode,
+    P::OsuBeatmapMapper,
+    P::OsuBeatmapVersion,
+    P::OsuBeatmapId,
+    P::OsuBeatmapSet,
+    P::OsuBeatmapMode,
+    P::OsuBeatmapSource,
+    P::OsuBeatmapTags,
+    P::OsuBeatmapStats,
+]);
+pub(super) const CHART_NAMES_MASK: u64 = mask(&[
+    P::ChartTitle,
+    P::ChartArtist,
+    P::ChartCharter,
+    P::ChartDifficultyName,
+]);
+pub(super) const CHART_META_MASK: u64 = mask(&[P::ChartLength, P::ChartBpm, P::ChartKeyCount]);
+pub(super) const COMMON_PLAY_MASK: u64 = mask(&[
+    P::PlayScore,
+    P::PlayCombo,
+    P::PlayMaxCombo,
+    P::PlayAccuracy,
+    P::PlayHealth,
+    P::PlayAccuracyKind,
+    P::PlayProgress,
+    P::PlayRate,
+    P::PlayJudgements,
+]);
+pub(super) const KEYS_MASK: u64 = mask(&[
+    P::OsuPlayPreciseUnstableRate,
+    P::OsuKeysOverlay,
+    P::OsuPlayHitErrors,
+    P::OsuPlayHitOffsets,
+    P::OsuPlayKeyHitErrors,
+    P::OsuPlayCatcher,
+    P::OsuKeysAll,
+]);
+pub(super) const LEADERBOARD_MASK: u64 = mask(&[P::OsuLeaderboardState, P::OsuLeaderboard]);
+pub(super) const PERFORMANCE_MASK: u64 = mask(&[P::OsuPerformanceAccuracy, P::OsuPerformanceGraph]);
+pub(super) const PLAY_CORE_MASK: u64 = mask(&[
+    P::OsuPlayScore,
+    P::OsuPlayAccuracyPercent,
+    P::OsuPlayRetries,
+    P::OsuPlayCombo,
+    P::OsuPlayHealthRaw,
+    P::OsuPlayJudgements,
+]);
+pub(super) const PLAY_EXTRA_MASK: u64 = mask(&[
+    P::OsuPlaySource,
+    P::OsuPlayFailed,
+    P::OsuPlayPlayerName,
+    P::OsuPlayMode,
+    P::OsuPlayHealthBar,
+    P::OsuPlayStatistics,
+    P::OsuPlayMods,
+    P::OsuPlayRank,
+    P::OsuPlayPp,
+    P::OsuPlayUnstableRate,
+]);
+pub(super) const PLAY_MODULE_MASK: u64 = KEYS_MASK
+    | LEADERBOARD_MASK
+    | PERFORMANCE_MASK
+    | dependencies(P::OsuResult)
+    | PLAY_CORE_MASK
+    | PLAY_EXTRA_MASK;
+pub(super) const SETTINGS_VISIBILITY_MASK: u64 = mask(&[
+    P::OsuSettingsInterfaceVisible,
+    P::OsuSettingsReplayUIVisible,
+    P::OsuSettingsChatVisibilityStatus,
+]);
+pub(super) const SETTINGS_VALUES_MASK: u64 = mask(&[
+    P::OsuSettingsProgressBar,
+    P::OsuSettingsResolution,
+    P::OsuSettingsClient,
+    P::OsuSettingsScoreMeter,
+    P::OsuSettingsCursor,
+    P::OsuSettingsMouse,
+    P::OsuSettingsTablet,
+    P::OsuSettingsMania,
+    P::OsuSettingsSort,
+    P::OsuSettingsGroup,
+    P::OsuSettingsAudio,
+    P::OsuSettingsBackground,
+    P::OsuSettingsKeybinds,
+    P::OsuSettingsVisual,
+    P::OsuSettingsSkin,
+]);
+pub(super) const SETTINGS_MASK: u64 = SETTINGS_VISIBILITY_MASK
+    | SETTINGS_VALUES_MASK
+    | mask(&[
+        P::OsuSettingsBassDensity,
+        P::OsuSettingsMode,
+        P::OsuSettingsLeaderboard,
+    ]);
+pub(super) const ROOM_MASK: u64 = mask(&[P::OsuRoom, P::OsuRankedPlay]);
+pub(super) const SETTINGS_ALL_MASK: u64 =
+    SETTINGS_MASK | ROOM_MASK | mask(&[P::OsuProfile, P::OsuInternalPaths]);
+pub(super) const TOURNEY_ANY_MASK: u64 = mask(&[P::OsuTourney, P::OsuTourneyAvailability]);
+pub(super) const SKIN_PATHS_MASK: u64 = mask(&[
+    P::OsuSkinBuiltin,
+    P::OsuSkinBase,
+    P::OsuSkinVariant,
+    P::OsuSkinFiles,
+]);
 
 #[derive(Clone, Copy)]
 pub(crate) struct Dirty(u64);
@@ -164,7 +256,14 @@ impl Dirty {
         let Some(previous) = previous else {
             return Self::ALL;
         };
-        if previous.generation != next.generation || previous.reset_epoch != next.reset_epoch {
+        let StateBundleSnapshot {
+            generation,
+            reset_epoch,
+            regular,
+            precise,
+            source: _,
+        } = previous;
+        if *generation != next.generation || *reset_epoch != next.reset_epoch {
             return Self::ALL;
         }
         let mut bits = 0u64;
@@ -174,39 +273,11 @@ impl Dirty {
         if tourney_agg_dirty {
             bits |= TOURNEY_AGG;
         }
-        if !Arc::ptr_eq(&previous.precise, &next.precise) {
-            bits |= precise_diff(&previous.precise, &next.precise);
+        if !Arc::ptr_eq(precise, &next.precise) {
+            bits |= precise_diff(precise, &next.precise);
         }
-        if !Arc::ptr_eq(&previous.regular, &next.regular) {
-            let a = &previous.regular;
-            let b = &next.regular;
-            if !f64_eq(a.bass_density.density, b.bass_density.density) {
-                bits |= BASS;
-            }
-            if a.room != b.room {
-                bits |= ROOM;
-            }
-            if a.ranked_play != b.ranked_play {
-                bits |= RANKED;
-            }
-            if a.user != b.user {
-                bits |= USER;
-            }
-            if a.lazer_multi_spectating != b.lazer_multi_spectating {
-                bits |= TOURNEY;
-            }
-            if !Arc::ptr_eq(&a.settings.values, &b.settings.values) && a.settings != b.settings {
-                bits |= SETTINGS;
-            }
-            bits |= global_diff(&a.global, &b.global);
-            bits |= beatmap_diff(&a.beatmap, &b.beatmap);
-            if !menu_eq(&a.menu, &b.menu) {
-                bits |= MENU;
-            }
-            if !result_eq(&a.result_screen, &b.result_screen) {
-                bits |= RESULT;
-            }
-            bits |= gameplay_diff(&a.gameplay, &b.gameplay);
+        if !Arc::ptr_eq(regular, &next.regular) {
+            bits |= regular_diff(regular, &next.regular);
         }
         Self(bits)
     }
@@ -220,6 +291,57 @@ impl Dirty {
     pub(crate) const fn intersects(self, mask: u64) -> bool {
         self.0 & mask != 0
     }
+}
+
+#[inline]
+fn regular_diff(a: &RegularState, b: &RegularState) -> u64 {
+    // Stable tournament state is published separately via the aggregate revision.
+    let RegularState {
+        global,
+        settings,
+        beatmap,
+        menu,
+        bass_density,
+        gameplay,
+        result_screen,
+        tourney: _,
+        user,
+        lazer_multi_spectating,
+        ranked_play,
+        room,
+    } = a;
+    let BassDensityState {
+        density,
+        current_audio_velocity: _,
+    } = bass_density;
+    let mut bits = 0;
+    if !f64_eq(*density, b.bass_density.density) {
+        bits |= BASS;
+    }
+    if *room != b.room {
+        bits |= ROOM;
+    }
+    if *ranked_play != b.ranked_play {
+        bits |= RANKED;
+    }
+    if *user != b.user {
+        bits |= USER;
+    }
+    if *lazer_multi_spectating != b.lazer_multi_spectating {
+        bits |= TOURNEY;
+    }
+    if *settings != b.settings {
+        bits |= SETTINGS;
+    }
+    bits |= global_diff(global, &b.global);
+    bits |= beatmap_diff(beatmap, &b.beatmap);
+    if !menu.projected_eq(&b.menu) {
+        bits |= MENU;
+    }
+    if !result_eq(result_screen, &b.result_screen) {
+        bits |= RESULT;
+    }
+    bits | gameplay_diff(gameplay, &b.gameplay)
 }
 
 #[inline]
@@ -253,22 +375,31 @@ fn opt_arc_ptr_eq<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
 
 #[inline]
 fn mods_eq(a: &CalculateMods, b: &CalculateMods) -> bool {
-    a.number == b.number
-        && f64_eq(a.rate, b.rate)
-        && a.checksum == b.checksum
-        && a.name == b.name
-        && a.array == b.array
+    let CalculateMods {
+        number,
+        rate,
+        checksum,
+        name,
+        array,
+    } = a;
+    *number == b.number
+        && f64_eq(*rate, b.rate)
+        && *checksum == b.checksum
+        && *name == b.name
+        && *array == b.array
 }
 
 #[inline]
 fn render_eq(a: Option<ClientRenderState>, b: Option<ClientRenderState>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(x), Some(y)) => {
-            x.spectating == y.spectating
-                && match (x.clock, y.clock) {
+        (Some(ClientRenderState { spectating, clock }), Some(y)) => {
+            spectating == y.spectating
+                && match (clock, y.clock) {
                     (None, None) => true,
-                    (Some(cx), Some(cy)) => cx.running == cy.running && f64_eq(cx.rate, cy.rate),
+                    (Some(PlaybackClock { running, rate }), Some(cy)) => {
+                        running == cy.running && f64_eq(rate, cy.rate)
+                    }
                     _ => false,
                 }
         }
@@ -280,60 +411,97 @@ fn render_eq(a: Option<ClientRenderState>, b: Option<ClientRenderState>) -> bool
 fn catcher_eq(a: Option<Catcher>, b: Option<Catcher>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(x), Some(y)) => x.dashing == y.dashing && x.x.to_bits() == y.x.to_bits(),
+        (Some(Catcher { dashing, x }), Some(y)) => {
+            dashing == y.dashing && x.to_bits() == y.x.to_bits()
+        }
         _ => false,
     }
 }
 
 fn keypresses_eq(a: &[KeypressButton], b: &[KeypressButton]) -> bool {
     a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            x.is_pressed == y.is_pressed
-                && x.count == y.count
-                && opt_f64_eq(x.pressed_at, y.pressed_at)
-                && opt_f64_eq(x.released_at, y.released_at)
-                && x.name == y.name
-        })
+        && a.iter().zip(b).all(
+            |(
+                KeypressButton {
+                    is_pressed,
+                    count,
+                    pressed_at,
+                    released_at,
+                    name,
+                },
+                y,
+            )| {
+                *is_pressed == y.is_pressed
+                    && *count == y.count
+                    && opt_f64_eq(*pressed_at, y.pressed_at)
+                    && opt_f64_eq(*released_at, y.released_at)
+                    && *name == y.name
+            },
+        )
 }
 
 fn precise_diff(a: &PreciseState, b: &PreciseState) -> u64 {
+    let PreciseState {
+        status,
+        play_time,
+        mode,
+        unstable_rate,
+        catcher,
+        key_overlay,
+        keypresses,
+        hit_errors,
+        total_hit_errors: _,
+        committed_hit_error_index: _,
+    } = a;
     let mut bits = 0u64;
-    if a.status != b.status {
+    if *status != b.status {
         bits |= STATUS;
     }
-    if !f64_eq(a.play_time, b.play_time) {
+    if !f64_eq(*play_time, b.play_time) {
         bits |= PRECISE_TIME;
     }
-    if a.mode != b.mode {
+    if *mode != b.mode {
         bits |= PRECISE_MODE;
     }
-    if !f64_eq(a.unstable_rate, b.unstable_rate) {
+    if !f64_eq(*unstable_rate, b.unstable_rate) {
         bits |= PRECISE_UR;
     }
-    if !catcher_eq(a.catcher, b.catcher) {
+    if !catcher_eq(*catcher, b.catcher) {
         bits |= PRECISE_CATCHER;
     }
-    if !Arc::ptr_eq(&a.key_overlay, &b.key_overlay) && a.key_overlay != b.key_overlay {
+    if !Arc::ptr_eq(key_overlay, &b.key_overlay) && *key_overlay != b.key_overlay {
         bits |= PRECISE_KEYS_OVERLAY;
     }
-    if !Arc::ptr_eq(&a.keypresses, &b.keypresses) && !keypresses_eq(&a.keypresses, &b.keypresses) {
+    if !Arc::ptr_eq(keypresses, &b.keypresses) && !keypresses_eq(keypresses, &b.keypresses) {
         bits |= PRECISE_KEYS_ALL;
     }
-    if !Arc::ptr_eq(&a.hit_errors, &b.hit_errors) {
-        if !f64_slice_eq(&a.hit_errors.all, &b.hit_errors.all)
-            || !f64_slice_eq(&a.hit_errors.press, &b.hit_errors.press)
-            || !f64_slice_eq(&a.hit_errors.release, &b.hit_errors.release)
+    if !Arc::ptr_eq(hit_errors, &b.hit_errors) {
+        let HitErrorArray {
+            all,
+            press,
+            release,
+            offsets,
+            key,
+        } = hit_errors.as_ref();
+        if !f64_slice_eq(all, &b.hit_errors.all)
+            || !f64_slice_eq(press, &b.hit_errors.press)
+            || !f64_slice_eq(release, &b.hit_errors.release)
         {
             bits |= PRECISE_HIT_ERRORS_MAIN;
         }
-        if !f64_slice_eq(&a.hit_errors.offsets, &b.hit_errors.offsets) {
+        if !f64_slice_eq(offsets, &b.hit_errors.offsets) {
             bits |= PRECISE_HIT_ERRORS_OFFSETS;
         }
-        let key_same = match (&a.hit_errors.key, &b.hit_errors.key) {
+        let key_same = match (key, &b.hit_errors.key) {
             (None, None) => true,
-            (Some(x), Some(y)) => {
-                f64_nested_eq(&x.press, &y.press) && f64_nested_eq(&x.release, &y.release)
-            }
+            (
+                Some(KeyHitErrors {
+                    press,
+                    release,
+                    press_columns: _,
+                }),
+                Some(y),
+            ) => f64_nested_eq(press, &y.press) && f64_nested_eq(release, &y.release),
             _ => false,
         };
         if !key_same {
@@ -344,32 +512,51 @@ fn precise_diff(a: &PreciseState, b: &PreciseState) -> u64 {
 }
 
 fn global_diff(a: &GlobalState, b: &GlobalState) -> u64 {
+    let GlobalState {
+        game_time,
+        play_clock,
+        paused,
+        is_watching_replay,
+        is_multi_spectating,
+        render,
+        menu_mods,
+        current_skin,
+        show_interface,
+        is_replay_ui_hidden,
+        chat_status,
+        game_folder,
+        songs_folder,
+        skin_folder,
+        status: _,
+        play_time: _,
+        memory_songs_folder: _,
+    } = a;
     let mut bits = 0u64;
-    if a.game_time != b.game_time
-        || !f64_eq(a.play_clock[0], b.play_clock[0])
-        || !f64_eq(a.play_clock[1], b.play_clock[1])
+    if *game_time != b.game_time
+        || !f64_eq(play_clock[0], b.play_clock[0])
+        || !f64_eq(play_clock[1], b.play_clock[1])
     {
         bits |= GLOBAL_CLOCK;
     }
-    if a.paused != b.paused
-        || a.is_watching_replay != b.is_watching_replay
-        || a.is_multi_spectating != b.is_multi_spectating
-        || !render_eq(a.render, b.render)
-        || !mods_eq(&a.menu_mods, &b.menu_mods)
+    if *paused != b.paused
+        || *is_watching_replay != b.is_watching_replay
+        || *is_multi_spectating != b.is_multi_spectating
+        || !render_eq(*render, b.render)
+        || !mods_eq(menu_mods, &b.menu_mods)
     {
         bits |= GLOBAL_PLAY;
     }
-    let skin_same = match (&a.current_skin, &b.current_skin) {
+    let skin_same = match (current_skin, &b.current_skin) {
         (None, None) => true,
         (Some(x), Some(y)) => Arc::ptr_eq(x, y) || x == y,
         _ => false,
     };
-    if a.show_interface != b.show_interface
-        || a.is_replay_ui_hidden != b.is_replay_ui_hidden
-        || a.chat_status != b.chat_status
-        || a.game_folder != b.game_folder
-        || a.songs_folder != b.songs_folder
-        || a.skin_folder != b.skin_folder
+    if *show_interface != b.show_interface
+        || *is_replay_ui_hidden != b.is_replay_ui_hidden
+        || *chat_status != b.chat_status
+        || *game_folder != b.game_folder
+        || *songs_folder != b.songs_folder
+        || *skin_folder != b.skin_folder
         || !skin_same
     {
         bits |= GLOBAL_UI_PATHS;
@@ -377,187 +564,289 @@ fn global_diff(a: &GlobalState, b: &GlobalState) -> u64 {
     bits
 }
 
-fn attrs_eq(a: &BeatmapPPState, b: &BeatmapPPState) -> bool {
-    match (&a.attributes, &b.attributes) {
+fn attrs_eq(a: &Option<ProgressiveAttributes>, b: &Option<ProgressiveAttributes>) -> bool {
+    match (a, b) {
         (None, None) => true,
-        (Some(x), Some(y)) => {
-            f64_eq(x.stars, y.stars)
-                && f64_eq(x.pp, y.pp)
-                && f64_eq(x.max_achieved, y.max_achieved)
-                && f64_eq(x.max_achievable, y.max_achievable)
-                && f64_eq(x.fc_pp, y.fc_pp)
-                && f64_eq(x.current.pp, y.current.pp)
-                && f64_eq(x.current.accuracy, y.current.accuracy)
-                && f64_eq(x.current.aim, y.current.aim)
-                && f64_eq(x.current.difficulty, y.current.difficulty)
-                && f64_eq(x.current.flashlight, y.current.flashlight)
-                && f64_eq(x.current.speed, y.current.speed)
-                && f64_eq(x.current.reading, y.current.reading)
-                && f64_eq(x.fc.pp, y.fc.pp)
-                && f64_eq(x.fc.accuracy, y.fc.accuracy)
-                && f64_eq(x.fc.aim, y.fc.aim)
-                && f64_eq(x.fc.difficulty, y.fc.difficulty)
-                && f64_eq(x.fc.flashlight, y.fc.flashlight)
-                && f64_eq(x.fc.speed, y.fc.speed)
-                && f64_eq(x.fc.reading, y.fc.reading)
+        (
+            Some(ProgressiveAttributes {
+                stars,
+                pp,
+                max_achieved,
+                max_achievable,
+                fc_pp,
+                current,
+                fc,
+            }),
+            Some(y),
+        ) => {
+            f64_eq(*stars, y.stars)
+                && f64_eq(*pp, y.pp)
+                && f64_eq(*max_achieved, y.max_achieved)
+                && f64_eq(*max_achievable, y.max_achievable)
+                && f64_eq(*fc_pp, y.fc_pp)
+                && perf_eq(current, &y.current)
+                && perf_eq(fc, &y.fc)
         }
         _ => false,
     }
 }
 
+fn perf_eq(a: &PerformanceAttributes, b: &PerformanceAttributes) -> bool {
+    let PerformanceAttributes {
+        pp,
+        accuracy,
+        aim,
+        difficulty,
+        flashlight,
+        speed,
+        reading,
+    } = a;
+    f64_eq(*pp, b.pp)
+        && f64_eq(*accuracy, b.accuracy)
+        && f64_eq(*aim, b.aim)
+        && f64_eq(*difficulty, b.difficulty)
+        && f64_eq(*flashlight, b.flashlight)
+        && f64_eq(*speed, b.speed)
+        && f64_eq(*reading, b.reading)
+}
+
 fn beatmap_diff(a: &BeatmapPPState, b: &BeatmapPPState) -> u64 {
+    let BeatmapPPState {
+        mode,
+        first_object_time,
+        parsed,
+        event_status,
+        attributes,
+        pp_acc,
+        graph,
+        checksum: _,
+        mods: _,
+        full_pp: _,
+        source_key: _,
+        graph_mp3_length: _,
+    } = a;
     let mut bits = 0u64;
-    if a.mode != b.mode
-        || a.first_object_time != b.first_object_time
-        || !opt_arc_ptr_eq(&a.parsed, &b.parsed)
+    if *mode != b.mode
+        || *first_object_time != b.first_object_time
+        || !opt_arc_ptr_eq(parsed, &b.parsed)
     {
         bits |= BEATMAP_PARSED;
     }
-    if a.event_status.kiai != b.event_status.kiai
-        || a.event_status.break_time != b.event_status.break_time
-        || !f64_eq(a.event_status.bpm, b.event_status.bpm)
+    let EventStatus {
+        kiai,
+        break_time,
+        bpm,
+    } = event_status;
+    if *kiai != b.event_status.kiai
+        || *break_time != b.event_status.break_time
+        || !f64_eq(*bpm, b.event_status.bpm)
     {
         bits |= BEATMAP_EVENT;
     }
-    if !attrs_eq(a, b) {
+    if !attrs_eq(attributes, &b.attributes) {
         bits |= BEATMAP_ATTRS;
     }
-    if a.pp_acc.len() != b.pp_acc.len()
-        || a.pp_acc
+    if pp_acc.len() != b.pp_acc.len()
+        || pp_acc
             .iter()
-            .zip(b.pp_acc.iter())
+            .zip(&b.pp_acc)
             .any(|((k1, v1), (k2, v2))| k1 != k2 || !f64_eq(*v1, *v2))
     {
         bits |= BEATMAP_PP_ACC;
     }
-    if !Arc::ptr_eq(&a.graph, &b.graph) && !strain_graph_eq(a, b) {
+    if !Arc::ptr_eq(graph, &b.graph) && !strain_graph_eq(graph, &b.graph) {
         bits |= BEATMAP_GRAPH;
     }
     bits
 }
 
-fn strain_graph_eq(a: &BeatmapPPState, b: &BeatmapPPState) -> bool {
-    let x = &a.graph;
-    let y = &b.graph;
-    f64_slice_eq(&x.primary, &y.primary)
-        && f64_slice_eq(&x.x_axis, &y.x_axis)
-        && x.series.len() == y.series.len()
-        && x.series
+fn strain_graph_eq(a: &StrainGraph, b: &StrainGraph) -> bool {
+    let StrainGraph {
+        primary,
+        x_axis,
+        series,
+    } = a;
+    f64_slice_eq(primary, &b.primary)
+        && f64_slice_eq(x_axis, &b.x_axis)
+        && series.len() == b.series.len()
+        && series
             .iter()
-            .zip(&y.series)
-            .all(|(sx, sy)| sx.name == sy.name && f64_slice_eq(&sx.data, &sy.data))
-}
-
-fn menu_eq(a: &MenuState, b: &MenuState) -> bool {
-    a.gamemode == b.gamemode
-        && a.map_id == b.map_id
-        && a.set_id == b.set_id
-        && opt_f64_eq(a.mp3_length, b.mp3_length)
-        && opt_f64_eq(a.ranked_status, b.ranked_status)
-        && a.checksum == b.checksum
-        && a.title == b.title
-        && a.title_original == b.title_original
-        && a.artist == b.artist
-        && a.artist_original == b.artist_original
-        && a.creator == b.creator
-        && a.difficulty == b.difficulty
-        && a.folder == b.folder
-        && a.filename == b.filename
-        && a.background_filename == b.background_filename
-        && a.audio_filename == b.audio_filename
+            .zip(&b.series)
+            .all(|(GraphSeries { name, data }, y)| *name == y.name && f64_slice_eq(data, &y.data))
 }
 
 fn result_eq(a: &ResultScreenState, b: &ResultScreenState) -> bool {
-    let x = &a.raw;
+    let ResultScreenState {
+        raw,
+        pp,
+        fc_pp,
+        grade,
+        previous_beatmap: _,
+    } = a;
+    let ResultScreen {
+        mode,
+        max_combo,
+        online_id,
+        score,
+        accuracy,
+        player_name,
+        date,
+        statistics,
+        mods,
+        maximum_statistics: _,
+    } = raw;
     let y = &b.raw;
-    x.mode == y.mode
-        && x.max_combo == y.max_combo
-        && f64_eq(x.online_id, y.online_id)
-        && f64_eq(x.score, y.score)
-        && f64_eq(x.accuracy, y.accuracy)
-        && f64_eq(a.pp, b.pp)
-        && f64_eq(a.fc_pp, b.fc_pp)
-        && a.grade == b.grade
-        && x.player_name == y.player_name
-        && x.date == y.date
-        && x.statistics == y.statistics
-        && mods_eq(&x.mods, &y.mods)
+    *mode == y.mode
+        && *max_combo == y.max_combo
+        && f64_eq(*online_id, y.online_id)
+        && f64_eq(*score, y.score)
+        && f64_eq(*accuracy, y.accuracy)
+        && f64_eq(*pp, b.pp)
+        && f64_eq(*fc_pp, b.fc_pp)
+        && *grade == b.grade
+        && *player_name == y.player_name
+        && *date == y.date
+        && *statistics == y.statistics
+        && mods_eq(mods, &y.mods)
 }
 
 fn lb_player_state_eq(a: &LeaderboardPlayerState, b: &LeaderboardPlayerState) -> bool {
-    a.combo == b.combo
-        && a.max_combo == b.max_combo
-        && a.team == b.team
-        && a.position == b.position
-        && a.is_passing == b.is_passing
-        && f64_eq(a.score, b.score)
-        && a.name == b.name
-        && a.statistics == b.statistics
-        && mods_eq(&a.mods, &b.mods)
+    let LeaderboardPlayerState {
+        combo,
+        max_combo,
+        team,
+        position,
+        is_passing,
+        score,
+        name,
+        statistics,
+        mods,
+        user_id: _,
+        accuracy: _,
+    } = a;
+    *combo == b.combo
+        && *max_combo == b.max_combo
+        && *team == b.team
+        && *position == b.position
+        && *is_passing == b.is_passing
+        && f64_eq(*score, b.score)
+        && *name == b.name
+        && *statistics == b.statistics
+        && mods_eq(mods, &b.mods)
 }
 
 fn lb_scores_eq(a: &[LeaderboardPlayer], b: &[LeaderboardPlayer]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| {
-            x.is_passing == y.is_passing
-                && x.position == y.position
-                && x.team == y.team
-                && x.user_id == y.user_id
-                && x.combo == y.combo
-                && x.max_combo == y.max_combo
-                && f64_eq(x.score, y.score)
-                && f64_eq(x.accuracy, y.accuracy)
-                && x.name == y.name
-                && x.statistics == y.statistics
-                && mods_eq(&x.mods, &y.mods)
+            let LeaderboardPlayer {
+                is_passing,
+                position,
+                team,
+                user_id,
+                combo,
+                max_combo,
+                score,
+                accuracy,
+                name,
+                statistics,
+                mods,
+            } = x;
+            *is_passing == y.is_passing
+                && *position == y.position
+                && *team == y.team
+                && *user_id == y.user_id
+                && *combo == y.combo
+                && *max_combo == y.max_combo
+                && f64_eq(*score, y.score)
+                && f64_eq(*accuracy, y.accuracy)
+                && *name == y.name
+                && *statistics == y.statistics
+                && mods_eq(mods, &y.mods)
         })
 }
 
 fn gameplay_diff(a: &GameplayState, b: &GameplayState) -> u64 {
+    let GameplayState {
+        score,
+        combo,
+        max_combo,
+        accuracy,
+        player_hp,
+        player_hp_smooth,
+        slider_breaks,
+        statistics,
+        retries,
+        failed,
+        player_name,
+        mode,
+        mods,
+        grade_current,
+        grade_expected,
+        unstable_rate,
+        leaderboard_visible,
+        leaderboard_player,
+        leaderboard_scores,
+        is_default_state: _,
+        is_key_overlay_default_state: _,
+        keypress_mode: _,
+        maximum_statistics: _,
+        combo_previous: _,
+        hit_miss_previous: _,
+        key_overlay: _,
+        keypresses: _,
+        keypress_identity_mode: _,
+        hit_errors: _,
+        catcher: _,
+        total_hit_errors: _,
+        total_hit_error_squares: _,
+        previous_hit_error_index: _,
+        previous_play_time: _,
+        calculated: _,
+    } = a;
     let mut bits = 0u64;
-    if !f64_eq(a.score, b.score) {
+    if !f64_eq(*score, b.score) {
         bits |= GP_SCORE;
     }
-    if a.combo != b.combo || a.max_combo != b.max_combo {
+    if *combo != b.combo || *max_combo != b.max_combo {
         bits |= GP_COMBO;
     }
-    if !f64_eq(a.accuracy, b.accuracy) {
+    if !f64_eq(*accuracy, b.accuracy) {
         bits |= GP_ACCURACY;
     }
-    if !f64_eq(a.player_hp, b.player_hp) || !f64_eq(a.player_hp_smooth, b.player_hp_smooth) {
+    if !f64_eq(*player_hp, b.player_hp) || !f64_eq(*player_hp_smooth, b.player_hp_smooth) {
         bits |= GP_HEALTH;
     }
-    if a.slider_breaks != b.slider_breaks || a.statistics != b.statistics {
+    if *slider_breaks != b.slider_breaks || *statistics != b.statistics {
         bits |= GP_JUDGEMENTS;
     }
-    if a.retries != b.retries {
+    if *retries != b.retries {
         bits |= GP_RETRIES;
     }
-    if a.failed != b.failed {
+    if *failed != b.failed {
         bits |= GP_FAILED;
     }
-    if a.player_name != b.player_name {
+    if *player_name != b.player_name {
         bits |= GP_PLAYER_NAME;
     }
-    if a.mode != b.mode {
+    if *mode != b.mode {
         bits |= GP_MODE;
     }
-    if !mods_eq(&a.mods, &b.mods) {
+    if !mods_eq(mods, &b.mods) {
         bits |= GP_MODS;
     }
-    if a.grade_current != b.grade_current || a.grade_expected != b.grade_expected {
+    if *grade_current != b.grade_current || *grade_expected != b.grade_expected {
         bits |= GP_RANK;
     }
-    if !f64_eq(a.unstable_rate, b.unstable_rate) {
+    if !f64_eq(*unstable_rate, b.unstable_rate) {
         bits |= GP_UR;
     }
-    if a.leaderboard_visible != b.leaderboard_visible {
+    if *leaderboard_visible != b.leaderboard_visible {
         bits |= GP_LB_VISIBLE;
     }
-    if !lb_player_state_eq(&a.leaderboard_player, &b.leaderboard_player) {
+    if !lb_player_state_eq(leaderboard_player, &b.leaderboard_player) {
         bits |= GP_LB_PLAYER;
     }
-    if !lb_scores_eq(&a.leaderboard_scores, &b.leaderboard_scores) {
+    if !lb_scores_eq(leaderboard_scores, &b.leaderboard_scores) {
         bits |= GP_LB_SCORES;
     }
     bits
@@ -672,121 +961,5 @@ pub(super) const fn dependencies(p: P) -> u64 {
 mod group_cost;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::project::{DiffSink, LastValues, ProjectionSink, o5_tests};
-    use vosu_osu_model::memory::Catcher;
-    use vosu_plugin_api::PublishBatchWriter;
-
-    #[test]
-    fn untouched_groups_never_invoke_the_encoder() {
-        let initial = o5_tests::sample();
-        let mut next = initial.clone();
-        Arc::make_mut(&mut next.regular).menu.title = Some("changed".into());
-        let dirty = Dirty::between(Some(&initial), &next);
-        assert!(dirty.contains(P::ChartTitle));
-        assert!(!dirty.contains(P::OsuBeatmapStats));
-        assert!(!dirty.contains(P::OsuProfile));
-        assert!(!dirty.contains(P::OsuKeysAll));
-        assert!(!dirty.contains(P::OsuSettingsResolution));
-        let mut last = LastValues::default();
-        let mut writer = PublishBatchWriter::new();
-        writer.begin(10);
-        let mut sink = DiffSink::filtered(&mut last, &mut writer, dirty);
-        let mut called = false;
-        sink.put_cbor(P::OsuBeatmapStats, &mut |_| called = true);
-        assert!(!called, "unchanged groups must not encode before diffing");
-        sink.put_cbor(P::ChartTitle, &mut |out| {
-            called = true;
-            out.push(0xf6);
-        });
-        assert!(called, "changed groups must reach their encoder");
-    }
-
-    #[test]
-    fn fine_grained_score_and_precise_time_isolate_unrelated_encoders() {
-        let initial = o5_tests::sample();
-
-        let mut score_next = initial.clone();
-        Arc::make_mut(&mut score_next.regular).gameplay.score = 42.0;
-        let dirty = Dirty::between(Some(&initial), &score_next);
-        assert!(dirty.contains(P::PlayScore));
-        assert!(dirty.contains(P::OsuPlayScore));
-        assert!(!dirty.contains(P::OsuResult));
-        assert!(!dirty.contains(P::OsuTourney));
-        assert!(!dirty.contains(P::OsuPlayCombo));
-        assert!(!dirty.contains(P::OsuPlayJudgements));
-        assert!(!dirty.contains(P::OsuPlayStatistics));
-        assert!(!dirty.contains(P::OsuLeaderboard));
-        assert!(!dirty.contains(P::OsuSessionFocused));
-
-        let mut time_next = initial.clone();
-        Arc::make_mut(&mut time_next.precise).play_time = 123.5;
-        let dirty = Dirty::between(Some(&initial), &time_next);
-        assert!(dirty.contains(P::OsuBeatmapTimeLive));
-        assert!(dirty.contains(P::PlayProgress));
-        assert!(!dirty.contains(P::OsuKeysAll));
-        assert!(!dirty.contains(P::OsuKeysOverlay));
-        assert!(!dirty.contains(P::OsuPlayHitErrors));
-        assert!(!dirty.contains(P::OsuPlayCatcher));
-        assert!(!dirty.contains(P::OsuTourney));
-        assert!(!dirty.contains(P::OsuSessionFocused));
-    }
-
-    #[test]
-    fn float_sign_bit_result_catcher_and_session_flags_mark_exact_targets() {
-        let initial = o5_tests::sample();
-
-        // Negative zero vs positive zero must be detected for DiffSink bitwise parity.
-        let mut neg_zero = initial.clone();
-        Arc::make_mut(&mut neg_zero.regular).gameplay.accuracy = -0.0;
-        let mut pos_zero = initial.clone();
-        Arc::make_mut(&mut pos_zero.regular).gameplay.accuracy = 0.0;
-        let dirty = Dirty::between(Some(&pos_zero), &neg_zero);
-        assert!(dirty.contains(P::OsuPlayAccuracyPercent));
-        assert!(dirty.contains(P::PlayAccuracy));
-        assert!(!dirty.contains(P::OsuPlayScore));
-
-        // Result screen changes mark OsuResult and dependent cross-lane pointers.
-        let mut res_next = initial.clone();
-        Arc::make_mut(&mut res_next.regular).result_screen.pp = 512.25;
-        let dirty = Dirty::between(Some(&initial), &res_next);
-        assert!(dirty.contains(P::OsuResult));
-        assert!(!dirty.contains(P::OsuPlayScore));
-
-        // Catcher change marks only OsuPlayCatcher.
-        let mut catcher_next = initial.clone();
-        Arc::make_mut(&mut catcher_next.precise).catcher = Some(Catcher {
-            x: 10.0,
-            dashing: false,
-        });
-        let dirty = Dirty::between(Some(&initial), &catcher_next);
-        assert!(dirty.contains(P::OsuPlayCatcher));
-        assert!(!dirty.contains(P::OsuBeatmapTimeLive));
-        assert!(!dirty.contains(P::OsuPlayHitErrors));
-
-        // Explicit session/tournament flags mark only their respective targets.
-        let dirty = Dirty::between_with_session(Some(&initial), &initial, true, false);
-        assert!(dirty.contains(P::OsuSessionFocused));
-        assert!(!dirty.contains(P::OsuTourney));
-
-        let dirty = Dirty::between_with_session(Some(&initial), &initial, false, true);
-        assert!(dirty.contains(P::OsuTourney));
-        assert!(dirty.contains(P::OsuTourneyAvailability));
-        assert!(!dirty.contains(P::OsuSessionFocused));
-
-        // Distinct Arc instances with equal empty StrainGraphs do not trigger graph encoding.
-        let mut same_graph = initial.clone();
-        Arc::make_mut(&mut same_graph.regular).beatmap.graph =
-            Arc::new((*initial.regular.beatmap.graph).clone());
-        let dirty = Dirty::between(Some(&initial), &same_graph);
-        assert!(!dirty.contains(P::OsuPerformanceGraph));
-
-        let mut diff_graph = initial.clone();
-        Arc::make_mut(&mut Arc::make_mut(&mut diff_graph.regular).beatmap.graph)
-            .primary
-            .push(1.0);
-        let dirty = Dirty::between(Some(&initial), &diff_graph);
-        assert!(dirty.contains(P::OsuPerformanceGraph));
-    }
-}
+#[path = "tests/dirty_equivalence.rs"]
+mod tests;
