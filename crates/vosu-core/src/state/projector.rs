@@ -80,23 +80,22 @@ impl InternalGrant {
     /// (used by [`whole_namespace_requirement_does_not_grant_internal`]-
     /// style callers that already resolved a selector to tokens).
     fn fully_grants<T: AsRef<str>>(&self, path: &[T]) -> bool {
-        self.subtrees
-            .iter()
-            .any(|g| slice_prefix(g.tokens(), path))
+        self.subtrees.iter().any(|g| slice_prefix(g.tokens(), path))
     }
 
     /// Whether some granted subtree is at or below `path` (so a deeper
     /// descendant may still be visible even though `path` itself isn't).
     fn has_granted_descendant<T: AsRef<str>>(&self, path: &[T]) -> bool {
-        self.subtrees
-            .iter()
-            .any(|g| slice_prefix(path, g.tokens()))
+        self.subtrees.iter().any(|g| slice_prefix(path, g.tokens()))
     }
 }
 
 #[inline]
 fn slice_prefix<A: AsRef<str>, B: AsRef<str>>(a: &[A], b: &[B]) -> bool {
-    a.len() <= b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.as_ref() == y.as_ref())
+    a.len() <= b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| x.as_ref() == y.as_ref())
 }
 
 /// Resolves an [`Audience`] to the grant it reads `internal` through: `None`
