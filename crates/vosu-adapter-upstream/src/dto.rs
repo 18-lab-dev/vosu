@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use vosu_osu_model::{memory::RankedPlay, states::CalculateMods};
+mod project;
 mod settings;
 
 pub use settings::*;

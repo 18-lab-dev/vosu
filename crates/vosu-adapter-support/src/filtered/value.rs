@@ -59,18 +59,65 @@ pub(super) fn encode_root<'v>(
 /// Writes `text` as a JSON string, escaped exactly as serde_json escapes it.
 /// Text that needs no escaping, as almost every key and value does, is copied
 /// between quotes directly.
-fn write_string(bytes: &mut Vec<u8>, text: &str) -> io::Result<()> {
-    if text
-        .bytes()
-        .all(|byte| byte >= 0x20 && byte != b'"' && byte != b'\\')
+#[inline]
+pub(super) fn write_json_str(bytes: &mut Vec<u8>, text: &str) {
+    let raw = text.as_bytes();
+    if raw
+        .iter()
+        .all(|&byte| byte >= 0x20 && byte != b'"' && byte != b'\\')
     {
-        bytes.reserve(text.len() + 2);
+        bytes.reserve(raw.len() + 2);
         bytes.push(b'"');
-        bytes.extend_from_slice(text.as_bytes());
+        bytes.extend_from_slice(raw);
         bytes.push(b'"');
-        return Ok(());
+    } else {
+        write_json_str_escaped(bytes, raw);
     }
-    Ok(serde_json::to_writer(bytes, text)?)
+}
+
+#[cold]
+#[inline(never)]
+fn write_json_str_escaped(output: &mut Vec<u8>, bytes: &[u8]) {
+    output.reserve(bytes.len() + 4);
+    output.push(b'"');
+    let mut start = 0;
+    for (index, &byte) in bytes.iter().enumerate() {
+        let escape: &[u8] = match byte {
+            b'"' => b"\\\"",
+            b'\\' => b"\\\\",
+            0x08 => b"\\b",
+            0x0c => b"\\f",
+            b'\n' => b"\\n",
+            b'\r' => b"\\r",
+            b'\t' => b"\\t",
+            0x00..=0x1f => {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                output.extend_from_slice(&bytes[start..index]);
+                output.extend_from_slice(&[
+                    b'\\',
+                    b'u',
+                    b'0',
+                    b'0',
+                    HEX[usize::from(byte >> 4)],
+                    HEX[usize::from(byte & 0xf)],
+                ]);
+                start = index + 1;
+                continue;
+            }
+            _ => continue,
+        };
+        output.extend_from_slice(&bytes[start..index]);
+        output.extend_from_slice(escape);
+        start = index + 1;
+    }
+    output.extend_from_slice(&bytes[start..]);
+    output.push(b'"');
+}
+
+#[inline]
+fn write_string(bytes: &mut Vec<u8>, text: &str) -> io::Result<()> {
+    write_json_str(bytes, text);
+    Ok(())
 }
 
 /// A property `write_projection` emits: written whole, or projected through
@@ -106,7 +153,7 @@ impl Projected<'_, '_> {
 }
 
 /// Up to this many filters are checked for writing in their own order.
-const IN_ORDER_FILTERS: usize = 8;
+const IN_ORDER_FILTERS: usize = 16;
 
 pub(super) fn filter_field(filter: &Filter) -> &str {
     let (Filter::Field(field) | Filter::Nested { field, .. }) = filter;
@@ -116,7 +163,8 @@ pub(super) fn filter_field(filter: &Filter) -> &str {
 /// Whether the projection through `filters` emits its properties in filter
 /// order: no field repeats, and no array-index key has to move ahead of
 /// another property.
-fn in_filter_order(filters: &[Filter]) -> bool {
+#[inline]
+pub(super) fn in_filter_order(filters: &[Filter]) -> bool {
     match filters {
         [] | [_] => true,
         _ if filters.len() > IN_ORDER_FILTERS => false,
@@ -304,7 +352,8 @@ const MAX_PLAIN_INTEGER: f64 = 9_007_199_254_740_992.0;
 
 /// Writes the decimal digits of `magnitude`, preceded by `-` when
 /// `negative`.
-fn write_integer(bytes: &mut Vec<u8>, negative: bool, mut magnitude: u64) {
+#[inline]
+pub(super) fn write_integer(bytes: &mut Vec<u8>, negative: bool, mut magnitude: u64) {
     let mut digits = [0; 20];
     let mut start = digits.len();
     loop {
@@ -375,15 +424,27 @@ pub fn javascript_property_ref<'v>(
 
 /// The array index `key` names: the canonical decimal form of an integer
 /// below 2^32 - 1, so no sign, leading zero or other spelling.
+#[inline]
 pub fn javascript_array_index(key: &str) -> Option<u32> {
-    if key.is_empty()
-        || (key.len() > 1 && key.starts_with('0'))
-        || !key.bytes().all(|byte| byte.is_ascii_digit())
-    {
+    let bytes = key.as_bytes();
+    let &first = bytes.first()?;
+    if !first.is_ascii_digit() {
         return None;
     }
-    let index = key.parse::<u32>().ok()?;
-    (index != u32::MAX).then_some(index)
+    if bytes.len() == 1 {
+        return Some(u32::from(first - b'0'));
+    }
+    if first == b'0' || bytes.len() > 10 {
+        return None;
+    }
+    let mut value = u64::from(first - b'0');
+    for &byte in &bytes[1..] {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + u64::from(byte - b'0');
+    }
+    (value < u64::from(u32::MAX)).then_some(value as u32)
 }
 
 pub fn encode_javascript_json(value: &ProjectionValue) -> Result<Bytes, serde_json::Error> {

@@ -1,7 +1,7 @@
 //! Unmounted upstream providers. The hub owns capture/encoding caches and leases.
 use bytes::Bytes;
 use std::sync::{Arc, OnceLock};
-use vosu_adapter_support::filtered::{SharedDocument, selects_path};
+use vosu_adapter_support::filtered::{project_to_bytes, selects_path};
 use vosu_plugin_api::Selector;
 use vosu_surface::filter::Filter;
 use vosu_surface::{
@@ -59,8 +59,7 @@ impl ProjectionView<Filter, Bytes> for RegularSnapshot {
             let response = self.response.get_or_init(|| {
                 crate::regular::decode_response_only(&self.capture).map_err(|e| e.to_string())
             });
-            SharedDocument::new(response.as_ref().map_err(Clone::clone)?)
-                .encode(filters)
+            project_to_bytes(response.as_ref().map_err(Clone::clone)?, filters)
                 .map_err(|e| e.to_string())
         }
     }
@@ -70,9 +69,7 @@ impl ProjectionView<Filter, Bytes> for crate::regular::View {
         if filters.is_empty() {
             crate::regular::encode(self).map_err(|e| e.to_string())
         } else {
-            crate::regular::filtered(self)
-                .encode(filters)
-                .map_err(|e| e.to_string())
+            project_to_bytes(self.response(), filters).map_err(|e| e.to_string())
         }
     }
 }
@@ -130,8 +127,7 @@ impl ProjectionView<Filter, Bytes> for PreciseSnapshot {
             let response = self.response.get_or_init(|| {
                 crate::precise::decode_response_only(&self.capture).map_err(|e| e.to_string())
             });
-            SharedDocument::new(response.as_ref().map_err(Clone::clone)?)
-                .encode(filters)
+            project_to_bytes(response.as_ref().map_err(Clone::clone)?, filters)
                 .map_err(|e| e.to_string())
         }
     }
@@ -141,9 +137,7 @@ impl ProjectionView<Filter, Bytes> for crate::precise::View {
         if filters.is_empty() {
             crate::precise::encode(self).map_err(|e| e.to_string())
         } else {
-            crate::precise::filtered(self)
-                .encode(filters)
-                .map_err(|e| e.to_string())
+            project_to_bytes(self.response(), filters).map_err(|e| e.to_string())
         }
     }
 }

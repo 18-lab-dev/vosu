@@ -1,7 +1,7 @@
 //! Unmounted gosuMemory projection and selector-derived sampling demand.
 use bytes::Bytes;
 use std::sync::{Arc, OnceLock};
-use vosu_adapter_support::filtered::{SharedDocument, selects_path};
+use vosu_adapter_support::filtered::{project_to_bytes, selects_path};
 use vosu_plugin_api::Selector;
 use vosu_surface::filter::Filter;
 use vosu_surface::{
@@ -63,8 +63,7 @@ impl ProjectionView<Filter, Bytes> for Snapshot {
             let response = self
                 .response
                 .get_or_init(|| crate::build(&self.view).map_err(|e| e.to_string()));
-            SharedDocument::new(response.as_ref().map_err(Clone::clone)?)
-                .encode(filters)
+            project_to_bytes(response.as_ref().map_err(Clone::clone)?, filters)
                 .map_err(|e| e.to_string())
         }
     }

@@ -373,3 +373,47 @@ fn null_overlay_slots_use_legacy_empty_record_but_absent_and_errors_are_not_read
         .collect();
     assert_eq!(view::View::decode(capture).unwrap_err(), Error::NotReady);
 }
+
+#[test]
+fn direct_project_matches_shared_document_across_full_response() {
+    use vosu_adapter_support::filtered::{SharedDocument, project_to_bytes};
+    use vosu_surface::filter::Filter;
+
+    let view = view::View::decode(fixture()).unwrap();
+    let response = crate::build(&view, None).unwrap();
+    let filter_sets = [
+        vec![
+            Filter::Field("osuIsRunning".into()),
+            Filter::Field("mapArtistTitle".into()),
+            Filter::Field("mapStrains".into()),
+            Filter::Field("mapBreaks".into()),
+            Filter::Field("mapTimingPoints".into()),
+            Filter::Field("hitErrors".into()),
+            Filter::Field("keyOverlay".into()),
+            Filter::Field("leaderBoardPlayers".into()),
+            Filter::Field("osu_SSPP".into()),
+            Filter::Field("test".into()),
+        ],
+        vec![
+            Filter::Nested {
+                field: "hitErrors".into(),
+                keys: vec![
+                    Filter::Field("length".into()),
+                    Filter::Field("1".into()),
+                    Filter::Field("0".into()),
+                ],
+            },
+            Filter::Nested {
+                field: "mapArtistTitle".into(),
+                keys: vec![Filter::Field("length".into()), Filter::Field("0".into())],
+            },
+            Filter::Field("banchoUsername".into()),
+            Filter::Field("missingField".into()),
+        ],
+    ];
+    for filters in &filter_sets {
+        let expected = SharedDocument::new(&response).encode(filters).unwrap();
+        let actual = project_to_bytes(&response, filters).unwrap();
+        assert_eq!(actual, expected);
+    }
+}

@@ -96,3 +96,103 @@ fn direct_dto_numbers_match_filtered_serialization() {
         expected
     );
 }
+
+#[test]
+fn direct_project_matches_shared_document_on_edge_cases() {
+    #[derive(Serialize)]
+    struct Sample {
+        null_val: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        opt_absent: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        opt_nullable: Option<Option<i64>>,
+        nan_val: f64,
+        text: String,
+        nums: Vec<f64>,
+    }
+
+    crate::impl_project_struct!(Sample, |s| {
+        "null_val" => s.null_val,
+        opt "opt_absent" => s.opt_absent,
+        opt "opt_nullable" => s.opt_nullable,
+        "nan_val" => s.nan_val,
+        "text" => s.text,
+        "nums" => s.nums,
+    });
+
+    let doc = Sample {
+        null_val: None,
+        opt_absent: None,
+        opt_nullable: Some(None),
+        nan_val: f64::NAN,
+        text: "a🎵é\"\\\n".into(),
+        nums: vec![0.0, -0.0, 1.25, f64::INFINITY, -42.0],
+    };
+    let filter_sets = vec![
+        vec![
+            Filter::Field("null_val".into()),
+            Filter::Nested {
+                field: "null_val".into(),
+                keys: vec![],
+            },
+            Filter::Field("opt_absent".into()),
+            Filter::Field("opt_nullable".into()),
+            Filter::Nested {
+                field: "opt_nullable".into(),
+                keys: vec![],
+            },
+        ],
+        vec![
+            Filter::Nested {
+                field: "null_val".into(),
+                keys: vec![],
+            },
+            Filter::Field("null_val".into()),
+            Filter::Nested {
+                field: "nan_val".into(),
+                keys: vec![Filter::Field("x".into())],
+            },
+            Filter::Field("nan_val".into()),
+        ],
+        vec![Filter::Nested {
+            field: "nan_val".into(),
+            keys: vec![Filter::Field("x".into())],
+        }],
+        vec![Filter::Nested {
+            field: "text".into(),
+            keys: vec![
+                Filter::Field("length".into()),
+                Filter::Field("2".into()),
+                Filter::Field("0".into()),
+                Filter::Field("1".into()),
+                Filter::Field("3".into()),
+                Filter::Field("5".into()),
+                Filter::Field("99".into()),
+            ],
+        }],
+        vec![
+            Filter::Nested {
+                field: "nums".into(),
+                keys: vec![
+                    Filter::Field("length".into()),
+                    Filter::Field("3".into()),
+                    Filter::Field("1".into()),
+                    Filter::Field("0".into()),
+                ],
+            },
+            Filter::Field("nums".into()),
+        ],
+        vec![
+            Filter::Field("nums".into()),
+            Filter::Nested {
+                field: "nums".into(),
+                keys: vec![Filter::Field("2".into())],
+            },
+        ],
+    ];
+    for filters in &filter_sets {
+        let expected = SharedDocument::new(&doc).encode(filters).unwrap();
+        let actual = project_to_bytes(&doc, filters).unwrap();
+        assert_eq!(actual, expected, "filters={filters:?}");
+    }
+}

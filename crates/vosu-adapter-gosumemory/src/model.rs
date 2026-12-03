@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+mod project;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BeatmapStrainSeries<V = Vec<f64>> {
     pub name: String,

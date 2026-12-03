@@ -327,3 +327,56 @@ fn absent_profile_emits_empty_object_not_fabricated_user() {
     equivalent(&v);
     assert_eq!(wire(&v)["userProfile"], json!({}));
 }
+#[test]
+fn direct_project_matches_shared_document_across_full_response() {
+    use vosu_adapter_support::filtered::{SharedDocument, project_to_bytes};
+    use vosu_surface::filter::Filter;
+
+    let v = decoded(&document(), "stable");
+    let response = crate::build(&v).unwrap();
+    let filter_sets = [
+        vec![
+            Filter::Field("client".into()),
+            Filter::Field("settings".into()),
+            Filter::Field("menu".into()),
+            Filter::Field("gameplay".into()),
+            Filter::Field("resultsScreen".into()),
+            Filter::Field("userProfile".into()),
+            Filter::Field("tourney".into()),
+        ],
+        vec![
+            Filter::Nested {
+                field: "gameplay".into(),
+                keys: vec![
+                    Filter::Field("score".into()),
+                    Filter::Nested {
+                        field: "hits".into(),
+                        keys: vec![
+                            Filter::Field("300".into()),
+                            Filter::Field("0".into()),
+                            Filter::Nested {
+                                field: "hitErrorArray".into(),
+                                keys: vec![
+                                    Filter::Field("length".into()),
+                                    Filter::Field("0".into()),
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+            Filter::Nested {
+                field: "menu".into(),
+                keys: vec![Filter::Nested {
+                    field: "pp".into(),
+                    keys: vec![Filter::Field("100".into()), Filter::Field("95".into())],
+                }],
+            },
+        ],
+    ];
+    for filters in &filter_sets {
+        let expected = SharedDocument::new(&response).encode(filters).unwrap();
+        let actual = project_to_bytes(&response, filters).unwrap();
+        assert_eq!(actual, expected);
+    }
+}

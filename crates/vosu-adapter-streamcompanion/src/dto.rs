@@ -1,6 +1,8 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+mod project;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MapBreak {
     #[serde(rename = "startTime")]
