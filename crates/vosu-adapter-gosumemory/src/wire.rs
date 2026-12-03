@@ -1,7 +1,12 @@
 //! Direct writer: histories and strings stay borrowed from the immutable view.
+mod direct;
+mod direct_tourney;
+mod parse;
+pub(crate) use direct::encode_capture;
+
 use crate::view;
 use crate::{
-    Error, View, game_folder, helpers::joined_path, legacy_hits, skin_folder, songs_folder,
+    Error, View, game_folder, helpers::push_joined_path, legacy_hits, skin_folder, songs_folder,
 };
 use std::io;
 use vosu_adapter_support::json::{JsNumberSlice, Wire, With, wire_object};
@@ -64,7 +69,14 @@ fn document(out: &mut Vec<u8>, v: &View) -> io::Result<()> {
                         }); Ok(())
                     }),
                     "path": {
-                        "full": joined_path(paths.and_then(|p| p.beatmap_folder.as_deref()).unwrap_or(""), paths.and_then(|p| p.background.as_deref()).unwrap_or("")),
+                        "full": With(|out: &mut Vec<u8>| {
+                            push_joined_path(
+                                out,
+                                paths.and_then(|p| p.beatmap_folder.as_deref()).unwrap_or(""),
+                                paths.and_then(|p| p.background.as_deref()).unwrap_or(""),
+                            );
+                            Ok(())
+                        }),
                         "folder"?: paths.and_then(|p| p.beatmap_folder.as_ref()), "file"?: paths.and_then(|p| p.beatmap_file.as_ref()),
                         "bg"?: paths.and_then(|p| p.background.as_ref()), "audio"?: paths.and_then(|p| p.audio.as_ref()),
                     },

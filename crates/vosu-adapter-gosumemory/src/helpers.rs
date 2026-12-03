@@ -1,5 +1,50 @@
+use vosu_adapter_support::json::{push_str, write_str_content};
+
 pub(super) fn joined_path(folder: &str, background: &str) -> String {
     join_node_path(folder, background, std::path::MAIN_SEPARATOR)
+}
+
+#[inline]
+fn is_simple_segment(segment: &str, separator: char) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && !segment
+            .bytes()
+            .any(|b| b == b'/' || b == b'\\' || (separator == '\\' && b == b':'))
+}
+
+/// Writes `joined_path(folder, background)` as a JSON string directly into `out`
+/// without allocating on simple relative segments.
+#[inline]
+pub(super) fn push_joined_path(out: &mut Vec<u8>, folder: &str, background: &str) {
+    let separator = std::path::MAIN_SEPARATOR;
+    if folder.is_empty() && background.is_empty() {
+        out.extend_from_slice(b"\".\"");
+        return;
+    }
+    if folder.is_empty() && is_simple_segment(background, separator) {
+        push_str(out, background);
+        return;
+    }
+    if background.is_empty() && is_simple_segment(folder, separator) {
+        push_str(out, folder);
+        return;
+    }
+    if is_simple_segment(folder, separator) && is_simple_segment(background, separator) {
+        out.push(b'"');
+        write_str_content(out, folder);
+        if separator == '\\' {
+            out.extend_from_slice(b"\\\\");
+        } else {
+            out.push(separator as u8);
+        }
+        write_str_content(out, background);
+        out.push(b'"');
+        return;
+    }
+    let fallback = join_node_path(folder, background, separator);
+    push_str(out, &fallback);
 }
 
 pub(super) fn join_node_path(folder: &str, background: &str, separator: char) -> String {

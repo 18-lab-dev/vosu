@@ -217,6 +217,11 @@ fn build_with<'a, V: From<&'a [f64]>>(v: &'a View) -> Result<Response<V>, Error>
 pub fn encode(v: &View) -> Result<Bytes, Error> {
     wire::encode(v).map(Bytes::from)
 }
+pub(crate) fn encode_capture(
+    capture: &vosu_surface::state::CapturedSelection,
+) -> Result<Bytes, Error> {
+    wire::encode_capture(capture).map(Bytes::from)
+}
 fn mods(m: &view::Mods) -> SelectedMods {
     SelectedMods {
         num: m.number,

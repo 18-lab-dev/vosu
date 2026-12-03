@@ -36,33 +36,34 @@ impl Projection<Filter, Bytes> for Provider {
         &self,
         capture: CapturedSelection,
     ) -> Result<Arc<dyn ProjectionView<Filter, Bytes>>, ProjectionError> {
-        crate::view::View::decode(capture)
-            .map(|view| {
-                Arc::new(Snapshot {
-                    view,
-                    response: OnceLock::new(),
-                }) as Arc<dyn ProjectionView<Filter, Bytes>>
-            })
-            .map_err(|error| match error {
-                crate::Error::NotReady => ProjectionError::NotReady,
-                other => ProjectionError::Failed(other.to_string()),
-            })
+        let encoded = crate::encode_capture(&capture).map_err(|error| match error {
+            crate::Error::NotReady => ProjectionError::NotReady,
+            other => ProjectionError::Failed(other.to_string()),
+        })?;
+        Ok(Arc::new(Snapshot {
+            capture,
+            encoded,
+            response: OnceLock::new(),
+        }))
     }
 }
 struct Snapshot {
-    view: crate::view::View,
+    capture: CapturedSelection,
+    encoded: Bytes,
     response: OnceLock<Result<crate::model::Response, String>>,
 }
 impl ProjectionView<Filter, Bytes> for Snapshot {
     fn encode(&self, filters: &[Filter]) -> Result<Bytes, String> {
         if filters.is_empty() {
-            crate::encode(&self.view).map_err(|e| e.to_string())
+            Ok(self.encoded.clone())
         } else {
             // Cold DTO assembly happens once for this immutable generation,
             // never once per filtered client or distinct filter plan.
-            let response = self
-                .response
-                .get_or_init(|| crate::build(&self.view).map_err(|e| e.to_string()));
+            let response = self.response.get_or_init(|| {
+                let view = crate::view::View::decode(self.capture.clone())
+                    .map_err(|e| e.to_string())?;
+                crate::build(&view).map_err(|e| e.to_string())
+            });
             project_to_bytes(response.as_ref().map_err(Clone::clone)?, filters)
                 .map_err(|e| e.to_string())
         }

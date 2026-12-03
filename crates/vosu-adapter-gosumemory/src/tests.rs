@@ -75,10 +75,12 @@ fn wire(v: &View) -> Value {
 }
 fn equivalent(v: &View) {
     let dto = build_with::<&[f64]>(v).unwrap();
+    let encoded = encode(v).unwrap();
     assert_eq!(
-        encode(v).unwrap().as_ref(),
+        encoded.as_ref(),
         vosu_adapter_support::json::encode(&dto, 0).unwrap()
     );
+    assert_eq!(encode_capture(&v.capture).unwrap(), encoded);
 }
 #[test]
 fn direct_and_dto_match_with_distinct_source_facts() {
@@ -379,4 +381,43 @@ fn direct_project_matches_shared_document_across_full_response() {
         let actual = project_to_bytes(&response, filters).unwrap();
         assert_eq!(actual, expected);
     }
+}
+#[test]
+fn direct_encode_capture_handles_reordered_slots_and_error_contracts() {
+    let d = document();
+    let mut c = capture(&d, "stable");
+    let expected = encode(&View::decode(c.clone()).unwrap()).unwrap();
+    Arc::make_mut(&mut c.values).reverse();
+    assert_eq!(encode_capture(&c).unwrap(), expected);
+
+    let mut missing = capture(&d, "stable");
+    Arc::make_mut(&mut missing.values)
+        .iter_mut()
+        .find(|e| e.pointer == "/play/score")
+        .unwrap()
+        .value = None;
+    assert_eq!(encode_capture(&missing).unwrap_err(), Error::NotReady);
+
+    let mut bad_score = d.clone();
+    bad_score["play"]["score"] = Value::Null;
+    assert!(matches!(
+        encode_capture(&capture(&bad_score, "stable")),
+        Err(Error::Decode(_))
+    ));
+
+    let mut missing_tourney_score = d.clone();
+    missing_tourney_score["tourney"] = Value::Null;
+    missing_tourney_score["tourneyAvailability"] = json!("missingScore");
+    assert!(matches!(
+        encode_capture(&capture(&missing_tourney_score, "lazer")),
+        Err(Error::Serialization(_))
+    ));
+
+    let mut ready_null_tourney = d;
+    ready_null_tourney["tourney"] = Value::Null;
+    ready_null_tourney["tourneyAvailability"] = json!("ready");
+    assert_eq!(
+        encode_capture(&capture(&ready_null_tourney, "lazer")).unwrap_err(),
+        Error::NotReady
+    );
 }
