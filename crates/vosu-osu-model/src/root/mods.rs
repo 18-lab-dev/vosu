@@ -324,6 +324,18 @@ const DEC_DIGITS_LUT: &[u8; 200] = b"\
     6061626364656667686970717273747576777879\
     8081828384858687888990919293949596979899";
 
+const DYADIC_FRAC_BYTES: [[u8; 4]; 8] = [
+    *b"    ",
+    *b".125",
+    *b".25 ",
+    *b".375",
+    *b".5  ",
+    *b".625",
+    *b".75 ",
+    *b".875",
+];
+const DYADIC_FRAC_LEN: [usize; 8] = [0, 4, 3, 4, 2, 4, 3, 4];
+
 #[inline]
 fn write_u64_to_slice(dst: &mut [u8], mut n: u64) -> usize {
     if n < 100 {
@@ -406,20 +418,44 @@ impl JsNumberBuffer {
         }
     }
 
-    /// Formats `value` as `JSON.stringify` does into `dst` (must have length >= 32),
+    /// Formats `value` as `JSON.stringify` does into fixed buffer `dst`,
     /// returning the number of ASCII bytes written.
     #[inline]
-    pub fn format_json_into(&mut self, dst: &mut [u8], value: f64) -> usize {
-        if value == 0.0 {
-            dst[0] = b'0';
-            return 1;
-        }
+    pub fn format_json_fixed(&mut self, dst: &mut [u8; 32], value: f64) -> usize {
         let abs = value.abs();
         if abs < SHORT_DECIMAL_LIMIT {
-            let scaled = (abs * 1000.0 + 0.5) as u64;
-            if (scaled as f64) / 1000.0 == abs {
+            // Exact IEEE-754 dyadic `k / 8` fast path (integers, .5, .25/.75, .125/.375/.625/.875):
+            // multiplying by 8.0 only adds 3 to the binary exponent (zero rounding error), and
+            // `value < 0.0` maps both +0.0 and -0.0 to unsigned "0" without an extra zero branch.
+            let scaled8 = abs * 8.0;
+            let m = scaled8 as u64;
+            if m as f64 == scaled8 {
+                let frac = (m & 7) as usize;
+                let int_part = m >> 3;
                 dst[0] = b'-';
-                let mut pos = usize::from(value.is_sign_negative());
+                let neg = usize::from(value < 0.0);
+                if int_part < 100 {
+                    let idx = (int_part as usize) * 2;
+                    let two = usize::from(int_part >= 10);
+                    dst[neg] = DEC_DIGITS_LUT[idx + (1 - two)];
+                    dst[neg + 1] = DEC_DIGITS_LUT[idx + 1];
+                    let p = neg + 1 + two;
+                    let bytes = DYADIC_FRAC_BYTES[frac];
+                    dst[p] = bytes[0];
+                    dst[p + 1] = bytes[1];
+                    dst[p + 2] = bytes[2];
+                    dst[p + 3] = bytes[3];
+                    return p + DYADIC_FRAC_LEN[frac];
+                }
+                let p = neg + write_u64_to_slice(&mut dst[neg..], int_part);
+                dst[p..p + 4].copy_from_slice(&DYADIC_FRAC_BYTES[frac]);
+                return p + DYADIC_FRAC_LEN[frac];
+            }
+            let s1000 = abs * 1000.0;
+            let scaled = (s1000 + 0.5) as u64;
+            if (s1000 - scaled as f64).abs() <= 1e-3 && (scaled as f64) / 1000.0 == abs {
+                dst[0] = b'-';
+                let mut pos = usize::from(value < 0.0);
                 let int_part = scaled / 1000;
                 let frac = (scaled % 1000) as usize;
                 pos += write_u64_to_slice(&mut dst[pos..], int_part);
@@ -465,15 +501,19 @@ impl JsNumberBuffer {
         format_large_or_nonfinite_into(&mut self.zmij, dst, value)
     }
 
+    /// Formats `value` as `JSON.stringify` does into `dst` (must have length >= 32),
+    /// returning the number of ASCII bytes written.
+    #[inline]
+    pub fn format_json_into(&mut self, dst: &mut [u8], value: f64) -> usize {
+        let fixed: &mut [u8; 32] = (&mut dst[..32]).try_into().expect("dst length >= 32");
+        self.format_json_fixed(fixed, value)
+    }
+
     /// Appends `value` as `JSON.stringify` does into `output`.
     #[inline]
     pub fn push_json(&mut self, output: &mut Vec<u8>, value: f64) {
-        if value == 0.0 {
-            output.push(b'0');
-            return;
-        }
         let mut buf = [0_u8; 32];
-        let len = self.format_json_into(&mut buf, value);
+        let len = self.format_json_fixed(&mut buf, value);
         output.extend_from_slice(&buf[..len]);
     }
 }

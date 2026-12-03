@@ -210,15 +210,27 @@ pub fn push_js_json_f64_array(output: &mut Vec<u8>, values: &[f64]) {
     let mut stage = [0_u8; STAGE_CAP];
     let mut buf = super::mods::JsNumberBuffer::new();
     stage[0] = b'[';
-    let mut pos = 1 + buf.format_json_into(&mut stage[1..], values[0]);
-    for &value in &values[1..] {
+    let mut pos = 1 + buf.format_json_fixed((&mut stage[1..33]).try_into().unwrap(), values[0]);
+    let mut chunks = values[1..].chunks_exact(4);
+    for chunk in &mut chunks {
+        if pos > STAGE_CAP - 4 * MAX_ELEM {
+            output.extend_from_slice(&stage[..pos]);
+            pos = 0;
+        }
+        for &value in chunk {
+            let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
+            slot[0] = b',';
+            pos += 1 + buf.format_json_fixed((&mut slot[1..]).try_into().unwrap(), value);
+        }
+    }
+    for &value in chunks.remainder() {
         if pos > STAGE_CAP - MAX_ELEM {
             output.extend_from_slice(&stage[..pos]);
             pos = 0;
         }
-        stage[pos] = b',';
-        pos += 1;
-        pos += buf.format_json_into(&mut stage[pos..], value);
+        let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
+        slot[0] = b',';
+        pos += 1 + buf.format_json_fixed((&mut slot[1..]).try_into().unwrap(), value);
     }
     stage[pos] = b']';
     pos += 1;

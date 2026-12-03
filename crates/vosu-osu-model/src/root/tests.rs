@@ -561,8 +561,14 @@ fn fast_js_number_and_array_match_general_ecma_across_edges_and_sweep() {
         -9999.0,
         10_000.0,
         -10_000.0,
+        999_999_999_999.875,
+        -999_999_999_999.875,
         999_999_999_999.999,
         -999_999_999_999.999,
+        3_999_999_999.999,
+        -3_999_999_999.999,
+        4_000_000_000.001,
+        -4_000_000_000.001,
         1e12,
         -1e12,
         1e12 + 0.5,
@@ -622,6 +628,21 @@ fn fast_js_number_and_array_match_general_ecma_across_edges_and_sweep() {
     let mut empty = Vec::new();
     push_js_json_f64_array(&mut empty, &[]);
     assert_eq!(empty, b"[]");
+
+    for len in 1..=17 {
+        let slice = &values[..len];
+        let mut expected = Vec::from(*b"[");
+        for (idx, &v) in slice.iter().enumerate() {
+            if idx != 0 {
+                expected.push(b',');
+            }
+            expected.extend_from_slice(js_json_number(v).as_bytes());
+        }
+        expected.push(b']');
+        let mut actual = Vec::new();
+        push_js_json_f64_array(&mut actual, slice);
+        assert_eq!(actual, expected, "len={len}");
+    }
 
     let mut int_buf = [0_u8; 20];
     for n in [

@@ -192,15 +192,46 @@ pub(super) fn write_f64_cbor_array(
     let mut stage = [0_u8; STAGE_CAP];
     let mut buf = vosu_osu_model::JsNumberBuffer::new();
     stage[0] = b'[';
-    let mut pos = 1 + buf.format_json_into(&mut stage[1..], as_f64(&items[0], ctx)?);
-    for item in &items[1..] {
+    let first = match &items[0] {
+        Value::Float(n) => *n,
+        other => as_f64(other, ctx)?,
+    };
+    let mut pos = 1 + buf.format_json_fixed((&mut stage[1..33]).try_into().unwrap(), first);
+    let mut chunks = items[1..].chunks_exact(4);
+    for chunk in &mut chunks {
+        if pos > STAGE_CAP - 4 * MAX_ELEM {
+            out.extend_from_slice(&stage[..pos]);
+            pos = 0;
+        }
+        let vals = match (&chunk[0], &chunk[1], &chunk[2], &chunk[3]) {
+            (Value::Float(a), Value::Float(b), Value::Float(c), Value::Float(d)) => {
+                [*a, *b, *c, *d]
+            }
+            _ => [
+                as_f64(&chunk[0], ctx)?,
+                as_f64(&chunk[1], ctx)?,
+                as_f64(&chunk[2], ctx)?,
+                as_f64(&chunk[3], ctx)?,
+            ],
+        };
+        for val in vals {
+            let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
+            slot[0] = b',';
+            pos += 1 + buf.format_json_fixed((&mut slot[1..]).try_into().unwrap(), val);
+        }
+    }
+    for item in chunks.remainder() {
         if pos > STAGE_CAP - MAX_ELEM {
             out.extend_from_slice(&stage[..pos]);
             pos = 0;
         }
-        stage[pos] = b',';
-        pos += 1;
-        pos += buf.format_json_into(&mut stage[pos..], as_f64(item, ctx)?);
+        let val = match item {
+            Value::Float(n) => *n,
+            other => as_f64(other, ctx)?,
+        };
+        let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
+        slot[0] = b',';
+        pos += 1 + buf.format_json_fixed((&mut slot[1..]).try_into().unwrap(), val);
     }
     stage[pos] = b']';
     pos += 1;

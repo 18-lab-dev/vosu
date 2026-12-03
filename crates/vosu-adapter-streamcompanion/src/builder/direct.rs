@@ -49,19 +49,49 @@ fn write_f64_cbor_array(out: &mut Vec<u8>, items: &[CborValue], ptr: &str) -> Re
     let mut stage = [0_u8; STAGE_CAP];
     let mut buf = JsNumberBuffer::new();
     stage[0] = b'[';
-    let mut pos = 1 + buf.format_json_into(&mut stage[1..], as_f64(&items[0], ptr)?);
-    for item in &items[1..] {
+    let first = match &items[0] {
+        CborValue::Float(n) => *n,
+        other => as_f64(other, ptr)?,
+    };
+    let mut pos = 1 + buf.format_json_fixed((&mut stage[1..33]).try_into().unwrap(), first);
+    let mut chunks = items[1..].chunks_exact(4);
+    for chunk in &mut chunks {
+        if pos > STAGE_CAP - 4 * MAX_ELEM {
+            out.extend_from_slice(&stage[..pos]);
+            pos = 0;
+        }
+        let vals = match (&chunk[0], &chunk[1], &chunk[2], &chunk[3]) {
+            (
+                CborValue::Float(a),
+                CborValue::Float(b),
+                CborValue::Float(c),
+                CborValue::Float(d),
+            ) => [*a, *b, *c, *d],
+            _ => [
+                as_f64(&chunk[0], ptr)?,
+                as_f64(&chunk[1], ptr)?,
+                as_f64(&chunk[2], ptr)?,
+                as_f64(&chunk[3], ptr)?,
+            ],
+        };
+        for val in vals {
+            let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
+            slot[0] = b',';
+            pos += 1 + buf.format_json_fixed((&mut slot[1..]).try_into().unwrap(), val);
+        }
+    }
+    for item in chunks.remainder() {
         if pos > STAGE_CAP - MAX_ELEM {
             out.extend_from_slice(&stage[..pos]);
             pos = 0;
         }
-        stage[pos] = b',';
-        pos += 1;
         let val = match item {
             CborValue::Float(n) => *n,
             other => as_f64(other, ptr)?,
         };
-        pos += buf.format_json_into(&mut stage[pos..], val);
+        let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
+        slot[0] = b',';
+        pos += 1 + buf.format_json_fixed((&mut slot[1..]).try_into().unwrap(), val);
     }
     stage[pos] = b']';
     pos += 1;
