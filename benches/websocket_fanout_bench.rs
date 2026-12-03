@@ -185,6 +185,16 @@ fn captures(shape: &Shape) -> [CapturedSelection; 3] {
                 Delivery::All,
             )
             .unwrap();
+        // A resource refresh can own the mailbox, so publish can return
+        // before this generation commits. Settle outside the timed dispatch.
+        let deadline = Instant::now() + adapter_fixture::host::WAIT;
+        while !publisher.settled() {
+            assert!(
+                Instant::now() < deadline,
+                "fixture publication {i} did not settle"
+            );
+            std::thread::yield_now();
+        }
         requester
             .capture(SessionTarget::Focused, &selectors)
             .unwrap()
