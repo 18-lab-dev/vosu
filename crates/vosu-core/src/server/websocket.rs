@@ -4,8 +4,8 @@ use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        Arc,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -13,6 +13,7 @@ use vosu_surface::filter::Filter;
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
+use parking_lot::{Mutex, MutexGuard};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -126,22 +127,27 @@ struct Fragments {
 }
 
 struct Client {
-    publishes_state: bool,
-    filters: ArcSwap<FilterPlan>,
-    /// Monotonically incremented on every filter-plan replacement so a
-    /// broadcast pass skips a client whose plan changed mid-pass rather than
-    /// sending bytes encoded for the previous group.
-    plan_version: AtomicU64,
-    data: Arc<DataSlot>,
-    control: mpsc::Sender<Outbound>,
+    // Hot per-generation dispatch and receive fields packed together.
     state: AtomicU8,
     last_generation: AtomicU64,
     /// Lowest snapshot generation this client may receive next: the image its
     /// last write acknowledgement observed. Set before it becomes writable.
     fresh_from: AtomicU64,
+    /// Monotonically incremented on every filter-plan replacement so a
+    /// broadcast pass skips a client whose plan changed mid-pass rather than
+    /// sending bytes encoded for the previous group.
+    plan_version: AtomicU64,
+    /// Number of control frames reserved or queued in `control`, letting
+    /// pure-state receivers skip `mpsc::Receiver::try_recv` when zero.
+    control_pending: AtomicUsize,
+    data: DataSlot,
+    // Cold lifecycle and control-plane fields.
+    publishes_state: bool,
     cleaned: AtomicBool,
+    filters: ArcSwap<FilterPlan>,
+    control: mpsc::Sender<Outbound>,
     cancellation: CancellationToken,
-    terminal: Arc<Mutex<Option<Outbound>>>,
+    terminal: Mutex<Option<Outbound>>,
     demand: Mutex<Option<Box<dyn StateDemand>>>,
 }
 
@@ -214,7 +220,28 @@ impl Client {
         tokio::select! {
             biased;
             _ = self.cancellation.cancelled() => false,
-            result = self.control.send(frame) => result.is_ok(),
+            permit = self.control.reserve() => match permit {
+                Ok(permit) => {
+                    self.control_pending.fetch_add(1, Ordering::Release);
+                    permit.send(frame);
+                    true
+                }
+                Err(_) => false,
+            }
+        }
+    }
+
+    fn try_send_control(&self, frame: Outbound) -> bool {
+        if self.state.load(Ordering::Acquire) == CLIENT_CLOSED {
+            return false;
+        }
+        match self.control.try_reserve() {
+            Ok(permit) => {
+                self.control_pending.fetch_add(1, Ordering::Release);
+                permit.send(frame);
+                true
+            }
+            Err(_) => false,
         }
     }
 }
@@ -232,6 +259,8 @@ struct DataSlot {
 #[derive(Default)]
 struct DataState {
     frame: Option<Bytes>,
+    /// True while the receiver is parked on `ready` after observing an empty slot.
+    waiting: bool,
     /// The receiver is gone; frames are refused like sends to a closed channel.
     closed: bool,
 }
@@ -245,32 +274,30 @@ impl DataSlot {
     }
 
     /// Queues `frame` unless the slot is occupied or the receiver is gone.
+    #[inline]
     fn try_send(&self, frame: Bytes) -> bool {
-        let mut state = lock_unpoisoned(&self.state);
-        if state.closed || state.frame.is_some() {
-            return false;
+        let notify = {
+            let mut state = self.state.lock();
+            if state.closed || state.frame.is_some() {
+                return false;
+            }
+            state.frame = Some(frame);
+            std::mem::replace(&mut state.waiting, false)
+        };
+        if notify {
+            self.ready.notify_one();
         }
-        state.frame = Some(frame);
-        drop(state);
-        // Stores a permit when the receiver is not waiting yet, so the wakeup
-        // cannot be lost.
-        self.ready.notify_one();
         true
     }
 
+    #[inline]
     fn try_recv(&self) -> Option<Outbound> {
-        lock_unpoisoned(&self.state)
-            .frame
-            .take()
-            .map(Outbound::Text)
+        self.state.lock().frame.take().map(Outbound::Text)
     }
 }
 
 pub struct OutboundReceiver {
-    data: Arc<DataSlot>,
     control: mpsc::Receiver<Outbound>,
-    cancellation: CancellationToken,
-    terminal: Arc<Mutex<Option<Outbound>>>,
     terminated: bool,
     connection: ConnectionControl,
 }
@@ -280,37 +307,66 @@ impl OutboundReceiver {
         if self.terminated {
             return None;
         }
+        let client = &self.connection.client;
         // A frame that is already queued is taken in the select's priority order
         // without registering cancellation and channel wakers. A closed channel
         // falls through so the select reports it exactly as before. Cancellation
         // is checked once afterwards: a frame taken from a cancelled receiver is
         // discarded for the terminal frame, which is what the select returns.
-        let ready = match self.control.try_recv() {
-            Ok(frame) => Some(frame),
-            Err(mpsc::error::TryRecvError::Empty) => self.data.try_recv(),
-            Err(mpsc::error::TryRecvError::Disconnected) => None,
+        let ready = if client.control_pending.load(Ordering::Acquire) != 0 {
+            match self.control.try_recv() {
+                Ok(frame) => {
+                    client.control_pending.fetch_sub(1, Ordering::AcqRel);
+                    Some(frame)
+                }
+                Err(mpsc::error::TryRecvError::Empty) => client.data.try_recv(),
+                Err(mpsc::error::TryRecvError::Disconnected) => None,
+            }
+        } else {
+            client.data.try_recv()
         };
         let frame = match ready {
             Some(frame) => Some(frame),
             // The client's senders close together, so a closed control channel
             // also ends data.
             None => loop {
+                let notified = client.data.ready.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if client.control_pending.load(Ordering::Acquire) != 0
+                    && let Ok(frame) = self.control.try_recv()
+                {
+                    client.control_pending.fetch_sub(1, Ordering::AcqRel);
+                    break Some(frame);
+                }
+                {
+                    let mut state = client.data.state.lock();
+                    if let Some(frame) = state.frame.take() {
+                        state.waiting = false;
+                        break Some(Outbound::Text(frame));
+                    }
+                    state.waiting = true;
+                }
                 tokio::select! {
                     biased;
-                    _ = self.cancellation.cancelled() => break None,
-                    frame = self.control.recv() => break frame,
-                    () = self.data.ready.notified() => {
-                        // A permit can outlive the frame it announced.
-                        if let Some(frame) = self.data.try_recv() {
+                    _ = client.cancellation.cancelled() => break None,
+                    frame = self.control.recv() => {
+                        if frame.is_some() {
+                            client.control_pending.fetch_sub(1, Ordering::AcqRel);
+                        }
+                        break frame;
+                    }
+                    () = &mut notified => {
+                        if let Some(frame) = client.data.try_recv() {
                             break Some(frame);
                         }
                     }
                 }
             },
         };
-        if self.cancellation.is_cancelled() {
+        if client.cancellation.is_cancelled() {
             self.terminated = true;
-            return lock_unpoisoned(&self.terminal).take();
+            return client.terminal.lock().take();
         }
         frame
     }
@@ -319,22 +375,27 @@ impl OutboundReceiver {
         if self.terminated {
             return None;
         }
-        if self.cancellation.is_cancelled() {
+        let client = &self.connection.client;
+        if client.cancellation.is_cancelled() {
             self.terminated = true;
-            return lock_unpoisoned(&self.terminal).take();
+            return client.terminal.lock().take();
         }
-        self.control
-            .try_recv()
-            .ok()
-            .or_else(|| self.data.try_recv())
+        if client.control_pending.load(Ordering::Acquire) != 0
+            && let Ok(frame) = self.control.try_recv()
+        {
+            client.control_pending.fetch_sub(1, Ordering::AcqRel);
+            return Some(frame);
+        }
+        client.data.try_recv()
     }
 }
 
 impl Drop for OutboundReceiver {
     fn drop(&mut self) {
         self.connection.cleanup();
-        let mut state = lock_unpoisoned(&self.data.state);
+        let mut state = self.connection.client.data.state.lock();
         state.closed = true;
+        state.waiting = false;
         state.frame = None;
     }
 }
@@ -352,6 +413,9 @@ struct HubInner {
     provider: Arc<dyn StateProvider>,
     groups: ArcSwap<ClientGroups>,
     has_state_clients: AtomicBool,
+    /// Upper bound across all clients' `fresh_from` acknowledgements so `run`
+    /// can skip its per-client stale-capture pre-scan when `<= generation`.
+    max_fresh_from: AtomicU64,
     clients: Mutex<HashMap<ClientId, Arc<Client>>>,
     accepting: AtomicBool,
     next_id: AtomicU64,
@@ -385,7 +449,7 @@ pub struct ConnectionControl {
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    mutex.lock()
 }
 
 impl WebSocketHub {
@@ -397,6 +461,7 @@ impl WebSocketHub {
             provider,
             groups: ArcSwap::from_pointee(ClientGroups::default()),
             has_state_clients: AtomicBool::new(false),
+            max_fresh_from: AtomicU64::new(0),
             clients: Mutex::new(HashMap::new()),
             accepting: AtomicBool::new(true),
             next_id: AtomicU64::new(1),
@@ -442,25 +507,24 @@ impl WebSocketHub {
 
     fn connect_inner(&self, publishes_state: bool) -> (Connection, OutboundReceiver) {
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
-        let data = Arc::new(DataSlot::new());
         // Allow ordinary command bursts without disconnecting an otherwise
         // healthy recipient before its writer gets scheduled.
         let (control, control_receiver) = mpsc::channel(16);
         let cancellation = CancellationToken::new();
-        let terminal = Arc::new(Mutex::new(None));
         let client = Arc::new(Client {
-            publishes_state,
-            filters: ArcSwap::from_pointee(FilterPlan::new(Vec::new())),
-            plan_version: AtomicU64::new(0),
-            data: Arc::clone(&data),
-            control,
             state: AtomicU8::new(CLIENT_OPEN),
             last_generation: AtomicU64::new(u64::MAX),
             fresh_from: AtomicU64::new(0),
+            plan_version: AtomicU64::new(0),
+            control_pending: AtomicUsize::new(0),
+            data: DataSlot::new(),
+            publishes_state,
             cleaned: AtomicBool::new(false),
-            cancellation: cancellation.clone(),
+            filters: ArcSwap::from_pointee(FilterPlan::new(Vec::new())),
+            control,
+            cancellation,
+            terminal: Mutex::new(None),
             demand: Mutex::new(None),
-            terminal: Arc::clone(&terminal),
         });
         if publishes_state {
             match self.0.provider.demand(self.0.schema, &[]) {
@@ -486,14 +550,11 @@ impl WebSocketHub {
                 fragments: Fragments::default(),
             },
             OutboundReceiver {
-                data,
                 control: control_receiver,
-                cancellation,
-                terminal,
                 terminated: false,
                 connection: ConnectionControl {
                     id,
-                    client: Arc::clone(&client),
+                    client,
                     hub: self.clone(),
                 },
             },
@@ -529,7 +590,14 @@ impl WebSocketHub {
             .flatten()
             .map(|snapshot| snapshot.generation());
         if let Some(generation) = generation {
-            client.fresh_from.fetch_max(generation, Ordering::Release);
+            if client.fresh_from.load(Ordering::Relaxed) < generation {
+                client.fresh_from.fetch_max(generation, Ordering::Release);
+            }
+            if self.0.max_fresh_from.load(Ordering::Relaxed) < generation {
+                self.0
+                    .max_fresh_from
+                    .fetch_max(generation, Ordering::Release);
+            }
         }
         if client
             .state
@@ -736,10 +804,12 @@ impl WebSocketHub {
                     // A client that became writable during this pass may have
                     // acknowledged a newer image than this capture: recapture
                     // rather than encode or send stale state to anyone.
-                    if groups.all_state_clients().any(|client| {
-                        client.state.load(Ordering::Acquire) == CLIENT_OPEN
-                            && client.fresh_from.load(Ordering::Acquire) > generation
-                    }) {
+                    if self.0.max_fresh_from.load(Ordering::Acquire) > generation
+                        && groups.all_state_clients().any(|client| {
+                            client.state.load(Ordering::Acquire) == CLIENT_OPEN
+                                && client.fresh_from.load(Ordering::Acquire) > generation
+                        })
+                    {
                         true
                     } else {
                         if !groups.plain.is_empty() {

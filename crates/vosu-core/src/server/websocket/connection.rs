@@ -42,8 +42,7 @@ impl Connection {
     /// Enqueues a control reply without waiting; callers on shared workers
     /// must not let one full client queue stall unrelated clients.
     pub fn try_send_text(&self, bytes: Bytes) -> bool {
-        self.client.state.load(Ordering::Acquire) != CLIENT_CLOSED
-            && self.client.control.try_send(Outbound::Reply(bytes)).is_ok()
+        self.client.try_send_control(Outbound::Reply(bytes))
     }
 
     /// Consumes a transport frame. Complete text/binary messages are returned
@@ -154,8 +153,7 @@ impl ConnectionControl {
     /// Enqueues a control reply without waiting; a full recipient queue is
     /// reported to the caller so that recipient can be cleaned up.
     pub fn try_send_text(&self, bytes: Bytes) -> bool {
-        self.client.state.load(Ordering::Acquire) != CLIENT_CLOSED
-            && self.client.control.try_send(Outbound::Reply(bytes)).is_ok()
+        self.client.try_send_control(Outbound::Reply(bytes))
     }
 
     pub fn cleanup(&self) {

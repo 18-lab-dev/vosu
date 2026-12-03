@@ -248,3 +248,50 @@ fn non_lagging_ack_skips_spurious_writable_wake_while_filter_replacement_still_d
     );
     f.finish();
 }
+
+#[test]
+fn parked_receiver_wakes_on_data_and_preserves_control_priority() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let provider = GatedProvider::new();
+    let hub = WebSocketHub::new(Schema::V2, provider);
+    let (conn, mut rx) = {
+        let _enter = runtime.enter();
+        hub.connect()
+    };
+
+    // Park the receiver on an empty DataSlot, then send data from another task.
+    let waiter = runtime.spawn(async move {
+        let first = tokio::time::timeout(BOUND, rx.recv()).await.unwrap();
+        (first, rx)
+    });
+    // Yield briefly so the waiter registers `waiting = true` on DataSlot.
+    runtime.block_on(async {
+        for _ in 0..32 {
+            if conn.client.data.state.lock().waiting {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    });
+    assert!(conn.client.send_data(Bytes::from_static(b"state-1"), 1, false));
+    let (first, mut rx) = runtime.block_on(waiter).unwrap();
+    assert_eq!(first, Some(Outbound::Text(Bytes::from_static(b"state-1"))));
+
+    // Queue both a data frame and a control reply before receiving: control wins.
+    conn.write_completed();
+    assert!(conn.client.send_data(Bytes::from_static(b"state-2"), 2, false));
+    assert!(conn.try_send_text(Bytes::from_static(b"ctrl-1")));
+    assert_eq!(
+        runtime.block_on(async { tokio::time::timeout(BOUND, rx.recv()).await.unwrap() }),
+        Some(Outbound::Reply(Bytes::from_static(b"ctrl-1")))
+    );
+    assert_eq!(
+        runtime.block_on(async { tokio::time::timeout(BOUND, rx.recv()).await.unwrap() }),
+        Some(Outbound::Text(Bytes::from_static(b"state-2")))
+    );
+    assert_eq!(conn.client.control_pending.load(Ordering::Acquire), 0);
+}
