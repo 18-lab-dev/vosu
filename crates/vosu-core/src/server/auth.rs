@@ -154,6 +154,11 @@ impl AuthorizationPolicy {
     }
 
     pub fn peer_allowed(&self, peer: IpAddr) -> bool {
+        if let IpAddr::V4(address) = peer
+            && address.is_loopback()
+        {
+            return true;
+        }
         let peer = normalize_ip(peer);
         if peer.is_loopback() {
             return true;

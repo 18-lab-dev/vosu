@@ -1,11 +1,10 @@
 //! Exact-method HTTP routing and narrow service-provider boundaries.
 
 use std::{
-    collections::HashMap,
     future::Future,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     pin::Pin,
-    sync::{Arc, Mutex, Weak},
+    sync::Arc,
 };
 
 use axum::{
@@ -26,6 +25,8 @@ use super::{
 use crate::removed_routes::RemovedFeature;
 
 mod admission;
+mod flush;
+pub use flush::{ResponseFlushBarrier, ResponseFlushRegistry};
 mod tool_cors;
 pub(super) use tool_cors::DevToolOrigin;
 mod management;
@@ -195,100 +196,6 @@ impl RequestAuthorizer for AuthorizationPolicy {
     }
 }
 
-type FlushCallback = Box<dyn FnOnce() + Send + 'static>;
-
-#[derive(Default)]
-struct ResponseFlushState {
-    callback: Option<FlushCallback>,
-    disconnected: bool,
-}
-
-#[derive(Default)]
-pub struct ResponseFlushBarrier {
-    state: Mutex<ResponseFlushState>,
-}
-
-impl ResponseFlushBarrier {
-    pub fn arm(&self, callback: FlushCallback) {
-        let immediate = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if state.disconnected {
-                Some(callback)
-            } else {
-                state.callback = Some(match state.callback.take() {
-                    Some(previous) => Box::new(move || {
-                        previous();
-                        callback();
-                    }),
-                    None => callback,
-                });
-                None
-            }
-        };
-        if let Some(callback) = immediate {
-            callback();
-        }
-    }
-
-    pub fn flushed(&self) {
-        let callback = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .callback
-            .take();
-        if let Some(callback) = callback {
-            callback();
-        }
-    }
-
-    pub fn disconnect(&self) {
-        let callback = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.disconnected = true;
-            state.callback.take()
-        };
-        if let Some(callback) = callback {
-            callback();
-        }
-    }
-}
-
-#[derive(Default)]
-pub struct ResponseFlushRegistry {
-    entries: Mutex<HashMap<SocketAddr, Weak<ResponseFlushBarrier>>>,
-}
-
-impl ResponseFlushRegistry {
-    pub fn register(&self, peer: SocketAddr, barrier: &Arc<ResponseFlushBarrier>) {
-        self.entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(peer, Arc::downgrade(barrier));
-    }
-
-    pub fn remove(&self, peer: SocketAddr) {
-        self.entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&peer);
-    }
-
-    pub fn barrier(&self, peer: SocketAddr) -> Option<Arc<ResponseFlushBarrier>> {
-        self.entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&peer)
-            .and_then(Weak::upgrade)
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct PeerAddress(pub SocketAddr);
 
@@ -330,7 +237,35 @@ pub fn service_with_upgrades(
         .into_make_service_with_connect_info::<ConnectionAddresses>()
 }
 
-pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Request) -> Response {
+pub(super) struct ListenerContext {
+    pub(super) providers: RouteProviders,
+    pub(super) upgrades: Arc<UpgradeCallbackTracker>,
+    pub(super) flushes: Arc<ResponseFlushRegistry>,
+    pub(super) broker: Option<Arc<super::broker::BrokerToken>>,
+}
+
+impl ListenerContext {
+    fn attach_extensions(&self, request: &mut Request) {
+        let extensions = request.extensions_mut();
+        extensions.insert(Arc::clone(&self.upgrades));
+        extensions.insert(Arc::clone(&self.flushes));
+        extensions.insert(self.broker.clone());
+    }
+}
+
+pub(super) async fn dispatch_listener(context: Arc<ListenerContext>, request: Request) -> Response {
+    dispatch_inner(&context.providers, Some(&context), request).await
+}
+
+pub async fn dispatch(State(providers): State<RouteProviders>, request: Request) -> Response {
+    dispatch_inner(&providers, None, request).await
+}
+
+async fn dispatch_inner(
+    providers: &RouteProviders,
+    context: Option<&ListenerContext>,
+    mut request: Request,
+) -> Response {
     let listener = providers.authorization.origins();
     let dashboard = listener.is_some_and(|(_, dashboard)| dashboard);
     let endpoint = classify(request.method(), request.uri().path());
@@ -381,7 +316,7 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         .then(|| tool_cors::development_origin(listener, &request))
         .flatten();
     if !admission::allowed(
-        &providers,
+        providers,
         &request,
         peer,
         endpoint,
@@ -426,6 +361,9 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         None
     };
     if api_v1 {
+        if let Some(context) = context {
+            context.attach_extensions(&mut request);
+        }
         if let Some(addresses) = addresses {
             request
                 .extensions_mut()
@@ -456,6 +394,9 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         // dashboard listener the path is simply unknown.
         let response = cors(not_found_for(&request));
         if !dashboard {
+            if let Some(context) = context {
+                context.attach_extensions(&mut request);
+            }
             if let Some(addresses) = addresses {
                 request
                     .extensions_mut()
@@ -526,6 +467,9 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
             Some(response) => response.await,
             None => not_found_for(&request),
         });
+    }
+    if let Some(context) = context {
+        context.attach_extensions(&mut request);
     }
     if let Some(addresses) = addresses {
         request
@@ -853,9 +797,13 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
 fn request_peer(request: &Request) -> Option<SocketAddr> {
     let extensions = request.extensions();
     extensions
-        .get::<ConnectInfo<PeerAddress>>()
-        .map(|value| value.0.0)
-        .or_else(|| extensions.get::<PeerAddress>().map(|value| value.0))
+        .get::<PeerAddress>()
+        .map(|value| value.0)
+        .or_else(|| {
+            extensions
+                .get::<ConnectInfo<PeerAddress>>()
+                .map(|value| value.0.0)
+        })
         .or_else(|| {
             extensions
                 .get::<ConnectInfo<SocketAddr>>()
@@ -865,10 +813,19 @@ fn request_peer(request: &Request) -> Option<SocketAddr> {
 
 pub fn classify(method: &Method, path: &str) -> Option<Endpoint> {
     use Endpoint::*;
+    let get = method == Method::GET;
+    if get {
+        match path {
+            "/json/v2" => return Some(State(StateRoute::V2)),
+            "/json" => return Some(State(StateRoute::V1)),
+            "/json/sc" => return Some(State(StateRoute::StreamCompanion)),
+            "/json/v2/precise" => return Some(State(StateRoute::V2Precise)),
+            _ => {}
+        }
+    }
     if path == "/api/v1" || path.starts_with("/api/v1/") {
         return Some(ApiV1);
     }
-    let get = method == Method::GET;
     let file_read = get || method == Method::HEAD;
     let post = method == Method::POST;
     match path {

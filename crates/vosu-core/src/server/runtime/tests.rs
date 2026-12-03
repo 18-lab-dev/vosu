@@ -236,6 +236,7 @@ async fn accepted_connections_disable_nagle_for_small_state_frames() {
     let address = listener.local_addr().unwrap();
     let mut tracked = TrackedListener {
         listener,
+        fixed_local: (!address.ip().is_unspecified()).then_some(address),
         registry: Arc::new(ConnectionRegistry::default()),
         flushes: Arc::new(ResponseFlushRegistry::default()),
     };
@@ -591,4 +592,82 @@ async fn drain_deadline_cancels_survivors() {
     bounded!(time::sleep(Duration::from_millis(10)));
     bounded!(task).unwrap();
     assert!(copy.cancelled.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn direct_listener_service_attaches_extensions_only_for_non_state_routes() {
+    struct InspectDelegate {
+        state_saw_extensions: AtomicBool,
+        other_saw_extensions: AtomicBool,
+    }
+    impl RouteDelegate for InspectDelegate {
+        fn registered_http<'a>(
+            &'a self,
+            request: &'a axum::extract::Request,
+        ) -> Option<ProviderFuture<'a, axum::response::Response>> {
+            let extensions = request.extensions();
+            let has_any = extensions.get::<Arc<UpgradeCallbackTracker>>().is_some()
+                || extensions.get::<Arc<ResponseFlushRegistry>>().is_some();
+            self.state_saw_extensions.store(has_any, Ordering::SeqCst);
+            Some(Box::pin(async {
+                axum::response::Response::builder()
+                    .status(axum::http::StatusCode::OK)
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(r#"{"ok":true}"#))
+                    .unwrap()
+            }))
+        }
+        fn handle(
+            &self,
+            _: Endpoint,
+            request: axum::extract::Request,
+            _: bytes::Bytes,
+        ) -> ProviderFuture<'_, axum::response::Response> {
+            let extensions = request.extensions();
+            let has_all = extensions.get::<Arc<UpgradeCallbackTracker>>().is_some()
+                && extensions.get::<Arc<ResponseFlushRegistry>>().is_some()
+                && extensions
+                    .get::<Option<Arc<super::super::broker::BrokerToken>>>()
+                    .is_some();
+            self.other_saw_extensions.store(has_all, Ordering::SeqCst);
+            Box::pin(async {
+                axum::response::Response::builder()
+                    .status(axum::http::StatusCode::OK)
+                    .body(axum::body::Body::from("handled"))
+                    .unwrap()
+            })
+        }
+    }
+
+    let delegate = Arc::new(InspectDelegate {
+        state_saw_extensions: AtomicBool::new(true),
+        other_saw_extensions: AtomicBool::new(false),
+    });
+    let providers = RouteProviders {
+        authorization: Arc::new(AuthorizationPolicy::new("127.0.0.1,localhost", "localhost")),
+        delegate: delegate.clone(),
+    };
+    let binder = TokioBinder(AxumListenerFactory::new(providers));
+    let listener = bounded!(binder.bind(
+        &ListenTarget::new("localhost", 0),
+        "127.0.0.1:0".parse().unwrap(),
+    ))
+    .unwrap();
+
+    let state_bytes = bounded!(http_get(listener.address(), "/json/v2")).unwrap();
+    let state_resp = String::from_utf8(state_bytes).unwrap();
+    assert!(state_resp.starts_with("HTTP/1.1 200 OK"));
+    assert!(!delegate.state_saw_extensions.load(Ordering::SeqCst));
+
+    let other_bytes = bounded!(http_get(listener.address(), "/")).unwrap();
+    let other_resp = String::from_utf8(other_bytes).unwrap();
+    assert!(other_resp.starts_with("HTTP/1.1 200 OK"));
+    assert!(delegate.other_saw_extensions.load(Ordering::SeqCst));
+
+    listener.begin_drain();
+    bounded!(time::timeout(
+        Duration::from_millis(100),
+        listener.drained()
+    ))
+    .unwrap();
 }

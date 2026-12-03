@@ -40,7 +40,7 @@ pub struct BusStateProvider {
     selectors: Vec<vosu_plugin_api::Selector>,
     cadence: Duration,
     events: watch::Sender<u64>,
-    latest: Mutex<Latest>,
+    latest: parking_lot::Mutex<Latest>,
     demand: Arc<demand::Registry>,
 }
 #[derive(Default)]
@@ -137,14 +137,40 @@ impl BusStateProvider {
             cadence,
             events,
             demand,
-            latest: Mutex::new(Latest::default()),
+            latest: parking_lot::Mutex::new(Latest::default()),
             selectors,
         }
     }
+    fn finish_snapshot(&self, latest: &mut Latest, capture: CapturedSelection) -> Arc<Snapshot> {
+        let derived = self.adapter.revision();
+        if let Some(snapshot) = &latest.snapshot
+            && snapshot.derived == derived
+            && same_inputs(self.adapter.as_ref(), &snapshot.capture, &capture)
+        {
+            let snapshot = Arc::clone(snapshot);
+            latest.checked = Some(CheckedMetadata::from_capture(&capture));
+            return snapshot;
+        }
+        latest.generation = latest.generation.wrapping_add(1);
+        let view = self.adapter.decode(capture.clone());
+        let derived = view.as_ref().map_or(derived, |view| view.revision());
+        latest.checked = Some(CheckedMetadata::from_capture(&capture));
+        let snapshot = Arc::new(Snapshot {
+            view,
+            capture,
+            derived,
+            generation: latest.generation,
+            unfiltered: OnceLock::new(),
+            http: OnceLock::new(),
+        });
+        latest.snapshot = Some(Arc::clone(&snapshot));
+        snapshot
+    }
+
     fn snapshot(&self) -> Result<Arc<Snapshot>, String> {
         // Serialize captures as well as replacements: a delayed old capture must
         // not evict a newer one. This is not a host/state-bus lock.
-        let mut latest_guard = self.latest.lock().unwrap();
+        let mut latest_guard = self.latest.lock();
         let latest = &mut *latest_guard;
         let derived = self.adapter.revision();
         let capture = if let Some(snapshot) = &latest.snapshot
@@ -178,35 +204,61 @@ impl BusStateProvider {
                 .capture(SessionTarget::Focused, &self.selectors)
                 .map_err(|e| e.to_string())?
         };
+        Ok(self.finish_snapshot(latest, capture))
+    }
+
+    /// Synchronous HTTP read fast path for adapters without background derived
+    /// work: returns the already-encoded `CachedJson` directly on a metadata
+    /// probe hit without cloning `Arc<Snapshot>` or boxing an async timeout.
+    fn snapshot_http(&self) -> CachedJson {
+        let mut latest_guard = self.latest.lock();
+        let latest = &mut *latest_guard;
         let derived = self.adapter.revision();
-        if let Some(snapshot) = &latest.snapshot
+        let capture = if let Some(snapshot) = &latest.snapshot
             && snapshot.derived == derived
-            && same_inputs(self.adapter.as_ref(), &snapshot.capture, &capture)
+            && !self.selectors.is_empty()
+            && !snapshot.capture.values.is_empty()
         {
-            let snapshot = Arc::clone(snapshot);
-            latest.checked = Some(CheckedMetadata::from_capture(&capture));
-            return Ok(snapshot);
-        }
-        latest.generation = latest.generation.wrapping_add(1);
-        let view = self.adapter.decode(capture.clone());
-        let derived = view.as_ref().map_or(derived, |view| view.revision());
-        latest.checked = Some(CheckedMetadata::from_capture(&capture));
-        let snapshot = Arc::new(Snapshot {
-            view,
-            capture,
-            derived,
-            generation: latest.generation,
-            unfiltered: OnceLock::new(),
-            http: OnceLock::new(),
-        });
-        latest.snapshot = Some(Arc::clone(&snapshot));
-        Ok(snapshot)
+            let probe = match self.requester.capture(SessionTarget::Focused, &[]) {
+                Ok(probe) => probe,
+                Err(error) => return failed(error.to_string()),
+            };
+            if probe.values.is_empty() {
+                if latest
+                    .checked
+                    .as_ref()
+                    .is_some_and(|checked| checked.matches(&probe))
+                    && self.adapter.revision() == snapshot.derived
+                {
+                    if let Some(cached) = snapshot.http.get() {
+                        return cached.clone();
+                    }
+                    let snapshot = Arc::clone(snapshot);
+                    drop(latest_guard);
+                    return snapshot.http();
+                }
+                match self.requester.capture(SessionTarget::Focused, &self.selectors) {
+                    Ok(capture) => capture,
+                    Err(error) => return failed(error.to_string()),
+                }
+            } else {
+                probe
+            }
+        } else {
+            match self.requester.capture(SessionTarget::Focused, &self.selectors) {
+                Ok(capture) => capture,
+                Err(error) => return failed(error.to_string()),
+            }
+        };
+        let snapshot = self.finish_snapshot(latest, capture);
+        drop(latest_guard);
+        snapshot.http()
     }
 
     /// Observes the existing cache without capturing, decoding or encoding.
     #[cfg(feature = "bench-harness")]
     pub(crate) fn cached_generation(&self) -> u64 {
-        self.latest.lock().unwrap().generation
+        self.latest.lock().generation
     }
     /// The exact selection this provider's adapter decoded for one snapshot,
     /// with the production HTTP result of that same snapshot. Derived work is
@@ -282,23 +334,26 @@ impl StateJsonProvider for BusStateProvider {
         &self,
         route: StateRoute,
     ) -> crate::server::routes::ProviderFuture<'_, CachedJson> {
+        let schema = match route {
+            StateRoute::V1 => Schema::V1,
+            StateRoute::V2 => Schema::V2,
+            StateRoute::V2Precise => Schema::V2Precise,
+            StateRoute::StreamCompanion => Schema::StreamCompanion,
+        };
+        if schema != self.schema {
+            return Box::pin(std::future::ready(CachedJson::NotReady));
+        }
+        let retained = self.adapter.retain(&[]);
+        // Subscribe before checking, so a completion cannot slip between.
+        let Some(mut changes) = self.adapter.changes() else {
+            let cached = self.snapshot_http();
+            drop(retained);
+            return Box::pin(std::future::ready(cached));
+        };
         Box::pin(async move {
-            let _retained = self.adapter.retain(&[]);
-            let schema = match route {
-                StateRoute::V1 => Schema::V1,
-                StateRoute::V2 => Schema::V2,
-                StateRoute::V2Precise => Schema::V2Precise,
-                StateRoute::StreamCompanion => Schema::StreamCompanion,
-            };
-            if schema != self.schema {
-                return CachedJson::NotReady;
-            }
-            // Subscribe before checking, so a completion cannot slip between.
-            let changes = self.adapter.changes();
+            let _retained = retained;
             let mut snapshot = self.snapshot();
-            if let Some(mut changes) = changes
-                && snapshot.is_ok()
-            {
+            if snapshot.is_ok() {
                 if self.adapter.pending() {
                     let _ = tokio::time::timeout(DERIVED_HTTP_WAIT, async {
                         while self.adapter.pending() {

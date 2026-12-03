@@ -8,12 +8,15 @@ use std::{
     net::{Shutdown, SocketAddr},
     pin::Pin,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
     task::{Context, Poll},
     time::Duration,
 };
+
+use axum::handler::HandlerWithoutStateExt;
+use parking_lot::Mutex;
 
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -184,27 +187,27 @@ struct ConnectionRegistry {
 }
 
 impl ConnectionRegistry {
-    fn sockets(&self) -> MutexGuard<'_, Vec<(u64, std::net::TcpStream)>> {
-        match self.sockets.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-
     fn insert(&self, socket: std::net::TcpStream) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.sockets().push((id, socket));
-        self.changed.notify_waiters();
+        self.sockets.lock().push((id, socket));
         id
     }
 
     fn remove(&self, id: u64) {
-        self.sockets().retain(|(candidate, _)| *candidate != id);
-        self.changed.notify_waiters();
+        let empty = {
+            let mut sockets = self.sockets.lock();
+            if let Some(pos) = sockets.iter().position(|(candidate, _)| *candidate == id) {
+                sockets.swap_remove(pos);
+            }
+            sockets.is_empty()
+        };
+        if empty {
+            self.changed.notify_waiters();
+        }
     }
 
     fn shutdown_all(&self) {
-        for (_, socket) in self.sockets().iter() {
+        for (_, socket) in self.sockets.lock().iter() {
             let _ = socket.shutdown(Shutdown::Both);
         }
     }
@@ -214,7 +217,7 @@ impl ConnectionRegistry {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if self.sockets().is_empty() {
+            if self.sockets.lock().is_empty() {
                 return;
             }
             changed.await;
@@ -227,6 +230,7 @@ struct TrackedIo {
     registry: Arc<ConnectionRegistry>,
     id: u64,
     peer: SocketAddr,
+    fixed_local: Option<SocketAddr>,
     flushes: Arc<ResponseFlushRegistry>,
     flush: Arc<ResponseFlushBarrier>,
 }
@@ -281,6 +285,7 @@ impl AsyncWrite for TrackedIo {
 
 struct TrackedListener {
     listener: TcpListener,
+    fixed_local: Option<SocketAddr>,
     registry: Arc<ConnectionRegistry>,
     flushes: Arc<ResponseFlushRegistry>,
 }
@@ -310,6 +315,7 @@ impl axum::serve::Listener for TrackedListener {
                         registry: self.registry.clone(),
                         id,
                         peer: address,
+                        fixed_local: self.fixed_local,
                         flushes: self.flushes.clone(),
                         flush,
                     },
@@ -337,9 +343,10 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Trac
     for ConnectionAddresses
 {
     fn connect_info(stream: axum::serve::IncomingStream<'_, TrackedListener>) -> Self {
+        let io = stream.io();
         Self {
             peer: stream.remote_addr().0,
-            local: stream.io().stream.local_addr().ok(),
+            local: io.fixed_local.or_else(|| io.stream.local_addr().ok()),
         }
     }
 }
@@ -395,14 +402,21 @@ impl TcpListenerFactory for AxumListenerFactory {
         let shutdown = accept_stop.clone();
         let upgrades = Arc::new(UpgradeCallbackTracker::new());
         let flushes = Arc::new(ResponseFlushRegistry::default());
-        let service = routes::router(self.providers.clone())
-            .layer(axum::Extension(upgrades.clone()))
-            .layer(axum::Extension(flushes.clone()))
-            .layer(axum::Extension(self.broker.clone()))
-            .into_make_service_with_connect_info::<ConnectionAddresses>();
+        let context = Arc::new(routes::ListenerContext {
+            providers: self.providers.clone(),
+            upgrades: upgrades.clone(),
+            flushes: flushes.clone(),
+            broker: self.broker.clone(),
+        });
+        let service = (move |request: axum::extract::Request| {
+            let context = Arc::clone(&context);
+            routes::dispatch_listener(context, request)
+        })
+        .into_make_service_with_connect_info::<ConnectionAddresses>();
         let connections = Arc::new(ConnectionRegistry::default());
         let tracked = TrackedListener {
             listener,
+            fixed_local: (!address.ip().is_unspecified()).then_some(address),
             registry: connections.clone(),
             flushes,
         };

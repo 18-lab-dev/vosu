@@ -32,6 +32,13 @@ fn same_value(left: &CborValue, right: &CborValue, observes: &impl Fn(&str) -> b
                     .all(|(left, right)| same_value(left, right, observes))
         }
         (CborValue::Map(left), CborValue::Map(right)) => {
+            if left.len() == right.len()
+                && left.iter().zip(right).all(|((lk, lv), (rk, rv))| {
+                    same_value(lk, rk, observes) && same_value(lv, rv, observes)
+                })
+            {
+                return true;
+            }
             let relevant = |(key, _): &&(CborValue, CborValue)| key.as_text().is_none_or(observes);
             let mut left = left.iter().filter(relevant);
             let mut right = right.iter().filter(relevant);
