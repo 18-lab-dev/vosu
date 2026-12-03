@@ -9,7 +9,7 @@ use std::{
 
 use axum::{
     Router,
-    body::{Body, Bytes, to_bytes},
+    body::{Body, Bytes, HttpBody, to_bytes},
     extract::{
         ConnectInfo, Extension, Request, State, connect_info::IntoMakeServiceWithConnectInfo,
     },
@@ -254,7 +254,37 @@ impl ListenerContext {
 }
 
 pub(super) async fn dispatch_listener(context: Arc<ListenerContext>, request: Request) -> Response {
-    dispatch_inner(&context.providers, Some(&context), request).await
+    let head = request.method() == Method::HEAD;
+    let connect = request.method() == Method::CONNECT;
+    let mut response = dispatch_inner(&context.providers, Some(&context), request).await;
+    // The direct listener bypasses axum's top-level RouteFuture. Match its
+    // framing, including explicit zero lengths and HEAD's pre-strip length.
+    if connect && response.status().is_success() {
+        if response.headers().contains_key(header::CONTENT_LENGTH)
+            || response.headers().contains_key(header::TRANSFER_ENCODING)
+            || response.body().size_hint().lower() != 0
+        {
+            tracing::error!("response to CONNECT with nonempty body");
+            *response.body_mut() = Body::empty();
+        }
+    } else {
+        if !response.headers().contains_key(header::CONTENT_LENGTH)
+            && let Some(size) = response.body().size_hint().exact()
+        {
+            let length = if size == 0 {
+                HeaderValue::from_static("0")
+            } else {
+                HeaderValue::from(size)
+            };
+            response
+                .headers_mut()
+                .insert(header::CONTENT_LENGTH, length);
+        }
+        if head {
+            *response.body_mut() = Body::empty();
+        }
+    }
+    response
 }
 
 pub async fn dispatch(State(providers): State<RouteProviders>, request: Request) -> Response {
@@ -797,18 +827,14 @@ async fn dispatch_inner(
 fn request_peer(request: &Request) -> Option<SocketAddr> {
     let extensions = request.extensions();
     extensions
-        .get::<PeerAddress>()
-        .map(|value| value.0)
-        .or_else(|| {
-            extensions
-                .get::<ConnectInfo<PeerAddress>>()
-                .map(|value| value.0.0)
-        })
+        .get::<ConnectInfo<PeerAddress>>()
+        .map(|value| value.0.0)
         .or_else(|| {
             extensions
                 .get::<ConnectInfo<SocketAddr>>()
                 .map(|value| value.0)
         })
+        .or_else(|| extensions.get::<PeerAddress>().map(|value| value.0))
 }
 
 pub fn classify(method: &Method, path: &str) -> Option<Endpoint> {

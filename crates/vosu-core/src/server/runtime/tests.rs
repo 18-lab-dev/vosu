@@ -54,10 +54,16 @@ fn production_providers(state: Arc<dyn StateJsonProvider>) -> RouteProviders {
     }
 }
 async fn http_get(address: SocketAddr, path: &str) -> io::Result<Vec<u8>> {
+    http_request(address, "GET", path).await
+}
+async fn http_request(address: SocketAddr, method: &str, path: &str) -> io::Result<Vec<u8>> {
     let mut stream = bounded!(TcpStream::connect(address))?;
-    bounded!(stream.write_all(
-        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").as_bytes(),
-    ))?;
+    bounded!(
+        stream.write_all(
+            format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+    )?;
     let mut response = Vec::new();
     bounded!(stream.read_to_end(&mut response))?;
     Ok(response)
@@ -595,79 +601,100 @@ async fn drain_deadline_cancels_survivors() {
 }
 
 #[tokio::test]
-async fn direct_listener_service_attaches_extensions_only_for_non_state_routes() {
-    struct InspectDelegate {
-        state_saw_extensions: AtomicBool,
-        other_saw_extensions: AtomicBool,
-    }
-    impl RouteDelegate for InspectDelegate {
+async fn direct_listener_matches_router_response_framing() {
+    use axum::{
+        body::Body,
+        http::{StatusCode, header},
+        response::Response,
+    };
+
+    struct RedirectingDelegate;
+    impl RouteDelegate for RedirectingDelegate {
         fn registered_http<'a>(
             &'a self,
-            request: &'a axum::extract::Request,
-        ) -> Option<ProviderFuture<'a, axum::response::Response>> {
-            let extensions = request.extensions();
-            let has_any = extensions.get::<Arc<UpgradeCallbackTracker>>().is_some()
-                || extensions.get::<Arc<ResponseFlushRegistry>>().is_some();
-            self.state_saw_extensions.store(has_any, Ordering::SeqCst);
+            _: &'a axum::extract::Request,
+        ) -> Option<ProviderFuture<'a, Response>> {
             Some(Box::pin(async {
-                axum::response::Response::builder()
-                    .status(axum::http::StatusCode::OK)
-                    .header(axum::http::header::CONTENT_TYPE, "application/json")
-                    .body(axum::body::Body::from(r#"{"ok":true}"#))
+                Response::builder()
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"ok":true}"#))
                     .unwrap()
             }))
         }
         fn handle(
             &self,
-            _: Endpoint,
-            request: axum::extract::Request,
+            endpoint: Endpoint,
+            _: axum::extract::Request,
             _: bytes::Bytes,
-        ) -> ProviderFuture<'_, axum::response::Response> {
-            let extensions = request.extensions();
-            let has_all = extensions.get::<Arc<UpgradeCallbackTracker>>().is_some()
-                && extensions.get::<Arc<ResponseFlushRegistry>>().is_some()
-                && extensions
-                    .get::<Option<Arc<super::super::broker::BrokerToken>>>()
-                    .is_some();
-            self.other_saw_extensions.store(has_all, Ordering::SeqCst);
-            Box::pin(async {
-                axum::response::Response::builder()
-                    .status(axum::http::StatusCode::OK)
-                    .body(axum::body::Body::from("handled"))
+        ) -> ProviderFuture<'_, Response> {
+            Box::pin(async move {
+                assert_eq!(endpoint, Endpoint::ToolHost);
+                Response::builder()
+                    .status(StatusCode::FOUND)
+                    .header(header::LOCATION, "/tools/example/")
+                    .body(Body::empty())
                     .unwrap()
             })
         }
     }
 
-    let delegate = Arc::new(InspectDelegate {
-        state_saw_extensions: AtomicBool::new(true),
-        other_saw_extensions: AtomicBool::new(false),
-    });
+    // The Router still runs axum's top-level RouteFuture, as the listener did
+    // before switching to the direct handler service.
     let providers = RouteProviders {
         authorization: Arc::new(AuthorizationPolicy::new("127.0.0.1,localhost", "localhost")),
-        delegate: delegate.clone(),
+        delegate: Arc::new(RedirectingDelegate),
     };
+    let addr = "127.0.0.1:0".parse().unwrap();
+    let oracle = bounded!(TcpListener::bind(addr)).unwrap();
+    let oracle_addr = oracle.local_addr().unwrap();
+    let stop = CancellationToken::new();
+    let oracle_task = tokio::spawn({
+        let stopped = stop.clone();
+        let service =
+            routes::router(providers.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        async move {
+            axum::serve(oracle, service)
+                .with_graceful_shutdown(stopped.cancelled_owned())
+                .await
+                .unwrap();
+        }
+    });
     let binder = TokioBinder(AxumListenerFactory::new(providers));
-    let listener = bounded!(binder.bind(
-        &ListenTarget::new("localhost", 0),
-        "127.0.0.1:0".parse().unwrap(),
-    ))
-    .unwrap();
+    let listener = bounded!(binder.bind(&ListenTarget::new("localhost", 0), addr)).unwrap();
 
-    let state_bytes = bounded!(http_get(listener.address(), "/json/v2")).unwrap();
-    let state_resp = String::from_utf8(state_bytes).unwrap();
-    assert!(state_resp.starts_with("HTTP/1.1 200 OK"));
-    assert!(!delegate.state_saw_extensions.load(Ordering::SeqCst));
-
-    let other_bytes = bounded!(http_get(listener.address(), "/")).unwrap();
-    let other_resp = String::from_utf8(other_bytes).unwrap();
-    assert!(other_resp.starts_with("HTTP/1.1 200 OK"));
-    assert!(delegate.other_saw_extensions.load(Ordering::SeqCst));
+    fn framing(bytes: &[u8]) -> (Vec<&str>, &str) {
+        let (headers, body) = std::str::from_utf8(bytes)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap();
+        (
+            headers
+                .split("\r\n")
+                .filter(|line| !line.starts_with("date:"))
+                .collect(),
+            body,
+        )
+    }
+    for path in ["/tools/example", "/json/v2", "/api/missing"] {
+        for method in ["GET", "HEAD"] {
+            let direct = bounded!(http_request(listener.address(), method, path)).unwrap();
+            let oracle = bounded!(http_request(oracle_addr, method, path)).unwrap();
+            let (headers, body) = framing(&direct);
+            assert_eq!(framing(&oracle), (headers.clone(), body), "{method} {path}");
+            if method == "HEAD" {
+                assert!(body.is_empty(), "{path}");
+                if path == "/tools/example" {
+                    assert_eq!(headers[0], "HTTP/1.1 302 Found");
+                    assert!(headers.contains(&"content-length: 0"));
+                }
+            } else if path == "/json/v2" {
+                assert_eq!(body, r#"{"ok":true}"#);
+            }
+        }
+    }
 
     listener.begin_drain();
-    bounded!(time::timeout(
-        Duration::from_millis(100),
-        listener.drained()
-    ))
-    .unwrap();
+    stop.cancel();
+    bounded!(listener.drained());
+    bounded!(oracle_task).unwrap();
 }
