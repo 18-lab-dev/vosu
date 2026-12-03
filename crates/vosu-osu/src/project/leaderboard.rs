@@ -1,10 +1,10 @@
 //! Whole-array leaderboard projection, preserving the 1.x order.
 use super::play::{array, counts, field, map};
-use super::{OsuPointer as P, ProjectionSink};
+use super::{OsuPointer as P, sink::InternalSink};
 use vosu_osu_state::StateBundleSnapshot;
 
-pub(super) fn project(s: &StateBundleSnapshot, sink: &mut dyn ProjectionSink) {
-    sink.put_cbor(P::OsuLeaderboardState, &mut |b| {
+pub(super) fn project_with<S: InternalSink>(s: &StateBundleSnapshot, sink: &mut S) {
+    sink.emit_cbor(P::OsuLeaderboardState, |b| {
         let g = &s.regular.gameplay;
         let p = &g.leaderboard_player;
         map(b, 2);
@@ -23,7 +23,7 @@ pub(super) fn project(s: &StateBundleSnapshot, sink: &mut dyn ProjectionSink) {
         field(b, "position", &p.position);
         field(b, "isPassing", &p.is_passing);
     });
-    sink.put_cbor(P::OsuLeaderboard, &mut |b| {
+    sink.emit_cbor(P::OsuLeaderboard, |b| {
         array(b, s.regular.gameplay.leaderboard_scores.len());
         for p in &s.regular.gameplay.leaderboard_scores {
             map(b, 11);

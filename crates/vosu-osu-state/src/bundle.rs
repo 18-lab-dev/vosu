@@ -81,6 +81,20 @@ enum CalculationApplyOutcome {
     AppliedRetryable,
 }
 
+struct PendingRegularCalculation {
+    status: i64,
+    mode: i64,
+    mods: CalculateMods,
+    key: StateCalculationKey,
+    entry: Option<Arc<StateBundleSnapshot>>,
+}
+
+type RegularCalculationFuture<'a> = Pin<
+    Box<
+        dyn Future<Output = Result<Option<Arc<StateBundleSnapshot>>, StateWorkerError>> + Send + 'a,
+    >,
+>;
+
 pub struct StateBundle {
     source: ClientType,
     generation: u64,

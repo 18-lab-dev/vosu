@@ -1,11 +1,18 @@
 //! Performance table and graph; DiffSink retains whole-value encodings.
 use super::play::{array, field, map, text};
-use super::{OsuPointer as P, ProjectionSink};
+use super::{OsuPointer as P, sink::InternalSink};
+#[cfg(test)]
+use super::{ProjectionSink, sink::DynSink};
 use vosu_osu_model::fix_decimals;
 use vosu_osu_state::StateBundleSnapshot;
 
+#[cfg(test)]
 pub(super) fn project(s: &StateBundleSnapshot, sink: &mut dyn ProjectionSink) {
-    sink.put_cbor(P::OsuPerformanceAccuracy, &mut |b| {
+    project_with(s, &mut DynSink(sink));
+}
+
+pub(super) fn project_with<S: InternalSink>(s: &StateBundleSnapshot, sink: &mut S) {
+    sink.emit_cbor(P::OsuPerformanceAccuracy, |b| {
         map(b, 11);
         for (key, n) in [
             ("90", 90),
@@ -27,7 +34,7 @@ pub(super) fn project(s: &StateBundleSnapshot, sink: &mut dyn ProjectionSink) {
             );
         }
     });
-    sink.put_cbor(P::OsuPerformanceGraph, &mut |b| {
+    sink.emit_cbor(P::OsuPerformanceGraph, |b| {
         let graph = &s.regular.beatmap.graph;
         map(b, 3);
         field(b, "primary", &graph.primary);

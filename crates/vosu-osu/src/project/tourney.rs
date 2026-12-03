@@ -1,7 +1,9 @@
 //! Tournament projection with explicit source readiness, separate from wire errors.
 pub(super) mod stable;
 use super::settings::{Cbor, emit};
-use super::{OsuPointer, ProjectionSink, SessionFacts};
+use super::{OsuPointer, SessionFacts, sink::InternalSink};
+#[cfg(test)]
+use super::{ProjectionSink, sink::DynSink};
 use vosu_osu_model::{
     enums::ClientType, memory::LazerSpectatorEntry, names::*, states::MultiplayerTeamType,
 };
@@ -32,10 +34,19 @@ impl AvailabilityCache {
     }
 }
 
+#[cfg(test)]
 pub(super) fn project(
     snap: &StateBundleSnapshot,
     facts: &SessionFacts,
     sink: &mut dyn ProjectionSink,
+) {
+    project_with(snap, facts, &mut DynSink(sink));
+}
+
+pub(super) fn project_with<S: InternalSink>(
+    snap: &StateBundleSnapshot,
+    facts: &SessionFacts,
+    sink: &mut S,
 ) {
     let availability = if missing_score(snap, facts) {
         "missingScore"
@@ -47,7 +58,7 @@ pub(super) fn project(
     } else {
         "ready"
     };
-    sink.put(
+    sink.emit_value(
         OsuPointer::OsuTourneyAvailability,
         vosu_plugin_api::PublishValueRef::String(availability),
     );

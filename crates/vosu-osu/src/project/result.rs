@@ -1,10 +1,10 @@
 //! Results-screen fields retain the unrounded 1.x result pp values.
 use super::play::{counts, field, map, number_name, statistics_map, text};
-use super::{OsuPointer as P, ProjectionSink};
+use super::{OsuPointer as P, sink::InternalSink};
 use vosu_osu_state::StateBundleSnapshot;
 
-pub(super) fn project(s: &StateBundleSnapshot, sink: &mut dyn ProjectionSink) {
-    sink.put_cbor(P::OsuResult, &mut |b| {
+pub(super) fn project_with<S: InternalSink>(s: &StateBundleSnapshot, sink: &mut S) {
+    sink.emit_cbor(P::OsuResult, |b| {
         let r = &s.regular.result_screen;
         let raw = &r.raw;
         map(b, 12);

@@ -189,29 +189,6 @@ impl StateBundle {
         }
     }
 
-    pub(super) fn capture_plan(&self) -> RegularCapturePlan {
-        RegularCapturePlan {
-            previous_checksum: self.menu.previous_md5.clone(),
-            read_mp3_length: self.source == ClientType::Lazer
-                || self
-                    .menu
-                    .folder
-                    .as_deref()
-                    .is_some_and(|folder| !folder.is_empty()),
-            status: self.global.status,
-            gameplay_time: self.global.play_time,
-            first_object_time: if self.beatmap.checksum == self.menu.checksum {
-                self.beatmap.first_object_time
-            } else {
-                None
-            },
-            tourney_messages: helpers::tourney_messages_arc(&self.tourney.messages),
-            read_tourney_user: self.is_tourney_spectator,
-            read_mania_scroll_speed: self.read_mania_scroll_speed,
-            show_mp_commands: self.show_mp_commands,
-        }
-    }
-
     pub(super) fn calculation_key(
         &self,
         mode: i64,
@@ -342,10 +319,10 @@ impl StateBundle {
         (current, self.calculation.calculate(request))
     }
 
-    pub(super) async fn apply_regular_inner(
+    fn apply_regular_sync(
         &mut self,
         snapshot: &RawRegularSnapshot,
-    ) -> Result<Option<Arc<StateBundleSnapshot>>, StateWorkerError> {
+    ) -> Option<PendingRegularCalculation> {
         let regular_global_is_stale =
             snapshot.context().base_precise_global_sequence < self.latest_precise_global_sequence;
         self.refresh_config();
@@ -359,7 +336,7 @@ impl StateBundle {
             self.global.game_folder = self.instance_root.to_string_lossy().into_owned();
         }
         match snapshot.global() {
-            Ok(ReadStatus::NotReady) if self.source == ClientType::Lazer => return Ok(None),
+            Ok(ReadStatus::NotReady) if self.source == ClientType::Lazer => return None,
             Ok(ReadStatus::NotReady) => {}
             Ok(ReadStatus::Ready(raw_global)) => {
                 let play_time_changed = self.global.play_time != raw_global.play_time;
@@ -414,7 +391,7 @@ impl StateBundle {
         }
 
         if !self.apply_regular_menu(snapshot) {
-            return Ok(None);
+            return None;
         }
 
         let status = self.global.status;
@@ -422,7 +399,7 @@ impl StateBundle {
             && let Some(result_read) = snapshot.result_screen()
         {
             match result_read {
-                Ok(ReadStatus::NotReady) => return Ok(None),
+                Ok(ReadStatus::NotReady) => return None,
                 Ok(ReadStatus::Ready(result)) => self.result_screen.apply(result, self.source),
                 _ => {}
             }
@@ -591,73 +568,97 @@ impl StateBundle {
             if editor_changed {
                 let calculation_mods = calculation_mods.clone();
                 if let Some(key) = self.calculation_key(calculation_mode, &calculation_mods) {
-                    let (current, future) = self.start_calculation(
-                        snapshot,
+                    return Some(PendingRegularCalculation {
                         status,
-                        calculation_mode,
-                        &calculation_mods,
-                        &key,
+                        mode: calculation_mode,
+                        mods: calculation_mods,
+                        key,
                         entry,
-                    );
-                    let mut current_is_reusable = true;
-                    match future.await {
-                        Ok(result) => {
-                            let outcome = self.apply_calculation(result, &key, &calculation_mods);
-                            if outcome != CalculationApplyOutcome::Mismatched {
-                                current_is_reusable = !matches!(
-                                    outcome,
-                                    CalculationApplyOutcome::Applied
-                                        | CalculationApplyOutcome::AppliedRetryable
-                                );
-                                if matches!(
-                                    outcome,
-                                    CalculationApplyOutcome::Applied
-                                        | CalculationApplyOutcome::AppliedRetryable
-                                ) {
-                                    self.calculation_failures = 0;
-                                }
-                                if outcome != CalculationApplyOutcome::AppliedRetryable {
-                                    helpers::write_state_key(
-                                        &mut self.previous_state_key,
-                                        &key.checksum,
-                                        calculation_mode,
-                                        &key.mods_checksum,
-                                    );
-                                    self.previous_mp3_length = self.menu.mp3_length;
-                                    if status == GameState::Edit.value() as i64 {
-                                        self.previous_time = self.global.play_time;
-                                    }
-                                }
-                            }
-                        }
-                        Err(StateWorkerError::Transition(message)) => {
-                            self.calculation_failures = self.calculation_failures.saturating_add(1);
-
-                            if self.calculation_failures <= 10 {
-                                tracing::debug!(
-                                    source = ?self.source,
-                                    failures = self.calculation_failures,
-                                    error = %message,
-                                    "state calculation failed; retaining stale state"
-                                );
-                            } else if self.calculation_failures == 11 {
-                                tracing::error!(
-                                    source = ?self.source,
-                                    failures = self.calculation_failures,
-                                    error = %message,
-                                    "state calculation repeatedly failed; retaining stale state"
-                                );
-                            }
-                        }
-                        Err(error) => return Err(error),
-                    }
-                    if current_is_reusable {
-                        return Ok(Some(current));
-                    }
+                    });
                 }
             }
         }
-        Ok(None)
+        None
+    }
+
+    fn finish_regular_calculation<'a>(
+        &'a mut self,
+        snapshot: &'a RawRegularSnapshot,
+        pending: PendingRegularCalculation,
+    ) -> RegularCalculationFuture<'a> {
+        Box::pin(async move {
+            let PendingRegularCalculation {
+                status,
+                mode: calculation_mode,
+                mods: calculation_mods,
+                key,
+                entry,
+            } = pending;
+            let (current, future) = self.start_calculation(
+                snapshot,
+                status,
+                calculation_mode,
+                &calculation_mods,
+                &key,
+                entry,
+            );
+            let mut current_is_reusable = true;
+            match future.await {
+                Ok(result) => {
+                    let outcome = self.apply_calculation(result, &key, &calculation_mods);
+                    if outcome != CalculationApplyOutcome::Mismatched {
+                        current_is_reusable = !matches!(
+                            outcome,
+                            CalculationApplyOutcome::Applied
+                                | CalculationApplyOutcome::AppliedRetryable
+                        );
+                        if matches!(
+                            outcome,
+                            CalculationApplyOutcome::Applied
+                                | CalculationApplyOutcome::AppliedRetryable
+                        ) {
+                            self.calculation_failures = 0;
+                        }
+                        if outcome != CalculationApplyOutcome::AppliedRetryable {
+                            helpers::write_state_key(
+                                &mut self.previous_state_key,
+                                &key.checksum,
+                                calculation_mode,
+                                &key.mods_checksum,
+                            );
+                            self.previous_mp3_length = self.menu.mp3_length;
+                            if status == GameState::Edit.value() as i64 {
+                                self.previous_time = self.global.play_time;
+                            }
+                        }
+                    }
+                }
+                Err(StateWorkerError::Transition(message)) => {
+                    self.calculation_failures = self.calculation_failures.saturating_add(1);
+
+                    if self.calculation_failures <= 10 {
+                        tracing::debug!(
+                            source = ?self.source,
+                            failures = self.calculation_failures,
+                            error = %message,
+                            "state calculation failed; retaining stale state"
+                        );
+                    } else if self.calculation_failures == 11 {
+                        tracing::error!(
+                            source = ?self.source,
+                            failures = self.calculation_failures,
+                            error = %message,
+                            "state calculation repeatedly failed; retaining stale state"
+                        );
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+            if current_is_reusable {
+                return Ok(Some(current));
+            }
+            Ok(None)
+        })
     }
 
     fn stable_mania_metadata(&self, snapshot: &RawPreciseSnapshot) -> StableManiaMetadata {
@@ -742,31 +743,7 @@ impl StateBundle {
                 && let Some(Ok(ReadStatus::Ready(keys))) = snapshot.key_overlay()
             {
                 if self.source == ClientType::Lazer {
-                    let identities_match = self.gameplay.keypress_identity_mode
-                        == Some(self.gameplay.keypress_mode)
-                        && keys.len() == self.gameplay.keypresses.len()
-                        && keys
-                            .iter()
-                            .zip(&self.gameplay.keypresses)
-                            .all(|(current, previous)| current.name == previous.name);
-                    let values_match = identities_match
-                        && keys
-                            .iter()
-                            .zip(&self.gameplay.keypresses)
-                            .all(|(current, previous)| {
-                                let (is_pressed, count) = helpers::sanitize_key(current);
-                                previous.is_pressed == is_pressed && previous.count == count
-                            });
-                    if !values_match {
-                        helpers::update_lazer_keypresses(
-                            &mut self.gameplay.keypresses,
-                            keys,
-                            identities_match,
-                            self.global.play_time,
-                        );
-                        self.gameplay.keypress_identity_mode = Some(self.gameplay.keypress_mode);
-                        helpers::update_overlay_in_place(&mut self.gameplay.key_overlay, keys);
-                    }
+                    helpers::apply_lazer_keys(&mut self.gameplay, keys, self.global.play_time);
                 } else if keys.len() < 4 {
                     self.gameplay.key_overlay.clear();
                 } else {
@@ -1006,7 +983,10 @@ impl SnapshotTransition for StateBundle {
         snapshot: Arc<RawRegularSnapshot>,
     ) -> TransitionFuture<'a, RegularTransition<Self::Publication>> {
         Box::pin(async move {
-            let reusable_publication = self.apply_regular_inner(&snapshot).await?;
+            let reusable_publication = match self.apply_regular_sync(&snapshot) {
+                Some(pending) => self.finish_regular_calculation(&snapshot, pending).await?,
+                None => None,
+            };
             let (mode, mods) = self.current_mode_mods(self.global.status);
             let context = self.context(mode, mods);
             let next_capture = self.capture_plan();

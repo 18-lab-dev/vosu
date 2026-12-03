@@ -191,10 +191,16 @@ impl<H: HostServices + Send + Sync + 'static> BusPublisher<H> {
                     .inner
                     .as_mut()
                     .expect("active publisher owns its buffers");
-                let reset = inner.projector.last_snapshot.as_ref().is_some_and(|last| {
-                    last.generation != snapshot.generation
-                        || last.reset_epoch != snapshot.reset_epoch
-                });
+                let (reset, unchanged) = match inner.projector.last_snapshot.as_ref() {
+                    Some(last) if Arc::ptr_eq(last, &snapshot) => (false, true),
+                    Some(last) => (
+                        last.generation != snapshot.generation
+                            || last.reset_epoch != snapshot.reset_epoch,
+                        Arc::ptr_eq(&last.regular, &snapshot.regular)
+                            && Arc::ptr_eq(&last.precise, &snapshot.precise),
+                    ),
+                    None => (false, false),
+                };
                 if reset {
                     inner.projector.invalidate();
                     inner.caches = Caches::default();
@@ -205,16 +211,21 @@ impl<H: HostServices + Send + Sync + 'static> BusPublisher<H> {
                     .resources
                     .get()
                     .is_some_and(|r| r.revision() != inner.resource_revision);
+                let old_foreground = inner.facts.foreground;
                 inner.facts.foreground = match self.foreground.load(Ordering::Acquire) {
                     1 => Some(false),
                     2 => Some(true),
                     _ => None,
                 };
-                let unchanged = inner.projector.last_snapshot.as_ref().is_some_and(|last| {
-                    Arc::ptr_eq(&last.regular, &snapshot.regular)
-                        && Arc::ptr_eq(&last.precise, &snapshot.precise)
-                });
-                if force || reset || inner.retry || resource_changed || !unchanged {
+                let foreground_changed = inner.facts.foreground != old_foreground;
+                if force
+                    || reset
+                    || inner.retry
+                    || resource_changed
+                    || foreground_changed
+                    || !unchanged
+                {
+                    let mut tourney_agg_dirty = false;
                     if self.aggregate_revision.load(Ordering::Acquire) != inner.aggregate_revision {
                         let guard = self
                             .aggregate
@@ -222,8 +233,13 @@ impl<H: HostServices + Send + Sync + 'static> BusPublisher<H> {
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         inner.caches.stable_tourney = guard.clone();
                         inner.aggregate_revision = self.aggregate_revision.load(Ordering::Acquire);
+                        tourney_agg_dirty = true;
                     }
-                    inner.projector.prepare(&snapshot);
+                    inner.projector.prepare_with_session(
+                        &snapshot,
+                        force || foreground_changed,
+                        tourney_agg_dirty,
+                    );
                     // Retain the attempted snapshot so a refresh after an unwind
                     // can retry even the first publication.
                     inner.projector.last_snapshot = Some(snapshot.clone());
@@ -281,7 +297,6 @@ impl<H: HostServices + Send + Sync + 'static> BusPublisher<H> {
                             }
                         }
                     }
-                    inner.projector.last_snapshot = Some(snapshot);
                     inner.retry = !accepted;
                     if !accepted {
                         inner.projector.invalidate();

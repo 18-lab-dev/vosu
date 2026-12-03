@@ -1,5 +1,7 @@
 //! Stable filesystem metadata is sampled only when its root/name inputs change.
-use super::{OsuPointer as P, ProjectionSink, SessionFacts};
+use super::{OsuPointer as P, SessionFacts, sink::InternalSink};
+#[cfg(test)]
+use super::{ProjectionSink, sink::DynSink};
 use vosu_osu_model::enums::ClientType;
 use vosu_osu_state::StateBundleSnapshot;
 use vosu_plugin_api::PublishValueRef as V;
@@ -13,11 +15,20 @@ impl SkinCache {
     pub(super) fn take_error(&mut self) -> Option<std::io::Error> {
         self.pending_error.take()
     }
+    #[cfg(test)]
     pub(super) fn project(
         &mut self,
         facts: &SessionFacts,
         snap: &StateBundleSnapshot,
         sink: &mut dyn ProjectionSink,
+    ) {
+        self.project_with(facts, snap, &mut DynSink(sink));
+    }
+    pub(super) fn project_with<S: InternalSink>(
+        &mut self,
+        facts: &SessionFacts,
+        snap: &StateBundleSnapshot,
+        sink: &mut S,
     ) {
         let g = &snap.regular.global;
         let inputs = (&g.game_folder, &g.skin_folder);
@@ -50,12 +61,12 @@ impl SkinCache {
                 }
             }
         }
-        sink.put(
+        sink.emit_value(
             P::OsuSkinBuiltin,
             skin.and_then(|s| s.builtin.as_deref())
                 .map_or(V::Null, V::String),
         );
-        sink.put(
+        sink.emit_value(
             P::OsuSkinBase,
             if stable {
                 V::String("legacy")
@@ -64,11 +75,11 @@ impl SkinCache {
                     .map_or(V::Null, V::String)
             },
         );
-        sink.put(
+        sink.emit_value(
             P::OsuSkinVariant,
             V::String(if stable { "stable" } else { "lazer" }),
         );
-        sink.put(
+        sink.emit_value(
             P::OsuSkinFiles,
             V::Bool(if stable {
                 self.files

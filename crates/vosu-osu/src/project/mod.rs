@@ -41,7 +41,8 @@ pub struct SessionFacts {
 
 pub type Projection = fn(&StateBundleSnapshot, &SessionFacts, &mut dyn ProjectionSink);
 // Each projection unit extends this list without changing publication mechanics.
-const PROJECTIONS: &[Projection] = &[common::project, play::project, settings::project_all];
+// A `static` guarantees one canonical slice address for default fast-path dispatch.
+static PROJECTIONS: [Projection; 3] = [common::project, play::project, settings::project_all];
 #[derive(Default)]
 /// Session-owned caches for stateful projections, retained across samples.
 pub struct Caches {
@@ -57,30 +58,44 @@ impl Caches {
         self.tourney.take_transition()
     }
 }
-pub(crate) fn project_stateful(
+fn project_stateful_with<S: sink::InternalSink>(
     caches: &mut Caches,
     facts: &SessionFacts,
     snapshot: &StateBundleSnapshot,
-    sink: &mut dyn ProjectionSink,
+    sink: &mut S,
 ) {
-    if sink.wants(OsuPointer::OsuSkinBuiltin) {
-        caches.skin.project(facts, snapshot, sink);
+    if sink.wants_ptr(OsuPointer::OsuSkinBuiltin) {
+        caches.skin.project_with(facts, snapshot, sink);
     }
-    if sink.wants(OsuPointer::OsuTourney) {
-        caches.tourney.update(snapshot, facts);
+    if sink.wants_any(dirty::TOURNEY_ANY_MASK) {
+        if sink.wants_ptr(OsuPointer::OsuTourney) {
+            caches.tourney.update(snapshot, facts);
+        }
+        if let Some(aggregate) = caches.stable_tourney.as_ref() {
+            sink.emit_value(
+                OsuPointer::OsuTourney,
+                vosu_plugin_api::PublishValueRef::Cbor(&aggregate.bytes),
+            );
+            sink.emit_value(
+                OsuPointer::OsuTourneyAvailability,
+                vosu_plugin_api::PublishValueRef::String(aggregate.availability),
+            );
+        } else {
+            tourney::project_with(snapshot, facts, sink);
+        }
     }
-    if let Some(aggregate) = caches.stable_tourney.as_ref() {
-        sink.put(
-            OsuPointer::OsuTourney,
-            vosu_plugin_api::PublishValueRef::Cbor(&aggregate.bytes),
-        );
-        sink.put(
-            OsuPointer::OsuTourneyAvailability,
-            vosu_plugin_api::PublishValueRef::String(aggregate.availability),
-        );
-    } else {
-        tourney::project(snapshot, facts, sink);
-    }
+}
+
+fn project_default<S: sink::InternalSink>(
+    snap: &StateBundleSnapshot,
+    facts: &SessionFacts,
+    caches: &mut Caches,
+    sink: &mut S,
+) {
+    common::project_with(snap, facts, sink);
+    play::project_with(snap, facts, sink);
+    settings::project_all_with(snap, facts, sink);
+    project_stateful_with(caches, facts, snap, sink);
 }
 
 #[derive(Default)]
@@ -98,10 +113,7 @@ impl Projector {
         caches: &mut Caches,
         sink: &mut dyn ProjectionSink,
     ) {
-        for project in PROJECTIONS {
-            project(snap, facts, sink);
-        }
-        project_stateful(caches, facts, snap, sink);
+        project_default(snap, facts, caches, &mut sink::DynSink(sink));
     }
     pub(crate) fn project_into(
         &mut self,
@@ -113,16 +125,36 @@ impl Projector {
     ) {
         let dirty = self.dirty.unwrap_or(dirty::Dirty::ALL);
         let mut sink = DiffSink::filtered(&mut self.last, writer, dirty);
-        for project in projections {
-            project(snap, facts, &mut sink);
+        if projections.len() == PROJECTIONS.len()
+            && std::ptr::eq(projections.as_ptr(), PROJECTIONS.as_ptr())
+        {
+            project_default(snap, facts, caches, &mut sink);
+        } else {
+            for project in projections {
+                project(snap, facts, &mut sink);
+            }
+            project_stateful_with(caches, facts, snap, &mut sink);
         }
-        project_stateful(caches, facts, snap, &mut sink);
         self.dirty = Some(dirty::Dirty::ALL);
     }
     // Compare before the publisher replaces last_snapshot with its attempt.
+    #[cfg(test)]
     pub(crate) fn prepare(&mut self, snap: &StateBundleSnapshot) {
+        self.prepare_with_session(snap, false, false);
+    }
+    pub(crate) fn prepare_with_session(
+        &mut self,
+        snap: &StateBundleSnapshot,
+        session_dirty: bool,
+        tourney_agg_dirty: bool,
+    ) {
         if self.dirty.is_some() {
-            self.dirty = Some(dirty::Dirty::between(self.last_snapshot.as_deref(), snap));
+            self.dirty = Some(dirty::Dirty::between_with_session(
+                self.last_snapshot.as_deref(),
+                snap,
+                session_dirty,
+                tourney_agg_dirty,
+            ));
         }
     }
     pub(crate) fn invalidate(&mut self) {
@@ -131,7 +163,7 @@ impl Projector {
     }
 }
 pub(crate) fn projections() -> &'static [Projection] {
-    PROJECTIONS
+    &PROJECTIONS
 }
 pub(crate) fn stable_tourney(
     manager: Option<&StateBundleSnapshot>,

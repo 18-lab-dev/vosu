@@ -1,34 +1,50 @@
 //! Raw osu! session bookkeeping; foreground is deliberately per-session.
 use super::{
-    OsuPointer as P, ProjectionSink, SessionFacts,
+    OsuPointer as P, SessionFacts,
     common::{map, number, number_name},
+    dirty,
+    sink::InternalSink,
 };
+#[cfg(test)]
+use super::{ProjectionSink, sink::DynSink};
 use vosu_osu_state::StateBundleSnapshot;
 use vosu_plugin_api::PublishValueRef as V;
 
+#[cfg(test)]
 pub(super) fn project(
     s: &StateBundleSnapshot,
     facts: &SessionFacts,
     sink: &mut dyn ProjectionSink,
 ) {
-    sink.put(
+    project_with(s, facts, &mut DynSink(sink));
+}
+
+pub(super) fn project_with<S: InternalSink>(
+    s: &StateBundleSnapshot,
+    facts: &SessionFacts,
+    sink: &mut S,
+) {
+    if !sink.wants_any(dirty::SESSION_MASK) {
+        return;
+    }
+    sink.emit_value(
         P::OsuSessionPlayTime,
         V::F64(s.regular.global.game_time as f64),
     );
-    sink.put(P::OsuSessionPlayCount, V::U64(0));
-    sink.put(P::OsuSessionPaused, V::Bool(s.regular.global.paused));
-    sink.put_cbor(P::OsuInternalPlayClock, &mut |b| {
+    sink.emit_value(P::OsuSessionPlayCount, V::U64(0));
+    sink.emit_value(P::OsuSessionPaused, V::Bool(s.regular.global.paused));
+    sink.emit_cbor(P::OsuInternalPlayClock, |b| {
         let [previous, current] = s.regular.global.play_clock;
         map(
             b,
             &[("previous", V::F64(previous)), ("current", V::F64(current))],
         );
     });
-    sink.put(
+    sink.emit_value(
         P::OsuSessionWatchingReplay,
         V::Bool(s.regular.global.is_watching_replay),
     );
-    sink.put(
+    sink.emit_value(
         P::OsuSessionFocused,
         if cfg!(windows) {
             facts.foreground.map_or(V::Null, V::Bool)
@@ -36,7 +52,7 @@ pub(super) fn project(
             V::Null
         },
     );
-    sink.put(
+    sink.emit_value(
         P::OsuSessionIpcId,
         number(
             facts
@@ -52,11 +68,11 @@ pub(super) fn project(
         vosu_osu_model::names::game_state_name(s.precise.status),
     );
     match facts.settings.devserver_endpoint.as_deref() {
-        None => sink.put(P::OsuSessionServer, V::String("ppy.sh")),
+        None => sink.emit_value(P::OsuSessionServer, V::String("ppy.sh")),
         Some(server) if server.to_str().is_some() => {
-            sink.put(P::OsuSessionServer, V::String(server.to_str().unwrap()));
+            sink.emit_value(P::OsuSessionServer, V::String(server.to_str().unwrap()));
         }
-        Some(server) => sink.put_cbor(P::OsuSessionServer, &mut |out| {
+        Some(server) => sink.emit_cbor(P::OsuSessionServer, |out| {
             let mut len = 0;
             lossy_parts(server, |part| len += part.len());
             super::common::head(out, 3, len as u64);

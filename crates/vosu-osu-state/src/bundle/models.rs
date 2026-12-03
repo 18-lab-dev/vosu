@@ -278,6 +278,9 @@ pub struct BeatmapPPState {
     pub event_status: EventStatus,
 }
 
+static DEFAULT_STRAIN_GRAPH: std::sync::LazyLock<Arc<StrainGraph>> =
+    std::sync::LazyLock::new(|| Arc::new(StrainGraph::default()));
+
 impl Default for BeatmapPPState {
     fn default() -> Self {
         Self {
@@ -290,7 +293,7 @@ impl Default for BeatmapPPState {
             pp_acc: default_pp_acc(),
             source_key: None,
             parsed: None,
-            graph: Arc::new(StrainGraph::default()),
+            graph: Arc::clone(&DEFAULT_STRAIN_GRAPH),
             graph_mp3_length: None,
             event_status: EventStatus::default(),
         }

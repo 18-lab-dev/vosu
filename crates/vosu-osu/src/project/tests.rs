@@ -128,3 +128,10 @@ fn diff_sink_emits_only_changes() {
     emit(&mut last, &mut writer, 2);
     assert_eq!(writer.len(), 3, "failed batches are retried in full");
 }
+
+#[test]
+fn default_projections_slice_has_stable_static_address() {
+    let slice = projections();
+    assert_eq!(slice.len(), PROJECTIONS.len());
+    assert!(std::ptr::eq(slice.as_ptr(), PROJECTIONS.as_ptr()));
+}

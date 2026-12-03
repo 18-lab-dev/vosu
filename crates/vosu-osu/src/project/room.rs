@@ -1,9 +1,16 @@
 //! Multiplayer lobby and ranked-play snapshots.
 use super::settings::emit;
-use super::{OsuPointer as P, ProjectionSink};
+use super::{OsuPointer as P, sink::InternalSink};
+#[cfg(test)]
+use super::{ProjectionSink, sink::DynSink};
 use vosu_osu_state::StateBundleSnapshot;
 
+#[cfg(test)]
 pub(super) fn project(snap: &StateBundleSnapshot, sink: &mut dyn ProjectionSink) {
+    project_with(snap, &mut DynSink(sink));
+}
+
+pub(super) fn project_with<S: InternalSink>(snap: &StateBundleSnapshot, sink: &mut S) {
     emit(sink, P::OsuRoom, |c| {
         let Some(r) = &snap.regular.room.info else {
             c.null();

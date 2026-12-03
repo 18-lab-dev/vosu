@@ -1,5 +1,9 @@
 //! Common fields and allocation-free CBOR primitives for this projection partition.
-use super::{OsuPointer as P, ProjectionSink, SessionFacts, beatmap, session, status_map};
+use super::{
+    OsuPointer as P, ProjectionSink, SessionFacts, beatmap, dirty, session,
+    sink::{DynSink, InternalSink},
+    status_map,
+};
 use vosu_osu_model::fix_decimals;
 use vosu_osu_state::{RegularState, StateBundleSnapshot};
 use vosu_plugin_api::PublishValueRef as V;
@@ -9,77 +13,77 @@ pub(super) fn project(
     facts: &SessionFacts,
     sink: &mut dyn ProjectionSink,
 ) {
-    session::project(s, facts, sink);
-    if ![
-        P::StatusStatus,
-        P::ChartTitle,
-        P::ChartLength,
-        P::ChartKeyCount,
-        P::SkinName,
-        P::PlayJudgements,
-        P::PlayRate,
-    ]
-    .into_iter()
-    .any(|at| sink.wants(at))
-    {
+    project_with(s, facts, &mut DynSink(sink));
+}
+
+pub(super) fn project_with<S: InternalSink>(
+    s: &StateBundleSnapshot,
+    facts: &SessionFacts,
+    sink: &mut S,
+) {
+    session::project_with(s, facts, sink);
+    if sink.wants_any(dirty::BEATMAP_NON_TIME_MASK) {
+        beatmap::project_with(s, facts, sink);
+    } else {
         // Precise time advances without walking any regular projection group.
-        // Progress is genuinely cross-lane: its denominator is the parsed map.
-        sink.put(P::OsuBeatmapTimeLive, V::F64(s.precise.play_time));
-        let length = s
-            .regular
-            .beatmap
-            .parsed
-            .as_ref()
-            .map_or(0.0, |p| p.times.full);
-        sink.put(P::PlayProgress, progress(s, length));
-        return;
+        sink.emit_value(P::OsuBeatmapTimeLive, V::F64(s.precise.play_time));
     }
-    beatmap::project(s, facts, sink);
     let r = &s.regular;
-    sink.put(
-        P::StatusStatus,
-        text(status_map::status(s.precise.status, r.global.paused)),
-    );
-    for (at, value) in [
-        (P::ChartTitle, &r.menu.title),
-        (P::ChartArtist, &r.menu.artist),
-        (P::ChartCharter, &r.menu.creator),
-        (P::ChartDifficultyName, &r.menu.difficulty),
-    ] {
-        sink.put(at, text(value.as_deref()));
+    if sink.wants_ptr(P::StatusStatus) {
+        sink.emit_value(
+            P::StatusStatus,
+            text(status_map::status(s.precise.status, r.global.paused)),
+        );
+    }
+    if sink.wants_any(dirty::MENU) {
+        for (at, value) in [
+            (P::ChartTitle, &r.menu.title),
+            (P::ChartArtist, &r.menu.artist),
+            (P::ChartCharter, &r.menu.creator),
+            (P::ChartDifficultyName, &r.menu.difficulty),
+        ] {
+            sink.emit_value(at, text(value.as_deref()));
+        }
     }
     let parsed = r.beatmap.parsed.as_deref();
-    let length = parsed.map_or(0.0, |p| p.times.full);
-    sink.put(P::ChartLength, V::F64(length));
-    sink.put(
-        P::ChartBpm,
-        V::F64(
-            vosu_osu_model::fix_decimals_to(parsed.map_or(0.0, |p| p.bpm_base.common), 4)
-                .unwrap_or(0.0),
-        ),
-    );
-    sink.put(
-        P::ChartKeyCount,
-        if mode(r, s.precise.status) == Some(3) {
+    if sink.wants_any(dirty::CHART_META_MASK) {
+        let length = parsed.map_or(0.0, |p| p.times.full);
+        sink.emit_value(P::ChartLength, V::F64(length));
+        sink.emit_value(
+            P::ChartBpm,
             V::F64(
-                fix_decimals(parsed.map_or(0.0, |p| p.engine.converted_difficulty.circle_size))
-                    .round(),
-            )
-        } else {
-            V::Null
-        },
-    );
-    sink.put(
-        P::SkinName,
-        V::String(
-            r.settings
-                .values
-                .get("skin")
-                .and_then(|v| v.get("name"))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(""),
-        ),
-    );
+                vosu_osu_model::fix_decimals_to(parsed.map_or(0.0, |p| p.bpm_base.common), 4)
+                    .unwrap_or(0.0),
+            ),
+        );
+        sink.emit_value(
+            P::ChartKeyCount,
+            if mode(r, s.precise.status) == Some(3) {
+                V::F64(
+                    fix_decimals(parsed.map_or(0.0, |p| p.engine.converted_difficulty.circle_size))
+                        .round(),
+                )
+            } else {
+                V::Null
+            },
+        );
+    }
+    if sink.wants_ptr(P::SkinName) {
+        sink.emit_value(
+            P::SkinName,
+            V::String(
+                r.settings
+                    .values
+                    .get("skin")
+                    .and_then(|v| v.get("name"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(""),
+            ),
+        );
+    }
+    if !sink.wants_any(dirty::COMMON_PLAY_MASK) {
+        return;
+    }
     let in_play = s.precise.status == 2;
     let g = &r.gameplay;
     for (at, value) in [
@@ -101,14 +105,26 @@ pub(super) fn project(
                 _ => None,
             }),
         ),
-        (P::PlayProgress, progress(s, length)),
-        (P::PlayRate, number(beatmap::rate(s, facts))),
     ] {
-        sink.put(at, if in_play { value } else { V::Null });
+        sink.emit_value(at, if in_play { value } else { V::Null });
+    }
+    if sink.wants_ptr(P::PlayProgress) {
+        let length = parsed.map_or(0.0, |p| p.times.full);
+        sink.emit_value(P::PlayProgress, progress(s, length));
+    }
+    if sink.wants_ptr(P::PlayRate) {
+        sink.emit_value(
+            P::PlayRate,
+            if in_play {
+                number(beatmap::rate(s, facts))
+            } else {
+                V::Null
+            },
+        );
     }
     if in_play {
         let st = &g.statistics;
-        sink.put_cbor(P::PlayJudgements, &mut |out| {
+        sink.emit_cbor(P::PlayJudgements, |out| {
             head(out, 4, 6);
             for (ordinal, (id, name, count)) in [
                 ("perfect", "Perfect", st.perfect),
@@ -133,7 +149,7 @@ pub(super) fn project(
             }
         });
     } else {
-        sink.put(P::PlayJudgements, V::Null);
+        sink.emit_value(P::PlayJudgements, V::Null);
     }
 }
 
@@ -158,8 +174,8 @@ pub(super) fn text(v: Option<&str>) -> V<'_> {
 pub(super) fn number(v: Option<f64>) -> V<'static> {
     v.map_or(V::Null, V::F64)
 }
-pub(super) fn number_name(sink: &mut dyn ProjectionSink, at: P, number: V<'_>, name: &str) {
-    sink.put_cbor(at, &mut |out| {
+pub(super) fn number_name<S: InternalSink>(sink: &mut S, at: P, number: V<'_>, name: &str) {
+    sink.emit_cbor(at, |out| {
         map(out, &[("number", number), ("name", V::String(name))])
     });
 }

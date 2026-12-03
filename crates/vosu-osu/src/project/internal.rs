@@ -1,15 +1,25 @@
 //! Filesystem names are published only inside the schema's plugin-only subtree.
 use super::settings::emit;
-use super::{OsuPointer, ProjectionSink, SessionFacts};
+use super::{OsuPointer, SessionFacts, sink::InternalSink};
+#[cfg(test)]
+use super::{ProjectionSink, sink::DynSink};
 use vosu_osu_model::enums::ClientType;
 use vosu_osu_state::StateBundleSnapshot;
 fn nonempty(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
 }
+#[cfg(test)]
 pub(super) fn project(
     snap: &StateBundleSnapshot,
     facts: &SessionFacts,
     sink: &mut dyn ProjectionSink,
+) {
+    project_with(snap, facts, &mut DynSink(sink));
+}
+pub(super) fn project_with<S: InternalSink>(
+    snap: &StateBundleSnapshot,
+    facts: &SessionFacts,
+    sink: &mut S,
 ) {
     let g = &snap.regular.global;
     let m = &snap.regular.menu;

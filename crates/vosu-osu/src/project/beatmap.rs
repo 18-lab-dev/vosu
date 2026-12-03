@@ -2,6 +2,7 @@
 use super::{
     OsuPointer as P, ProjectionSink, SessionFacts,
     common::{head, map, mode, number, number_name, scalar, text},
+    sink::{DynSink, InternalSink},
 };
 use vosu_osu_model::{
     enums::ClientType,
@@ -30,6 +31,14 @@ pub(super) fn project(
     facts: &SessionFacts,
     sink: &mut dyn ProjectionSink,
 ) {
+    project_with(s, facts, &mut DynSink(sink));
+}
+
+pub(super) fn project_with<S: InternalSink>(
+    s: &StateBundleSnapshot,
+    facts: &SessionFacts,
+    sink: &mut S,
+) {
     let r = &s.regular;
     let p = r.beatmap.parsed.as_deref();
     let original_mode = r.beatmap.mode.unwrap_or(0);
@@ -41,35 +50,35 @@ pub(super) fn project(
             original_mode == 0 && Some(original_mode) != mode(r, s.precise.status),
         ),
     ] {
-        sink.put(at, V::Bool(value));
+        sink.emit_value(at, V::Bool(value));
     }
-    sink.put(P::OsuBeatmapTimeLive, V::F64(s.precise.play_time));
-    sink.put(P::OsuBeatmapTimeRate, number(rate(s, facts)));
-    sink.put(
+    sink.emit_value(P::OsuBeatmapTimeLive, V::F64(s.precise.play_time));
+    sink.emit_value(P::OsuBeatmapTimeRate, number(rate(s, facts)));
+    sink.emit_value(
         P::OsuBeatmapTimeRunning,
         r.global
             .render
             .and_then(|r| r.clock)
             .map_or(V::Null, |c| V::Bool(c.running)),
     );
-    sink.put(
+    sink.emit_value(
         P::OsuBeatmapTimeFirstObject,
         V::I64(r.beatmap.first_object_time.unwrap_or(0)),
     );
-    sink.put(
+    sink.emit_value(
         P::OsuBeatmapTimeLastObject,
         V::F64(p.map_or(0.0, |p| p.times.full)),
     );
-    sink.put(P::OsuBeatmapTimeMp3Length, number(r.menu.mp3_length));
-    sink.put(
+    sink.emit_value(P::OsuBeatmapTimeMp3Length, number(r.menu.mp3_length));
+    sink.emit_value(
         P::OsuBeatmapSelectionMode,
         r.menu.gamemode.map_or(V::Null, V::I64),
     );
-    sink.put(
+    sink.emit_value(
         P::OsuBeatmapTimeFirstHitObject,
         p.map_or(V::Null, |p| V::I64(i64::from(p.times.first_object))),
     );
-    sink.put(
+    sink.emit_value(
         P::OsuBeatmapTimePreview,
         p.map_or(V::Null, |p| V::I64(i64::from(p.times.preview))),
     );
@@ -91,25 +100,25 @@ pub(super) fn project(
         (P::OsuBeatmapMapper, &r.menu.creator),
         (P::OsuBeatmapVersion, &r.menu.difficulty),
     ] {
-        sink.put(at, text(value.as_deref()));
+        sink.emit_value(at, text(value.as_deref()));
     }
-    sink.put(P::OsuBeatmapId, r.menu.map_id.map_or(V::Null, V::I64));
-    sink.put(P::OsuBeatmapSet, r.menu.set_id.map_or(V::Null, V::I64));
+    sink.emit_value(P::OsuBeatmapId, r.menu.map_id.map_or(V::Null, V::I64));
+    sink.emit_value(P::OsuBeatmapSet, r.menu.set_id.map_or(V::Null, V::I64));
     number_name(
         sink,
         P::OsuBeatmapMode,
         V::I64(original_mode),
         ruleset_name(original_mode),
     );
-    sink.put(
+    sink.emit_value(
         P::OsuBeatmapSource,
         V::String(p.map_or("", |p| &p.metadata.source)),
     );
-    sink.put(
+    sink.emit_value(
         P::OsuBeatmapTags,
         V::String(p.map_or("", |p| &p.metadata.tags)),
     );
-    sink.put_cbor(P::OsuBeatmapStats, &mut |out| {
+    sink.emit_cbor(P::OsuBeatmapStats, |out| {
         let a = p.map(|p| &p.engine.difficulty);
         let orig = p.map(|p| &p.engine.original_difficulty);
         let conv = p.map(|p| &p.engine.converted_difficulty);

@@ -1,11 +1,18 @@
 //! Bancho profile projection without cloning capture strings.
 use super::settings::emit;
-use super::{OsuPointer, ProjectionSink};
+use super::{OsuPointer, sink::InternalSink};
+#[cfg(test)]
+use super::{ProjectionSink, sink::DynSink};
 use std::fmt::Write;
 use vosu_osu_model::names::*;
 use vosu_osu_state::StateBundleSnapshot;
 
+#[cfg(test)]
 pub(super) fn project(snap: &StateBundleSnapshot, sink: &mut dyn ProjectionSink) {
+    project_with(snap, &mut DynSink(sink));
+}
+
+pub(super) fn project_with<S: InternalSink>(snap: &StateBundleSnapshot, sink: &mut S) {
     emit(sink, OsuPointer::OsuProfile, |c| {
         let user = snap.regular.user.profile.as_ref();
         c.map(14);

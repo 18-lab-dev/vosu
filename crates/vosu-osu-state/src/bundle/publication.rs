@@ -104,24 +104,36 @@ impl StateBundle {
     }
 
     pub(super) fn build_precise_state(&self, prior: Option<&PreciseState>) -> PreciseState {
-        let key_overlay = prior
-            .filter(|state| state.key_overlay.as_ref() == &self.gameplay.key_overlay)
-            .map_or_else(
-                || Arc::new(self.gameplay.key_overlay.clone()),
-                |state| Arc::clone(&state.key_overlay),
-            );
-        let keypresses = prior
-            .filter(|state| state.keypresses.as_ref() == &self.gameplay.keypresses)
-            .map_or_else(
-                || Arc::new(self.gameplay.keypresses.clone()),
-                |state| Arc::clone(&state.keypresses),
-            );
-        let hit_errors = prior
-            .filter(|state| state.hit_errors.as_ref() == &self.gameplay.hit_errors)
-            .map_or_else(
-                || Arc::new(self.gameplay.hit_errors.clone()),
-                |state| Arc::clone(&state.hit_errors),
-            );
+        let key_overlay = if self.gameplay.key_overlay.is_empty() {
+            helpers::empty_key_overlay_arc()
+        } else {
+            prior
+                .filter(|state| state.key_overlay.as_ref() == &self.gameplay.key_overlay)
+                .map_or_else(
+                    || Arc::new(self.gameplay.key_overlay.clone()),
+                    |state| Arc::clone(&state.key_overlay),
+                )
+        };
+        let keypresses = if self.gameplay.keypresses.is_empty() {
+            helpers::empty_keypresses_arc()
+        } else {
+            prior
+                .filter(|state| state.keypresses.as_ref() == &self.gameplay.keypresses)
+                .map_or_else(
+                    || Arc::new(self.gameplay.keypresses.clone()),
+                    |state| Arc::clone(&state.keypresses),
+                )
+        };
+        let hit_errors = if helpers::hit_errors_is_empty(&self.gameplay.hit_errors) {
+            helpers::empty_hit_errors_arc()
+        } else {
+            prior
+                .filter(|state| state.hit_errors.as_ref() == &self.gameplay.hit_errors)
+                .map_or_else(
+                    || Arc::new(self.gameplay.hit_errors.clone()),
+                    |state| Arc::clone(&state.hit_errors),
+                )
+        };
 
         PreciseState {
             status: self.global.status,
@@ -154,6 +166,29 @@ impl StateBundle {
         }
         self.precise_dirty = false;
         self.snapshot()
+    }
+
+    pub(super) fn capture_plan(&self) -> RegularCapturePlan {
+        RegularCapturePlan {
+            previous_checksum: self.menu.previous_md5.clone(),
+            read_mp3_length: self.source == ClientType::Lazer
+                || self
+                    .menu
+                    .folder
+                    .as_deref()
+                    .is_some_and(|folder| !folder.is_empty()),
+            status: self.global.status,
+            gameplay_time: self.global.play_time,
+            first_object_time: if self.beatmap.checksum == self.menu.checksum {
+                self.beatmap.first_object_time
+            } else {
+                None
+            },
+            tourney_messages: helpers::tourney_messages_arc(&self.tourney.messages),
+            read_tourney_user: self.is_tourney_spectator,
+            read_mania_scroll_speed: self.read_mania_scroll_speed,
+            show_mp_commands: self.show_mp_commands,
+        }
     }
 
     pub(super) fn publish_precise_state(&mut self) -> Arc<StateBundleSnapshot> {

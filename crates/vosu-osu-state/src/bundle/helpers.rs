@@ -3,11 +3,38 @@ use std::sync::{Arc, LazyLock};
 
 use vosu_osu_model::safe_join;
 use vosu_osu_model::states::{
-    CalculateMods, KeyOverlayButton, KeypressButton, Mod, Statistics, TourneyManagerChatItem,
+    CalculateMods, HitErrorArray, KeyOverlayButton, KeypressButton, Mod, Statistics,
+    TourneyManagerChatItem,
 };
 
 static EMPTY_TOURNEY_MESSAGES: LazyLock<Arc<[TourneyManagerChatItem]>> =
     LazyLock::new(|| Arc::from([]));
+static EMPTY_KEY_OVERLAY: LazyLock<Arc<Vec<KeyOverlayButton>>> =
+    LazyLock::new(|| Arc::new(Vec::new()));
+static EMPTY_KEYPRESSES: LazyLock<Arc<Vec<KeypressButton>>> =
+    LazyLock::new(|| Arc::new(Vec::new()));
+static EMPTY_HIT_ERRORS: LazyLock<Arc<HitErrorArray>> =
+    LazyLock::new(|| Arc::new(HitErrorArray::default()));
+
+pub(super) fn empty_key_overlay_arc() -> Arc<Vec<KeyOverlayButton>> {
+    Arc::clone(&EMPTY_KEY_OVERLAY)
+}
+
+pub(super) fn empty_keypresses_arc() -> Arc<Vec<KeypressButton>> {
+    Arc::clone(&EMPTY_KEYPRESSES)
+}
+
+pub(super) fn empty_hit_errors_arc() -> Arc<HitErrorArray> {
+    Arc::clone(&EMPTY_HIT_ERRORS)
+}
+
+pub(super) fn hit_errors_is_empty(errors: &HitErrorArray) -> bool {
+    errors.all.is_empty()
+        && errors.press.is_empty()
+        && errors.release.is_empty()
+        && errors.offsets.is_empty()
+        && errors.key.is_none()
+}
 
 pub(super) fn tourney_messages_arc(
     messages: &[TourneyManagerChatItem],
@@ -227,40 +254,80 @@ pub(super) fn update_gameplay_grades(
     object_count: i64,
 ) {
     let mode = gameplay.mode as i32;
-    set_grade(
-        &mut gameplay.grade_current,
+    let current = grade_str(
         is_lazer,
         &gameplay.mods.array,
         mode,
         gameplay.accuracy,
         &gameplay.statistics,
     );
-    let mut expected = gameplay.statistics.clone();
-    expected.great += (object_count
-        - expected.great
-        - expected.good
-        - expected.ok
-        - expected.meh
-        - expected.miss)
-        .max(0);
-    set_grade(
-        &mut gameplay.grade_expected,
-        is_lazer,
-        &gameplay.mods.array,
-        mode,
-        gameplay.accuracy,
-        &expected,
-    );
+    assign_str(&mut gameplay.grade_current, current);
+    if is_lazer || !matches!(mode, 0 | 1) {
+        // Lazer and stable catch/mania grades depend only on accuracy/miss/mods, never `great`.
+        assign_str(&mut gameplay.grade_expected, current);
+        return;
+    }
+    let st = &gameplay.statistics;
+    let remaining = (object_count - st.great - st.good - st.ok - st.meh - st.miss).max(0);
+    if remaining == 0 {
+        assign_str(&mut gameplay.grade_expected, current);
+        return;
+    }
+    let silver = gameplay
+        .mods
+        .array
+        .iter()
+        .any(|m| matches!(m.acronym.as_str(), "FL" | "HD"));
+    let expected =
+        stable_standard_or_taiko_grade(silver, st.great + remaining, st.ok, st.meh, st.miss);
+    assign_str(&mut gameplay.grade_expected, expected);
 }
 
-pub(super) fn update_lazer_keypresses(
-    keypresses: &mut Vec<KeypressButton>,
+fn stable_standard_or_taiko_grade(
+    silver: bool,
+    great: i64,
+    ok: i64,
+    meh: i64,
+    miss: i64,
+) -> &'static str {
+    let top = |x: &'static str, normal: &'static str| if silver { x } else { normal };
+    let total = great + ok + meh + miss;
+    if total == 0 {
+        return top("XH", "X");
+    }
+    let r300 = great as f64 / total as f64;
+    let r50 = meh as f64 / total as f64;
+    if r300 == 1.0 {
+        top("XH", "X")
+    } else if r300 > 0.9 && r50 < 0.01 && miss == 0 {
+        top("SH", "S")
+    } else if (r300 > 0.8 && miss == 0) || r300 > 0.9 {
+        "A"
+    } else if (r300 > 0.7 && miss == 0) || r300 > 0.8 {
+        "B"
+    } else if r300 > 0.6 {
+        "C"
+    } else {
+        "D"
+    }
+}
+
+pub(super) fn apply_lazer_keys(
+    gameplay: &mut super::GameplayState,
     keys: &[KeyOverlayButton],
-    identities_match: bool,
     play_time: f64,
 ) {
+    let identities_match = gameplay.keypress_identity_mode == Some(gameplay.keypress_mode)
+        && keys.len() == gameplay.keypresses.len()
+        && keys
+            .iter()
+            .zip(&gameplay.keypresses)
+            .all(|(current, previous)| {
+                Arc::ptr_eq(&current.name, &previous.name) || current.name == previous.name
+            });
     if identities_match {
-        for (incoming, existing) in keys.iter().zip(keypresses.iter_mut()) {
+        let mut changed = false;
+        for (incoming, existing) in keys.iter().zip(gameplay.keypresses.iter_mut()) {
             let (is_pressed, count) = sanitize_key(incoming);
             if existing.is_pressed != is_pressed {
                 if is_pressed {
@@ -269,15 +336,22 @@ pub(super) fn update_lazer_keypresses(
                     existing.released_at = Some(play_time);
                 }
                 existing.is_pressed = is_pressed;
+                changed = true;
             }
-            existing.count = count;
+            if existing.count != count {
+                existing.count = count;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
         }
     } else {
-        keypresses.clear();
-        keypresses.reserve(keys.len());
+        gameplay.keypresses.clear();
+        gameplay.keypresses.reserve(keys.len());
         for incoming in keys {
             let (is_pressed, count) = sanitize_key(incoming);
-            keypresses.push(KeypressButton {
+            gameplay.keypresses.push(KeypressButton {
                 name: Arc::clone(&incoming.name),
                 is_pressed,
                 count,
@@ -285,7 +359,9 @@ pub(super) fn update_lazer_keypresses(
                 released_at: None,
             });
         }
+        gameplay.keypress_identity_mode = Some(gameplay.keypress_mode);
     }
+    update_overlay_in_place(&mut gameplay.key_overlay, keys);
 }
 
 pub(super) fn mania_fallback_columns(cs: Option<f64>, mods: &[Mod]) -> f64 {
@@ -306,7 +382,7 @@ pub(super) fn mania_fallback_columns(cs: Option<f64>, mods: &[Mod]) -> f64 {
     columns * if dual { 2.0 } else { 1.0 }
 }
 
-pub(super) fn sanitize_key(key: &KeyOverlayButton) -> (bool, i64) {
+fn sanitize_key(key: &KeyOverlayButton) -> (bool, i64) {
     if (0..=1_000_000).contains(&key.count) {
         (key.is_pressed, key.count)
     } else {
@@ -316,10 +392,9 @@ pub(super) fn sanitize_key(key: &KeyOverlayButton) -> (bool, i64) {
 
 pub(super) fn update_overlay_in_place(dst: &mut Vec<KeyOverlayButton>, src: &[KeyOverlayButton]) {
     let same_names = dst.len() == src.len()
-        && dst
-            .iter()
-            .zip(src)
-            .all(|(existing, incoming)| existing.name == incoming.name);
+        && dst.iter().zip(src).all(|(existing, incoming)| {
+            Arc::ptr_eq(&existing.name, &incoming.name) || existing.name == incoming.name
+        });
     if same_names {
         for (existing, incoming) in dst.iter_mut().zip(src) {
             let (is_pressed, count) = sanitize_key(incoming);
@@ -492,5 +567,43 @@ mod tests {
             values: Arc::new(modified),
         };
         assert_ne!(a, d);
+    }
+
+    #[test]
+    fn update_gameplay_grades_matches_model_calculate_grade() {
+        for is_lazer in [false, true] {
+            for mode in 0..=3 {
+                for object_count in [0_i64, 5, 50, 200] {
+                    let mut gp = super::super::GameplayState {
+                        mode,
+                        accuracy: 92.5,
+                        statistics: Statistics {
+                            great: 10,
+                            ok: 2,
+                            meh: 1,
+                            miss: 0,
+                            ..empty_statistics()
+                        },
+                        ..super::super::GameplayState::default()
+                    };
+                    update_gameplay_grades(&mut gp, is_lazer, object_count);
+                    let expected_current = calculate_grade(
+                        is_lazer,
+                        &gp.mods.array,
+                        mode as i32,
+                        gp.accuracy,
+                        &gp.statistics,
+                    );
+                    let mut proj = gp.statistics.clone();
+                    proj.great +=
+                        (object_count - proj.great - proj.good - proj.ok - proj.meh - proj.miss)
+                            .max(0);
+                    let expected_max =
+                        calculate_grade(is_lazer, &gp.mods.array, mode as i32, gp.accuracy, &proj);
+                    assert_eq!(gp.grade_current, expected_current);
+                    assert_eq!(gp.grade_expected, expected_max);
+                }
+            }
+        }
     }
 }

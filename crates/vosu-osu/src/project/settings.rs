@@ -1,5 +1,8 @@
 //! Settings parity with the 1.x v2 builder; encoding borrows capture values.
-use super::{OsuPointer as P, ProjectionSink, SessionFacts};
+use super::{
+    OsuPointer as P, ProjectionSink, SessionFacts, dirty,
+    sink::{DynSink, InternalSink},
+};
 use serde_json::Value;
 use vosu_osu_model::{enums::ClientType, names::*};
 use vosu_osu_state::StateBundleSnapshot;
@@ -102,8 +105,8 @@ impl Cbor<'_> {
         }
     }
 }
-pub(super) fn emit(sink: &mut dyn ProjectionSink, at: P, mut f: impl FnMut(&mut Cbor<'_>)) {
-    sink.put_cbor(at, &mut |out| f(&mut Cbor(out)));
+pub(super) fn emit<S: InternalSink>(sink: &mut S, at: P, mut f: impl FnMut(&mut Cbor<'_>)) {
+    sink.emit_cbor(at, |out| f(&mut Cbor(out)));
 }
 fn get<'a>(s: &'a vosu_osu_model::states::SettingsObject, p: &[&str]) -> Option<&'a Value> {
     let mut v = s.get(*p.first()?)?;
@@ -123,47 +126,94 @@ pub(super) fn project_all(
     facts: &SessionFacts,
     sink: &mut dyn ProjectionSink,
 ) {
-    project(snap, facts, sink);
-    super::profile::project(snap, sink);
-    super::room::project(snap, sink);
-    super::internal::project(snap, facts, sink);
+    project_all_with(snap, facts, &mut DynSink(sink));
 }
 
+pub(super) fn project_all_with<S: InternalSink>(
+    snap: &StateBundleSnapshot,
+    facts: &SessionFacts,
+    sink: &mut S,
+) {
+    if !sink.wants_any(dirty::SETTINGS_ALL_MASK) {
+        return;
+    }
+    if sink.wants_any(dirty::SETTINGS_MASK) {
+        project_with(snap, facts, sink);
+    }
+    if sink.wants_any(dirty::USER) {
+        super::profile::project_with(snap, sink);
+    }
+    if sink.wants_any(dirty::ROOM | dirty::RANKED) {
+        super::room::project_with(snap, sink);
+    }
+    if sink.wants_any(dirty::GLOBAL_UI_PATHS | dirty::MENU) {
+        super::internal::project_with(snap, facts, sink);
+    }
+}
+
+#[cfg(test)]
 pub(super) fn project(
     snap: &StateBundleSnapshot,
     facts: &SessionFacts,
     sink: &mut dyn ProjectionSink,
 ) {
-    if ![
-        P::OsuSettingsInterfaceVisible,
-        P::OsuSettingsResolution,
-        P::OsuSettingsMode,
-        P::OsuSettingsLeaderboard,
-        P::OsuSettingsBassDensity,
-    ]
-    .into_iter()
-    .any(|at| sink.wants(at))
-    {
+    project_with(snap, facts, &mut DynSink(sink));
+}
+
+pub(super) fn project_with<S: InternalSink>(
+    snap: &StateBundleSnapshot,
+    facts: &SessionFacts,
+    sink: &mut S,
+) {
+    if !sink.wants_any(dirty::SETTINGS_MASK) {
         return;
     }
     let r = &snap.regular;
     let s = &r.settings.values;
     let lazer = facts.client == ClientType::Lazer;
-    sink.put(
-        P::OsuSettingsInterfaceVisible,
-        V::Bool(r.global.show_interface),
-    );
-    sink.put(
-        P::OsuSettingsReplayUIVisible,
-        V::Bool(!r.global.is_replay_ui_hidden),
-    );
-    sink.put(P::OsuSettingsBassDensity, V::F64(r.bass_density.density));
+    if sink.wants_any(dirty::GLOBAL_UI_PATHS) {
+        sink.emit_value(
+            P::OsuSettingsInterfaceVisible,
+            V::Bool(r.global.show_interface),
+        );
+        sink.emit_value(
+            P::OsuSettingsReplayUIVisible,
+            V::Bool(!r.global.is_replay_ui_hidden),
+        );
+        emit(sink, P::OsuSettingsChatVisibilityStatus, |c| {
+            c.number_name(
+                Some(r.global.chat_status),
+                chat_status_name(r.global.chat_status),
+            );
+        });
+    }
+    sink.emit_value(P::OsuSettingsBassDensity, V::F64(r.bass_density.density));
+    if sink.wants_any(dirty::MENU) {
+        emit(sink, P::OsuSettingsMode, |c| {
+            c.number_name(r.menu.gamemode, r.menu.gamemode.map_or("", ruleset_name));
+        });
+    }
+    if sink.wants_any(dirty::SETTINGS | dirty::GP_LB_VISIBLE) {
+        emit(sink, P::OsuSettingsLeaderboard, |c| {
+            c.map(2);
+            c.text("visible");
+            c.boolean(r.gameplay.leaderboard_visible);
+            c.text("type");
+            let n = number(s, &["leaderboardType"]);
+            c.number_name(
+                Some(n),
+                if lazer {
+                    lazer_leaderboard_name(n)
+                } else {
+                    leaderboard_name(n)
+                },
+            );
+        });
+    }
+    if !sink.wants_any(dirty::SETTINGS) {
+        return;
+    }
     for (at, n, name) in [
-        (
-            P::OsuSettingsChatVisibilityStatus,
-            Some(r.global.chat_status),
-            chat_status_name(r.global.chat_status),
-        ),
         (
             P::OsuSettingsProgressBar,
             Some(number(s, &["progressBarType"])),
@@ -187,29 +237,9 @@ pub(super) fn project(
                 group_name(number(s, &["groupType"]))
             },
         ),
-        (
-            P::OsuSettingsMode,
-            r.menu.gamemode,
-            r.menu.gamemode.map_or("", ruleset_name),
-        ),
     ] {
         emit(sink, at, |c| c.number_name(n, name));
     }
-    emit(sink, P::OsuSettingsLeaderboard, |c| {
-        c.map(2);
-        c.text("visible");
-        c.boolean(r.gameplay.leaderboard_visible);
-        c.text("type");
-        let n = number(s, &["leaderboardType"]);
-        c.number_name(
-            Some(n),
-            if lazer {
-                lazer_leaderboard_name(n)
-            } else {
-                leaderboard_name(n)
-            },
-        );
-    });
     // Field kinds: b=bool, i=integer, f=number, s=string. Missing settings use the 1.x defaults.
     for (at, group, fields) in [
         (

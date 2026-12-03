@@ -1,5 +1,8 @@
 //! Allocation-free osu!-specific projection of the two immutable capture lanes.
-use super::{OsuPointer as P, ProjectionSink, SessionFacts};
+use super::{
+    OsuPointer as P, ProjectionSink, SessionFacts, dirty,
+    sink::{DynSink, InternalSink},
+};
 use vosu_osu_model::{
     enums::ClientType,
     fix_decimals,
@@ -14,86 +17,105 @@ pub(super) fn project(
     facts: &SessionFacts,
     sink: &mut dyn ProjectionSink,
 ) {
-    super::keys::project(s, sink);
-    super::leaderboard::project(s, sink);
-    super::performance::project(s, sink);
-    super::result::project(s, sink);
+    project_with(s, facts, &mut DynSink(sink));
+}
+
+pub(super) fn project_with<S: InternalSink>(
+    s: &StateBundleSnapshot,
+    facts: &SessionFacts,
+    sink: &mut S,
+) {
+    if !sink.wants_any(dirty::PLAY_MODULE_MASK) {
+        return;
+    }
+    if sink.wants_any(dirty::KEYS_MASK) {
+        super::keys::project_with(s, sink);
+    }
+    if sink.wants_any(dirty::LEADERBOARD_MASK) {
+        super::leaderboard::project_with(s, sink);
+    }
+    if sink.wants_any(dirty::PERFORMANCE_MASK) {
+        super::performance::project_with(s, sink);
+    }
+    if sink.wants_any(dirty::RESULT) {
+        super::result::project_with(s, sink);
+    }
     let g = &s.regular.gameplay;
-    sink.put(P::OsuPlayScore, V::F64(g.score));
-    sink.put(P::OsuPlayAccuracyPercent, V::F64(g.accuracy));
-    sink.put(P::OsuPlayRetries, V::I64(g.retries));
-    sink.put_cbor(P::OsuPlayCombo, &mut |b| {
-        map(b, 2);
-        field(b, "current", &g.combo);
-        field(b, "max", &g.max_combo);
-    });
-    sink.put_cbor(P::OsuPlayHealthRaw, &mut |b| {
-        map(b, 2);
-        field(b, "normal", &g.player_hp);
-        field(b, "smooth", &g.player_hp_smooth);
-    });
-    sink.put_cbor(P::OsuPlayJudgements, &mut |b| {
-        map(b, 6);
-        counts(b, &g.statistics);
-    });
-    if ![P::OsuPlaySource, P::OsuPlayPp]
-        .into_iter()
-        .any(|at| sink.wants(at))
-    {
+    if sink.wants_any(dirty::PLAY_CORE_MASK) {
+        sink.emit_value(P::OsuPlayScore, V::F64(g.score));
+        sink.emit_value(P::OsuPlayAccuracyPercent, V::F64(g.accuracy));
+        sink.emit_value(P::OsuPlayRetries, V::I64(g.retries));
+        sink.emit_cbor(P::OsuPlayCombo, |b| {
+            map(b, 2);
+            field(b, "current", &g.combo);
+            field(b, "max", &g.max_combo);
+        });
+        sink.emit_cbor(P::OsuPlayHealthRaw, |b| {
+            map(b, 2);
+            field(b, "normal", &g.player_hp);
+            field(b, "smooth", &g.player_hp_smooth);
+        });
+        sink.emit_cbor(P::OsuPlayJudgements, |b| {
+            map(b, 6);
+            counts(b, &g.statistics);
+        });
+    }
+    if !sink.wants_any(dirty::PLAY_EXTRA_MASK) {
         return;
     }
     let r = &s.regular;
-    let g = &r.gameplay;
     let status = s.precise.status;
     let mods = match status {
         2 => &g.mods,
         7 => &r.result_screen.raw.mods,
         _ => &r.global.menu_mods,
     };
+    if sink.wants_ptr(P::OsuPlaySource) {
+        let source = if status != 2 {
+            V::Null
+        } else {
+            V::String(
+                if r.global.render.is_some_and(|v| v.spectating) || r.global.is_multi_spectating {
+                    "spectator"
+                } else if r.global.is_watching_replay {
+                    if facts.client == ClientType::Lazer {
+                        "replay"
+                    } else {
+                        "watching"
+                    }
+                } else if mods
+                    .array
+                    .iter()
+                    .any(|m| matches!(m.acronym.as_str(), "AT" | "CN"))
+                {
+                    "autoplay"
+                } else {
+                    "player"
+                },
+            )
+        };
+        sink.emit_value(P::OsuPlaySource, source);
+    }
     // Unlike beatmap.mode, 1.x play.mode always comes from gameplay.
     let mode = Some(g.mode);
-    let source = if status != 2 {
-        V::Null
-    } else {
-        V::String(
-            if r.global.render.is_some_and(|v| v.spectating) || r.global.is_multi_spectating {
-                "spectator"
-            } else if r.global.is_watching_replay {
-                if facts.client == ClientType::Lazer {
-                    "replay"
-                } else {
-                    "watching"
-                }
-            } else if mods
-                .array
-                .iter()
-                .any(|m| matches!(m.acronym.as_str(), "AT" | "CN"))
-            {
-                "autoplay"
-            } else {
-                "player"
-            },
-        )
-    };
-    sink.put(P::OsuPlaySource, source);
-    sink.put(P::OsuPlayFailed, V::Bool(g.failed));
-    sink.put(P::OsuPlayPlayerName, V::String(&g.player_name));
-    sink.put_cbor(P::OsuPlayMode, &mut |b| number_name(b, mode));
-    sink.put_cbor(P::OsuPlayHealthBar, &mut |b| {
+    sink.emit_value(P::OsuPlayFailed, V::Bool(g.failed));
+    sink.emit_value(P::OsuPlayPlayerName, V::String(&g.player_name));
+    sink.emit_cbor(P::OsuPlayMode, |b| number_name(b, mode));
+    sink.emit_cbor(P::OsuPlayHealthBar, |b| {
         map(b, 2);
         field(b, "normal", &((g.player_hp / 200.0) * 100.0));
         field(b, "smooth", &((g.player_hp_smooth / 200.0) * 100.0));
     });
-    sink.put_cbor(P::OsuPlayStatistics, &mut |b| {
+    sink.emit_cbor(P::OsuPlayStatistics, |b| {
         statistics(b, &g.statistics, g.slider_breaks)
     });
-    sink.put_cbor(P::OsuPlayMods, &mut |b| mods.write(b));
-    sink.put_cbor(P::OsuPlayRank, &mut |b| {
+    sink.emit_cbor(P::OsuPlayMods, |b| mods.write(b));
+    sink.emit_cbor(P::OsuPlayRank, |b| {
         map(b, 2);
         field(b, "current", g.grade_current.as_str());
         field(b, "maxThisPlay", g.grade_expected.as_str());
     });
-    sink.put_cbor(P::OsuPlayPp, &mut |b| {
+    sink.emit_cbor(P::OsuPlayPp, |b| {
         let a = r.beatmap.attributes.unwrap_or_default();
         map(b, 5);
         field(b, "current", &fix_decimals(a.pp));
@@ -118,7 +140,7 @@ pub(super) fn project(
         }
     });
     // 1.x's regular play field is regular gameplay UR, not the precise estimator.
-    sink.put(P::OsuPlayUnstableRate, V::F64(g.unstable_rate));
+    sink.emit_value(P::OsuPlayUnstableRate, V::F64(g.unstable_rate));
 }
 
 pub(super) fn number_name(b: &mut Vec<u8>, mode: Option<i64>) {
