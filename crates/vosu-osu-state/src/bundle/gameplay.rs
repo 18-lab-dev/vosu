@@ -401,6 +401,11 @@ impl StableManiaHitErrorState {
     /// Publishes pending errors whose wait has expired when no fresh gameplay capture reaches
     /// `partition` (results screen, unreadable hit-error list), so the bound holds after the
     /// play ends. It never admits new errors: those still require a fresh Play capture.
+    pub(super) fn needs_flush(&self) -> bool {
+        matches!(&self.metadata, StableManiaMetadataState::Pending { .. })
+            || !self.pending.is_empty()
+    }
+
     pub(super) fn flush_expired(&mut self, now: Instant) -> Vec<f64> {
         if let StableManiaMetadataState::Pending { started_at, .. } = &self.metadata
             && now.saturating_duration_since(*started_at) >= STABLE_MANIA_METADATA_MAX_WAIT
@@ -540,7 +545,8 @@ impl GameplayState {
             )
         });
         *self = Self::default();
-        self.grade_current = calculate_grade(
+        helpers::set_grade(
+            &mut self.grade_current,
             source == ClientType::Lazer,
             &grade_mods,
             grade_mode as i32,
@@ -610,8 +616,8 @@ impl GameplayState {
         self.is_default_state = false;
         self.failed = result.failed;
         self.retries = result.retries;
-        self.player_name.clone_from(&result.player_name);
-        self.mods = result.mods.clone();
+        helpers::assign_str(&mut self.player_name, &result.player_name);
+        helpers::copy_mods(&mut self.mods, &result.mods);
         self.mode = result.mode;
         self.keypress_mode = result.mode;
         self.score = result.score;
@@ -633,28 +639,7 @@ impl GameplayState {
         }
         self.hit_miss_previous = self.statistics.miss;
         self.combo_previous = self.combo;
-        self.grade_current = calculate_grade(
-            source == ClientType::Lazer,
-            &self.mods.array,
-            self.mode as i32,
-            self.accuracy,
-            &self.statistics,
-        );
-        let mut expected = self.statistics.clone();
-        expected.great += (object_count
-            - expected.great
-            - expected.good
-            - expected.ok
-            - expected.meh
-            - expected.miss)
-            .max(0);
-        self.grade_expected = calculate_grade(
-            source == ClientType::Lazer,
-            &self.mods.array,
-            self.mode as i32,
-            self.accuracy,
-            &expected,
-        );
+        helpers::update_gameplay_grades(self, source == ClientType::Lazer, object_count);
     }
 
     fn update_unstable_rate(&mut self) {

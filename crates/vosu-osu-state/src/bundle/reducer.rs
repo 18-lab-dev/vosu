@@ -159,20 +159,19 @@ impl StateBundle {
         self.calculation_reset_generation = self.calculation_reset_generation.saturating_add(1);
     }
 
-    pub(super) fn current_mode_mods(&self, status: i64) -> (i64, CalculateMods) {
+    pub(super) fn current_mode_mods_ref(&self, status: i64) -> (i64, &CalculateMods) {
         if status == GameState::Play.value() as i64 {
-            (self.gameplay.mode, self.gameplay.mods.clone())
+            (self.gameplay.mode, &self.gameplay.mods)
         } else if status == GameState::ResultScreen.value() as i64 {
-            (
-                self.result_screen.raw.mode,
-                self.result_screen.raw.mods.clone(),
-            )
+            (self.result_screen.raw.mode, &self.result_screen.raw.mods)
         } else {
-            (
-                self.menu.gamemode.unwrap_or(0),
-                self.global.menu_mods.clone(),
-            )
+            (self.menu.gamemode.unwrap_or(0), &self.global.menu_mods)
         }
+    }
+
+    pub(super) fn current_mode_mods(&self, status: i64) -> (i64, CalculateMods) {
+        let (mode, mods) = self.current_mode_mods_ref(status);
+        (mode, mods.clone())
     }
 
     pub(super) fn context(&self, mode: i64, mods: CalculateMods) -> ReadContext {
@@ -206,7 +205,7 @@ impl StateBundle {
             } else {
                 None
             },
-            tourney_messages: self.tourney.messages.clone().into(),
+            tourney_messages: helpers::tourney_messages_arc(&self.tourney.messages),
             read_tourney_user: self.is_tourney_spectator,
             read_mania_scroll_speed: self.read_mania_scroll_speed,
             show_mp_commands: self.show_mp_commands,
@@ -286,6 +285,63 @@ impl StateBundle {
         }
     }
 
+    fn start_calculation(
+        &self,
+        snapshot: &RawRegularSnapshot,
+        status: i64,
+        calculation_mode: i64,
+        calculation_mods: &CalculateMods,
+        key: &StateCalculationKey,
+        entry: Option<Arc<StateBundleSnapshot>>,
+    ) -> (Arc<StateBundleSnapshot>, StateCalculationFuture<'_>) {
+        let phase = if status == GameState::Play.value() as i64 {
+            CalculationPhase::Gameplay
+        } else if status == GameState::ResultScreen.value() as i64 {
+            CalculationPhase::Result
+        } else if status == GameState::Edit.value() as i64 {
+            CalculationPhase::Editor
+        } else {
+            CalculationPhase::Menu
+        };
+        let entry = entry.unwrap_or_else(|| self.materialize_current());
+        let current = self.materialize_current_reusing(Some(&entry));
+        let game_folder = PathBuf::from(&self.global.game_folder);
+        let songs_folder = PathBuf::from(&self.global.songs_folder);
+        let menu_folder = self.menu.folder.clone();
+        let filename = self.menu.filename.clone();
+        let beatmap_path = menu_folder
+            .as_deref()
+            .zip(filename.as_deref())
+            .map_or_else(PathBuf::new, |(folder, filename)| {
+                songs_folder.join(folder).join(filename)
+            });
+        let input = CalculationInput {
+            game_folder,
+            songs_folder,
+            menu_folder,
+            filename,
+            beatmap_path,
+            checksum: key.checksum.clone(),
+            mode: calculation_mode,
+            mods: calculation_mods.clone(),
+            client_scoring: self.source,
+        };
+        let request = StateCalculationRequest {
+            key: key.clone(),
+            input,
+            phase,
+            entry,
+            current: Arc::clone(&current),
+            mods: calculation_mods.clone(),
+            calculate_pp: self.calculate_pp,
+            play_time: self.global.play_time,
+            calculation_reset_generation: self.calculation_reset_generation,
+            gameplay: snapshot.gameplay().and_then(ready).cloned(),
+            result: snapshot.result_screen().and_then(ready).cloned(),
+        };
+        (current, self.calculation.calculate(request))
+    }
+
     pub(super) async fn apply_regular_inner(
         &mut self,
         snapshot: &RawRegularSnapshot,
@@ -293,7 +349,12 @@ impl StateBundle {
         let regular_global_is_stale =
             snapshot.context().base_precise_global_sequence < self.latest_precise_global_sequence;
         self.refresh_config();
-        let entry = self.materialize_current();
+        let may_calculate = self.menu.checksum.is_some()
+            || matches!(
+                snapshot.menu(),
+                Some(Ok(ReadStatus::Ready(RawMenu::Full(full)))) if !full.filename.is_empty()
+            );
+        let entry = may_calculate.then(|| self.materialize_current());
         if self.global.game_folder.is_empty() && !self.instance_root.as_os_str().is_empty() {
             self.global.game_folder = self.instance_root.to_string_lossy().into_owned();
         }
@@ -321,11 +382,12 @@ impl StateBundle {
                 self.global.is_multi_spectating = raw_global.is_multi_spectating;
                 self.global.show_interface = raw_global.show_interface;
                 self.global.chat_status = raw_global.chat_status;
-                self.global.menu_mods = raw_global.menu_mods.clone();
-                self.global
-                    .memory_songs_folder
-                    .clone_from(&raw_global.memory_songs_folder);
-                self.global.skin_folder = safe_join([raw_global.skin_folder.as_str()]);
+                helpers::copy_mods(&mut self.global.menu_mods, &raw_global.menu_mods);
+                helpers::assign_str(
+                    &mut self.global.memory_songs_folder,
+                    &raw_global.memory_songs_folder,
+                );
+                helpers::assign_safe_single(&mut self.global.skin_folder, &raw_global.skin_folder);
                 self.global
                     .current_skin
                     .clone_from(&raw_global.current_skin);
@@ -515,113 +577,84 @@ impl StateBundle {
             self.user.profile = Some(user.clone());
         }
 
-        let (calculation_mode, calculation_mods) = self.current_mode_mods(status);
-        let state_key = format!(
-            "{}:{calculation_mode}:{}",
-            self.menu.checksum.as_deref().unwrap_or_default(),
-            calculation_mods.checksum
-        );
-        let graph_changed = self.previous_state_key != state_key
-            || self.previous_mp3_length != self.menu.mp3_length;
-        let editor_changed = status != GameState::Edit.value() as i64
-            || self.previous_time != self.global.play_time
-            || graph_changed;
-        if editor_changed
-            && let Some(key) = self.calculation_key(calculation_mode, &calculation_mods)
-        {
-            let phase = if status == GameState::Play.value() as i64 {
-                CalculationPhase::Gameplay
-            } else if status == GameState::ResultScreen.value() as i64 {
-                CalculationPhase::Result
-            } else if status == GameState::Edit.value() as i64 {
-                CalculationPhase::Editor
-            } else {
-                CalculationPhase::Menu
-            };
-            let current = self.materialize_current_reusing(Some(&entry));
-            let game_folder = PathBuf::from(&self.global.game_folder);
-            let songs_folder = PathBuf::from(&self.global.songs_folder);
-            let menu_folder = self.menu.folder.clone();
-            let filename = self.menu.filename.clone();
-            let beatmap_path = menu_folder
-                .as_deref()
-                .zip(filename.as_deref())
-                .map_or_else(PathBuf::new, |(folder, filename)| {
-                    songs_folder.join(folder).join(filename)
-                });
-            let input = CalculationInput {
-                game_folder,
-                songs_folder,
-                menu_folder,
-                filename,
-                beatmap_path,
-                checksum: key.checksum.clone(),
-                mode: calculation_mode,
-                mods: calculation_mods.clone(),
-                client_scoring: self.source,
-            };
-            let request = StateCalculationRequest {
-                key: key.clone(),
-                input,
-                phase,
-                entry,
-                current: Arc::clone(&current),
-                mods: calculation_mods.clone(),
-                calculate_pp: self.calculate_pp,
-                play_time: self.global.play_time,
-                calculation_reset_generation: self.calculation_reset_generation,
-                gameplay: snapshot.gameplay().and_then(ready).cloned(),
-                result: snapshot.result_screen().and_then(ready).cloned(),
-            };
-            let mut current_is_reusable = true;
-            match self.calculation.calculate(request).await {
-                Ok(result) => {
-                    let outcome = self.apply_calculation(result, &key, &calculation_mods);
-                    if outcome != CalculationApplyOutcome::Mismatched {
-                        current_is_reusable = !matches!(
-                            outcome,
-                            CalculationApplyOutcome::Applied
-                                | CalculationApplyOutcome::AppliedRetryable
-                        );
-                        if matches!(
-                            outcome,
-                            CalculationApplyOutcome::Applied
-                                | CalculationApplyOutcome::AppliedRetryable
-                        ) {
-                            self.calculation_failures = 0;
-                        }
-                        if outcome != CalculationApplyOutcome::AppliedRetryable {
-                            self.previous_state_key = state_key;
-                            self.previous_mp3_length = self.menu.mp3_length;
-                            if status == GameState::Edit.value() as i64 {
-                                self.previous_time = self.global.play_time;
+        if let Some(checksum) = self.menu.checksum.as_deref() {
+            let (calculation_mode, calculation_mods) = self.current_mode_mods_ref(status);
+            let graph_changed = !helpers::state_key_matches(
+                &self.previous_state_key,
+                checksum,
+                calculation_mode,
+                &calculation_mods.checksum,
+            ) || self.previous_mp3_length != self.menu.mp3_length;
+            let editor_changed = status != GameState::Edit.value() as i64
+                || self.previous_time != self.global.play_time
+                || graph_changed;
+            if editor_changed {
+                let calculation_mods = calculation_mods.clone();
+                if let Some(key) = self.calculation_key(calculation_mode, &calculation_mods) {
+                    let (current, future) = self.start_calculation(
+                        snapshot,
+                        status,
+                        calculation_mode,
+                        &calculation_mods,
+                        &key,
+                        entry,
+                    );
+                    let mut current_is_reusable = true;
+                    match future.await {
+                        Ok(result) => {
+                            let outcome = self.apply_calculation(result, &key, &calculation_mods);
+                            if outcome != CalculationApplyOutcome::Mismatched {
+                                current_is_reusable = !matches!(
+                                    outcome,
+                                    CalculationApplyOutcome::Applied
+                                        | CalculationApplyOutcome::AppliedRetryable
+                                );
+                                if matches!(
+                                    outcome,
+                                    CalculationApplyOutcome::Applied
+                                        | CalculationApplyOutcome::AppliedRetryable
+                                ) {
+                                    self.calculation_failures = 0;
+                                }
+                                if outcome != CalculationApplyOutcome::AppliedRetryable {
+                                    helpers::write_state_key(
+                                        &mut self.previous_state_key,
+                                        &key.checksum,
+                                        calculation_mode,
+                                        &key.mods_checksum,
+                                    );
+                                    self.previous_mp3_length = self.menu.mp3_length;
+                                    if status == GameState::Edit.value() as i64 {
+                                        self.previous_time = self.global.play_time;
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-                Err(StateWorkerError::Transition(message)) => {
-                    self.calculation_failures = self.calculation_failures.saturating_add(1);
+                        Err(StateWorkerError::Transition(message)) => {
+                            self.calculation_failures = self.calculation_failures.saturating_add(1);
 
-                    if self.calculation_failures <= 10 {
-                        tracing::debug!(
-                            source = ?self.source,
-                            failures = self.calculation_failures,
-                            error = %message,
-                            "state calculation failed; retaining stale state"
-                        );
-                    } else if self.calculation_failures == 11 {
-                        tracing::error!(
-                            source = ?self.source,
-                            failures = self.calculation_failures,
-                            error = %message,
-                            "state calculation repeatedly failed; retaining stale state"
-                        );
+                            if self.calculation_failures <= 10 {
+                                tracing::debug!(
+                                    source = ?self.source,
+                                    failures = self.calculation_failures,
+                                    error = %message,
+                                    "state calculation failed; retaining stale state"
+                                );
+                            } else if self.calculation_failures == 11 {
+                                tracing::error!(
+                                    source = ?self.source,
+                                    failures = self.calculation_failures,
+                                    error = %message,
+                                    "state calculation repeatedly failed; retaining stale state"
+                                );
+                            }
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    if current_is_reusable {
+                        return Ok(Some(current));
                     }
                 }
-                Err(error) => return Err(error),
-            }
-            if current_is_reusable {
-                return Ok(Some(current));
             }
         }
         Ok(None)
@@ -658,14 +691,24 @@ impl StateBundle {
     }
 
     pub(super) fn apply_precise_inner(&mut self, snapshot: &RawPreciseSnapshot) -> ReadContext {
-        self.apply_precise_inner_at(snapshot, Instant::now())
+        self.apply_precise_inner_with_now(snapshot, None)
     }
 
+    #[cfg(test)]
     pub(super) fn apply_precise_inner_at(
         &mut self,
         snapshot: &RawPreciseSnapshot,
         now: Instant,
     ) -> ReadContext {
+        self.apply_precise_inner_with_now(snapshot, Some(now))
+    }
+
+    fn apply_precise_inner_with_now(
+        &mut self,
+        snapshot: &RawPreciseSnapshot,
+        mut now: Option<Instant>,
+    ) -> ReadContext {
+        let mut resolve_now = || *now.get_or_insert_with(Instant::now);
         if snapshot.hit_offsets_enabled() != self.stable_offsets.enabled {
             self.stable_offsets.set_enabled(
                 snapshot.hit_offsets_enabled(),
@@ -698,77 +741,44 @@ impl StateBundle {
             if self.global.play_time >= 150.0
                 && let Some(Ok(ReadStatus::Ready(keys))) = snapshot.key_overlay()
             {
-                let identities_match = self.gameplay.keypress_identity_mode
-                    == Some(self.gameplay.keypress_mode)
-                    && keys.len() == self.gameplay.keypresses.len()
-                    && keys
-                        .iter()
-                        .zip(&self.gameplay.keypresses)
-                        .all(|(current, previous)| current.name == previous.name);
-                let values_match = identities_match
-                    && keys
-                        .iter()
-                        .zip(&self.gameplay.keypresses)
-                        .all(|(current, previous)| {
-                            let valid = (0..=1_000_000).contains(&current.count);
-                            previous.is_pressed == (valid && current.is_pressed)
-                                && previous.count == if valid { current.count } else { 0 }
-                        });
-                if !values_match {
-                    let sanitized: Vec<_> = keys
-                        .iter()
-                        .cloned()
-                        .map(|mut key| {
-                            if !(0..=1_000_000).contains(&key.count) {
-                                key.is_pressed = false;
-                                key.count = 0;
-                            }
-                            key
-                        })
-                        .collect();
-                    if self.source == ClientType::Lazer {
-                        self.gameplay.keypresses = sanitized
+                if self.source == ClientType::Lazer {
+                    let identities_match = self.gameplay.keypress_identity_mode
+                        == Some(self.gameplay.keypress_mode)
+                        && keys.len() == self.gameplay.keypresses.len()
+                        && keys
                             .iter()
-                            .enumerate()
-                            .map(|(index, key)| {
-                                let previous =
-                                    identities_match.then(|| &self.gameplay.keypresses[index]);
-                                let (pressed_at, released_at) = match previous {
-                                    Some(previous) if previous.is_pressed == key.is_pressed => {
-                                        (previous.pressed_at, previous.released_at)
-                                    }
-                                    Some(previous) if key.is_pressed => {
-                                        (Some(self.global.play_time), previous.released_at)
-                                    }
-                                    Some(previous) => {
-                                        (previous.pressed_at, Some(self.global.play_time))
-                                    }
-                                    None if key.is_pressed => (Some(self.global.play_time), None),
-                                    None => (None, None),
-                                };
-                                KeypressButton {
-                                    name: Arc::clone(&key.name),
-                                    is_pressed: key.is_pressed,
-                                    count: key.count,
-                                    pressed_at,
-                                    released_at,
-                                }
-                            })
-                            .collect();
+                            .zip(&self.gameplay.keypresses)
+                            .all(|(current, previous)| current.name == previous.name);
+                    let values_match = identities_match
+                        && keys
+                            .iter()
+                            .zip(&self.gameplay.keypresses)
+                            .all(|(current, previous)| {
+                                let (is_pressed, count) = helpers::sanitize_key(current);
+                                previous.is_pressed == is_pressed && previous.count == count
+                            });
+                    if !values_match {
+                        helpers::update_lazer_keypresses(
+                            &mut self.gameplay.keypresses,
+                            keys,
+                            identities_match,
+                            self.global.play_time,
+                        );
                         self.gameplay.keypress_identity_mode = Some(self.gameplay.keypress_mode);
+                        helpers::update_overlay_in_place(&mut self.gameplay.key_overlay, keys);
                     }
-                    self.gameplay.key_overlay = if self.source == ClientType::Lazer {
-                        sanitized
-                    } else if sanitized.len() < 4 {
-                        Vec::new()
+                } else if keys.len() < 4 {
+                    self.gameplay.key_overlay.clear();
+                } else {
+                    let legacy_len = if self.gameplay.keypress_mode == 0 {
+                        4
                     } else {
-                        let legacy_len = if self.gameplay.keypress_mode == 0 {
-                            4
-                        } else {
-                            3
-                        };
-                        sanitized[..legacy_len].to_vec()
+                        3
                     };
+                    helpers::update_overlay_in_place(
+                        &mut self.gameplay.key_overlay,
+                        &keys[..legacy_len],
+                    );
                 }
                 self.gameplay.is_key_overlay_default_state = false;
             }
@@ -794,36 +804,29 @@ impl StateBundle {
                     && snapshot.key_overlay().is_some()
                     && let Some(batch) = errors.stable_replay_frames.as_ref()
                 {
-                    let columns = self
-                        .beatmap
-                        .parsed
-                        .as_ref()
-                        .filter(|_| {
-                            self.beatmap.checksum == self.menu.checksum
-                                && self.beatmap.mods.checksum == snapshot.capture().mods().checksum
-                        })
-                        .map_or_else(
-                            || {
-                                let mut columns = self.menu.cs.unwrap_or(0.0);
-                                let mut dual = false;
-                                for entry in &snapshot.capture().mods().array {
-                                    if entry.acronym == "DS" {
-                                        dual = true;
-                                    } else if let Some(count) = entry
-                                        .acronym
-                                        .strip_suffix('K')
-                                        .and_then(|value| value.parse::<u8>().ok())
-                                        .filter(|count| (1..=10).contains(count))
-                                    {
-                                        columns = f64::from(count);
-                                    }
-                                }
-                                columns * if dual { 2.0 } else { 1.0 }
-                            },
-                            |map| map.engine.converted_difficulty.circle_size,
-                        )
-                        .round()
-                        .clamp(0.0, 20.0) as usize;
+                    let columns = if snapshot.capture().mode() == 3 {
+                        self.beatmap
+                            .parsed
+                            .as_ref()
+                            .filter(|_| {
+                                self.beatmap.checksum == self.menu.checksum
+                                    && self.beatmap.mods.checksum
+                                        == snapshot.capture().mods().checksum
+                            })
+                            .map_or_else(
+                                || {
+                                    helpers::mania_fallback_columns(
+                                        self.menu.cs,
+                                        &snapshot.capture().mods().array,
+                                    )
+                                },
+                                |map| map.engine.converted_difficulty.circle_size,
+                            )
+                            .round()
+                            .clamp(0.0, 20.0) as usize
+                    } else {
+                        0
+                    };
                     self.stable_keys.apply(
                         snapshot.capture().mode(),
                         columns,
@@ -861,7 +864,7 @@ impl StateBundle {
                             &errors.errors.all,
                             errors.stable_replay_frames.as_ref(),
                             self.global.play_time,
-                            now,
+                            resolve_now(),
                         );
                         self.gameplay.hit_errors.offsets.extend(offsets);
                     } else {
@@ -871,25 +874,28 @@ impl StateBundle {
                             .extend_from_slice(&errors.errors.offsets);
                     }
                 }
-                let mut release_corrections: Vec<_> = errors.release_corrections.iter().collect();
-                release_corrections
-                    .sort_by_key(|correction| std::cmp::Reverse(correction.press_offset));
-                for correction in release_corrections {
-                    let Some(position) =
-                        correction.press_offset.checked_add(1).and_then(|distance| {
-                            self.gameplay.hit_errors.press.len().checked_sub(distance)
-                        })
-                    else {
-                        continue;
-                    };
-                    if self.gameplay.hit_errors.press[position].to_bits()
-                        == correction.value.to_bits()
-                    {
-                        self.gameplay.hit_errors.press.remove(position);
-                        if let Some(key) = &mut self.gameplay.hit_errors.key {
-                            key.correct_release(position, correction.value);
+                if !errors.release_corrections.is_empty() {
+                    let mut release_corrections: Vec<_> =
+                        errors.release_corrections.iter().collect();
+                    release_corrections
+                        .sort_by_key(|correction| std::cmp::Reverse(correction.press_offset));
+                    for correction in release_corrections {
+                        let Some(position) =
+                            correction.press_offset.checked_add(1).and_then(|distance| {
+                                self.gameplay.hit_errors.press.len().checked_sub(distance)
+                            })
+                        else {
+                            continue;
+                        };
+                        if self.gameplay.hit_errors.press[position].to_bits()
+                            == correction.value.to_bits()
+                        {
+                            self.gameplay.hit_errors.press.remove(position);
+                            if let Some(key) = &mut self.gameplay.hit_errors.key {
+                                key.correct_release(position, correction.value);
+                            }
+                            self.gameplay.hit_errors.release.push(correction.value);
                         }
-                        self.gameplay.hit_errors.release.push(correction.value);
                     }
                 }
                 self.gameplay.total_hit_errors += errors.errors.all.iter().sum::<f64>();
@@ -922,7 +928,7 @@ impl StateBundle {
                             target_checksum,
                             self.calculation_failures,
                             metadata,
-                            now,
+                            resolve_now(),
                         )
                     })
                 } else {
@@ -958,8 +964,8 @@ impl StateBundle {
             self.gameplay.reset_keys();
             self.stable_keys = super::stable_keys::StableKeys::default();
         }
-        if !partitioned {
-            let expired = self.stable_mania_hit_errors.flush_expired(now);
+        if !partitioned && self.stable_mania_hit_errors.needs_flush() {
+            let expired = self.stable_mania_hit_errors.flush_expired(resolve_now());
             if let Some(key) = &mut self.gameplay.hit_errors.key {
                 key.press_columns
                     .resize(key.press_columns.len() + expired.len(), None);

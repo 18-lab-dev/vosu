@@ -53,6 +53,8 @@ fn default_pp_acc() -> BTreeMap<u8, f64> {
 mod calculation;
 #[path = "bundle/gameplay.rs"]
 mod gameplay;
+#[path = "bundle/helpers.rs"]
+mod helpers;
 #[path = "bundle/hit_offsets.rs"]
 mod hit_offsets;
 #[path = "bundle/models.rs"]

@@ -5,16 +5,20 @@ use crate::{
     BeatmapCalculationUpdate, CalculationPhase, StateCalculationBackend, StateCalculationFuture,
     StateCalculationRequest, StateCalculationResult, StateWorkerError,
 };
+mod progressive;
+
+use progressive::{GameplayTick, LiveGameplayState, PreparedLive};
 use vosu_osu_calc::beatmap::{
     AppliedMod, BeatmapCache, BeatmapInput, ModSet, ParsedBeatmap, Ruleset as BeatmapRuleset,
     ScoringMode,
 };
 use vosu_osu_calc::live_beatmap::LiveBeatmapEngine;
 use vosu_osu_calc::progressive::{
-    CalculationOutcome, ClientScoring, GameplayCacheKey, GameplayCalculator, GameplayFrame,
-    GameplayGate, HitStatistics, LiveGradualProgression, LiveProgressiveBeatmap, ResultCalculator,
-    ResultFrame, Ruleset,
+    CalculationOutcome, ClientScoring, GameplayGate, HitStatistics, LiveProgressiveBeatmap,
+    ResultCalculator, ResultFrame, Ruleset,
 };
+#[cfg(test)]
+use vosu_osu_calc::progressive::{GameplayCacheKey, GameplayCalculator, GameplayFrame};
 use vosu_osu_model::enums::ClientType;
 use vosu_osu_model::states::{CalculateMods, Mod, Statistics};
 use vosu_osu_model::{mods_checksum, mods_for_calculation, safe_join};
@@ -54,6 +58,8 @@ struct PreparedMap {
     mods_generation: u64,
     parsed: Arc<ParsedBeatmap>,
     mode: Ruleset,
+    first_object: f64,
+    reset_fc_pp: f64,
     background_filename: Option<String>,
 }
 
@@ -82,9 +88,10 @@ struct BackendState {
     map_preparation_count: u64,
     live_key: Option<String>,
     live: Option<Arc<LiveProgressiveBeatmap>>,
+    prepared_live: Option<PreparedLive>,
     reset_generation_seen: Option<u64>,
     reset_baseline_pending: bool,
-    gameplay: GameplayCalculator<LiveGradualProgression>,
+    gameplay: LiveGameplayState,
     result: ResultCalculator,
     gameplay_error_count: u64,
     result_error_count: u64,
@@ -179,9 +186,10 @@ impl Default for BackendState {
             map_preparation_count: 0,
             live_key: None,
             live: None,
+            prepared_live: None,
             reset_generation_seen: None,
             reset_baseline_pending: false,
-            gameplay: GameplayCalculator::default(),
+            gameplay: LiveGameplayState::default(),
             result: ResultCalculator::default(),
             gameplay_error_count: 0,
             result_error_count: 0,
@@ -238,7 +246,7 @@ impl LiveStateCalculationBackend {
             // Persist reset observation before any fallible map work so stale
             // gradual/result caches cannot survive a transient load failure.
             state.reset_generation_seen = Some(request.calculation_reset_generation);
-            state.gameplay = GameplayCalculator::default();
+            state.gameplay.reset_all_retaining_gradual();
             state.reset_baseline_pending = true;
             state.result.reset();
             state.gameplay_error_count = 0;
@@ -376,8 +384,9 @@ impl LiveStateCalculationBackend {
                         .as_ref()
                         .expect("live engine always retains its prepared beatmap"),
                 );
-                let live = LiveProgressiveBeatmap::from_prepared(prepared);
-                Some((Arc::new(live), live_key))
+                let live = LiveProgressiveBeatmap::from_prepared(Arc::clone(&prepared));
+                let prepared_live = PreparedLive::new(prepared);
+                Some((Arc::new(live), prepared_live, live_key))
             };
 
             if let Some(candidate) = candidate_mods {
@@ -387,10 +396,11 @@ impl LiveStateCalculationBackend {
                     state.mods_preparation_count += 1;
                 }
             }
-            if let Some((live, live_key)) = replacement_live {
+            if let Some((live, prepared_live, live_key)) = replacement_live {
                 state.live = Some(live);
+                state.prepared_live = Some(prepared_live);
                 state.live_key = Some(live_key);
-                state.gameplay = GameplayCalculator::default();
+                state.gameplay.reset_for_new_map();
                 state.reset_baseline_pending = true;
                 state.result.reset();
             }
@@ -399,6 +409,13 @@ impl LiveStateCalculationBackend {
                 .as_ref()
                 .expect("prepared mods exist after loading a beatmap")
                 .generation;
+            let first_object = f64::from(parsed.times.first_object);
+            let reset_fc_pp = parsed
+                .engine
+                .pp_by_accuracy
+                .get(&100)
+                .copied()
+                .unwrap_or_default();
             state.prepared_map = Some(PreparedMap {
                 path: request.input.beatmap_path.clone(),
                 memory_identity: request.input.checksum.clone(),
@@ -406,6 +423,8 @@ impl LiveStateCalculationBackend {
                 scoring,
                 mods_generation,
                 mode,
+                first_object,
+                reset_fc_pp,
                 background_filename: parsed_background_filename(
                     request.input.client_scoring,
                     &parsed.metadata.background_file,
@@ -418,56 +437,58 @@ impl LiveStateCalculationBackend {
             }
         }
 
-        let prepared = state
-            .prepared_map
-            .as_ref()
-            .expect("successful preparation stores a beatmap");
-        let parsed = Arc::clone(&prepared.parsed);
-        let mode = prepared.mode;
         let mp3_length = request.current.regular.menu.mp3_length;
-        let mut beatmap_update = BeatmapCalculationUpdate::from_parsed_reusing(
-            Arc::clone(&parsed),
-            request.play_time,
-            mp3_length,
-            Some(&request.current.regular.beatmap),
-        );
-        beatmap_update.background_filename = prepared.background_filename.clone();
-        if state.reset_baseline_pending {
-            state.gameplay.reset_for_retry(
-                parsed
-                    .engine
-                    .pp_by_accuracy
-                    .get(&100)
-                    .copied()
-                    .unwrap_or_default(),
+        let (mode, first_object, reset_fc_pp, beatmap_update) = {
+            let prepared = state
+                .prepared_map
+                .as_ref()
+                .expect("successful preparation stores a beatmap");
+            let mut beatmap_update = BeatmapCalculationUpdate::from_parsed_reusing(
+                Arc::clone(&prepared.parsed),
+                request.play_time,
+                mp3_length,
+                Some(&request.current.regular.beatmap),
             );
+            beatmap_update.background_filename = prepared.background_filename.clone();
+            (
+                prepared.mode,
+                prepared.first_object,
+                prepared.reset_fc_pp,
+                beatmap_update,
+            )
+        };
+        if state.reset_baseline_pending {
+            state.gameplay.reset_for_retry(reset_fc_pp);
             state.reset_baseline_pending = false;
         }
 
         let mut gameplay_result = None;
         let mut result_result = None;
-        let live = state.live.as_ref().map(Arc::clone);
+        let BackendState {
+            live,
+            prepared_live,
+            gameplay,
+            result,
+            gameplay_error_count,
+            result_error_count,
+            ..
+        } = &mut *state;
         match request.phase {
             CalculationPhase::Gameplay => {
-                if let (Some(score), Some(live)) = (request.gameplay.as_ref(), live.as_deref()) {
-                    let first_object = f64::from(parsed.times.first_object);
+                if let (Some(score), Some(prepared_live)) =
+                    (request.gameplay.as_ref(), prepared_live.as_ref())
+                {
                     let before_first = match request.input.client_scoring {
                         ClientType::Stable => request.play_time < first_object,
                         ClientType::Lazer => request.play_time <= first_object,
                     };
                     let retry = request.entry.regular.global.play_time
                         > request.current.regular.global.play_time;
-                    let reset_fc_pp = parsed
-                        .engine
-                        .pp_by_accuracy
-                        .get(&100)
-                        .copied()
-                        .unwrap_or_default();
                     if retry {
-                        state.gameplay.reset_for_retry(reset_fc_pp);
+                        gameplay.reset_for_retry(reset_fc_pp);
                     }
                     if before_first {
-                        state.gameplay.reset_quick();
+                        gameplay.reset_quick();
                     }
                     let lazer_combo_rewind = request.input.client_scoring == ClientType::Lazer
                         && request.entry.regular.gameplay.combo
@@ -479,71 +500,68 @@ impl LiveStateCalculationBackend {
                     } else {
                         GameplayGate::Active
                     };
-                    let cache_key = GameplayCacheKey {
-                        beatmap_checksum: request.input.checksum.clone(),
-                        mode: mode as u8,
-                        mods_checksum: request.input.mods.checksum.clone(),
-                        mp3_length: mp3_length.unwrap_or_default(),
-                    };
-                    let frame = GameplayFrame {
-                        gate,
-                        reset_fc_pp,
-                        key: &cache_key,
-                        play_time: request.play_time,
-                        mode,
-                        client: client_scoring(request.input.client_scoring),
-                        score: calculator_long(score.score),
-                        combo: score.combo,
-                        max_combo: score.max_combo,
-                        statistics: statistics(&score.statistics),
-                    };
-                    let outcome = state.gameplay.update(Some(live), frame);
+                    let outcome = gameplay.update(
+                        prepared_live,
+                        GameplayTick {
+                            gate,
+                            beatmap_checksum: &request.input.checksum,
+                            mods_checksum: &request.input.mods.checksum,
+                            mp3_length: mp3_length.unwrap_or_default(),
+                            play_time: request.play_time,
+                            mode,
+                            client: client_scoring(request.input.client_scoring),
+                            score: calculator_long(score.score),
+                            combo: score.combo,
+                            max_combo: score.max_combo,
+                            statistics: statistics(&score.statistics),
+                        },
+                    );
                     match outcome {
                         CalculationOutcome::Updated => {
-                            state.gameplay_error_count = 0;
-                            gameplay_result = Some(*state.gameplay.attributes());
+                            *gameplay_error_count = 0;
+                            gameplay_result = Some(*gameplay.attributes());
                         }
                         CalculationOutcome::RetainedError(error) => {
                             report_retained_error(
                                 "gameplay progressive calculation",
-                                &mut state.gameplay_error_count,
+                                gameplay_error_count,
                                 &error,
                             );
                         }
                         CalculationOutcome::Unchanged | CalculationOutcome::Skipped(_) => {}
                     }
                     if retry && gameplay_result.is_none() {
-                        gameplay_result = Some(*state.gameplay.attributes());
+                        gameplay_result = Some(*gameplay.attributes());
                     }
                     if lazer_combo_rewind {
                         // lazerInstance publishes this transition first, then
                         // invalidates the cursor so the next tick rebuilds it.
-                        state.gameplay.reset_quick();
+                        gameplay.reset_quick();
                     }
                 }
             }
             CalculationPhase::Result => {
-                if let (Some(result), Some(live)) = (request.result.as_ref(), live.as_deref()) {
+                if let (Some(raw_result), Some(live)) = (request.result.as_ref(), live.as_deref()) {
                     let frame = ResultFrame {
                         beatmap_checksum: &request.input.checksum,
-                        mods_checksum: &result.mods.checksum,
+                        mods_checksum: &raw_result.mods.checksum,
                         mode,
-                        player_name: &result.player_name,
+                        player_name: &raw_result.player_name,
                         tournament_rank: None,
                         client: client_scoring(request.input.client_scoring),
-                        score: calculator_long(result.score),
-                        max_combo: result.max_combo,
-                        statistics: statistics(&result.statistics),
+                        score: calculator_long(raw_result.score),
+                        max_combo: raw_result.max_combo,
+                        statistics: statistics(&raw_result.statistics),
                     };
-                    match state.result.update(Some(live), &frame) {
+                    match result.update(Some(live), &frame) {
                         CalculationOutcome::Updated => {
-                            state.result_error_count = 0;
-                            result_result = Some(state.result.performance());
+                            *result_error_count = 0;
+                            result_result = Some(result.performance());
                         }
                         CalculationOutcome::RetainedError(error) => {
                             report_retained_error(
                                 "result screen calculation",
-                                &mut state.result_error_count,
+                                result_error_count,
                                 &error,
                             );
                         }

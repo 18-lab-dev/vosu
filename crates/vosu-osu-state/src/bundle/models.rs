@@ -51,9 +51,15 @@ impl From<&LeaderboardPlayer> for LeaderboardPlayerState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct SettingsState {
     pub values: Arc<SettingsObject>,
+}
+
+impl PartialEq for SettingsState {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.values, &other.values) || self.values == other.values
+    }
 }
 
 impl Default for SettingsState {

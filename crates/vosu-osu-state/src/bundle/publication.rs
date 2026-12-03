@@ -19,11 +19,11 @@ impl StateBundle {
 
     fn regular_matches_current(&self, state: &RegularState) -> bool {
         state.global == self.global
+            && state.gameplay == self.gameplay
             && state.settings == self.settings
             && state.beatmap == self.beatmap
             && state.menu == self.menu
             && state.bass_density == self.bass_density
-            && state.gameplay == self.gameplay
             && state.result_screen == self.result_screen
             && state.tourney == self.tourney
             && state.user == self.user
@@ -141,9 +141,12 @@ impl StateBundle {
     }
 
     pub(super) fn publish_regular_state(&mut self) -> Arc<StateBundleSnapshot> {
-        let next = self.build_regular_state();
-        if self.published_regular.as_deref() != Some(&next) {
-            self.published_regular = Some(Arc::new(next));
+        if !self
+            .published_regular
+            .as_deref()
+            .is_some_and(|published| self.regular_matches_current(published))
+        {
+            self.published_regular = Some(Arc::new(self.build_regular_state()));
         }
         if self.precise_dirty || self.published_precise.is_none() {
             let next = self.build_precise_state(self.published_precise.as_deref());
