@@ -177,6 +177,7 @@ impl Client {
         self.last_generation.store(u64::MAX, Ordering::SeqCst);
     }
 
+    #[inline]
     fn send_data(&self, data: Bytes, generation: u64, only_if_new: bool) -> bool {
         if only_if_new && self.last_generation.load(Ordering::Acquire) == generation {
             return false;
@@ -303,6 +304,7 @@ pub struct OutboundReceiver {
 }
 
 impl OutboundReceiver {
+    #[inline]
     pub async fn recv(&mut self) -> Option<Outbound> {
         if self.terminated {
             return None;
@@ -327,48 +329,58 @@ impl OutboundReceiver {
         };
         let frame = match ready {
             Some(frame) => Some(frame),
-            // The client's senders close together, so a closed control channel
-            // also ends data.
-            None => loop {
-                let notified = client.data.ready.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if client.control_pending.load(Ordering::Acquire) != 0
-                    && let Ok(frame) = self.control.try_recv()
-                {
-                    client.control_pending.fetch_sub(1, Ordering::AcqRel);
-                    break Some(frame);
-                }
-                {
-                    let mut state = client.data.state.lock();
-                    if let Some(frame) = state.frame.take() {
-                        state.waiting = false;
-                        break Some(Outbound::Text(frame));
-                    }
-                    state.waiting = true;
-                }
-                tokio::select! {
-                    biased;
-                    _ = client.cancellation.cancelled() => break None,
-                    frame = self.control.recv() => {
-                        if frame.is_some() {
-                            client.control_pending.fetch_sub(1, Ordering::AcqRel);
-                        }
-                        break frame;
-                    }
-                    () = &mut notified => {
-                        if let Some(frame) = client.data.try_recv() {
-                            break Some(frame);
-                        }
-                    }
-                }
-            },
+            // Keep the parked select! state machine out of `recv()`'s fast-path
+            // future frame so callers wrapping `recv()` in `timeout` never pay
+            // to initialize cancellation/channel/notify futures on ready frames.
+            None => Box::pin(self.recv_slow()).await,
         };
+        let client = &self.connection.client;
         if client.cancellation.is_cancelled() {
             self.terminated = true;
             return client.terminal.lock().take();
         }
         frame
+    }
+
+    #[cold]
+    async fn recv_slow(&mut self) -> Option<Outbound> {
+        let client = &self.connection.client;
+        // The client's senders close together, so a closed control channel
+        // also ends data.
+        loop {
+            let notified = client.data.ready.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if client.control_pending.load(Ordering::Acquire) != 0
+                && let Ok(frame) = self.control.try_recv()
+            {
+                client.control_pending.fetch_sub(1, Ordering::AcqRel);
+                break Some(frame);
+            }
+            {
+                let mut state = client.data.state.lock();
+                if let Some(frame) = state.frame.take() {
+                    state.waiting = false;
+                    break Some(Outbound::Text(frame));
+                }
+                state.waiting = true;
+            }
+            tokio::select! {
+                biased;
+                _ = client.cancellation.cancelled() => break None,
+                frame = self.control.recv() => {
+                    if frame.is_some() {
+                        client.control_pending.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    break frame;
+                }
+                () = &mut notified => {
+                    if let Some(frame) = client.data.try_recv() {
+                        break Some(frame);
+                    }
+                }
+            }
+        }
     }
 
     pub fn try_recv(&mut self) -> Option<Outbound> {
@@ -589,7 +601,9 @@ impl WebSocketHub {
             .then(|| self.0.provider.capture(self.0.schema))
             .flatten()
             .map(|snapshot| snapshot.generation());
-        if let Some(generation) = generation {
+        if let Some(generation) = generation
+            && client.last_generation.load(Ordering::Acquire) != generation
+        {
             if client.fresh_from.load(Ordering::Relaxed) < generation {
                 client.fresh_from.fetch_max(generation, Ordering::Release);
             }
@@ -690,6 +704,9 @@ impl WebSocketHub {
         self.writable_consumed();
         let mut cached: Option<(u64, Bytes)> = None;
         let mut next_send_at = tokio::time::Instant::now();
+        let sleep = tokio::time::sleep_until(next_send_at);
+        tokio::pin!(sleep);
+        let mut sleep_deadline = next_send_at;
         let mut only_new_generation = false;
         let mut generation_ceiling = None;
         let mut force_delivery = false;
@@ -732,6 +749,10 @@ impl WebSocketHub {
             }
 
             if !force_delivery && tokio::time::Instant::now() < next_send_at {
+                if sleep_deadline != next_send_at {
+                    sleep.as_mut().reset(next_send_at);
+                    sleep_deadline = next_send_at;
+                }
                 tokio::select! {
                     _ = self.0.shutdown.cancelled() => break,
                     changed = local_wake.changed() => {
@@ -747,7 +768,7 @@ impl WebSocketHub {
                         generation_ceiling = Some(*writable.borrow());
                         force_delivery = true;
                     },
-                    _ = tokio::time::sleep_until(next_send_at) => {
+                    () = &mut sleep => {
                         only_new_generation = false;
                         generation_ceiling = None;
                         force_delivery = false;
