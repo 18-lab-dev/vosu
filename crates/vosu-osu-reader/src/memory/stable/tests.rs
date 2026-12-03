@@ -740,6 +740,40 @@ fn stable_mania_retries_a_repaired_prefetched_frame_only_when_due() {
 }
 
 #[test]
+fn stable_live_replay_refetches_a_future_frame_torn_by_a_gc_move() {
+    let (memory, mut reader) = counting_replay(6, 3, 20);
+    reader.gameplay_mode = 3;
+    assert_eq!(
+        reader.replay_frame_batch(0x1500, 0).unwrap().unwrap().index,
+        3
+    );
+    // Frame 3 is appended, but the read races a GC move and decodes another object's
+    // bytes, stamped far in the future.
+    let torn = 0x2000 + 6 * 4 + 16 + 3 * 20;
+    let mut next = (**memory.memory.bytes.load()).clone();
+    put_i32(&mut next, 0x180c, 4);
+    put_f32(&mut next, torn + 4, 1.5);
+    put_i32(&mut next, torn + 16, 0x2c1f_0000);
+    memory.memory.bytes.store(Arc::new(next));
+    assert_eq!(
+        reader.replay_frame_batch(0x1500, 0).unwrap().unwrap().index,
+        3
+    );
+    // The GC finishes: the list now points at the frame's new home.
+    let moved = 0x2000 + 6 * 4 + 16 + 5 * 20;
+    let mut next = (**memory.memory.bytes.load()).clone();
+    put_u32(&mut next, 0x2000 + LEADER_START + 3 * 4, moved as u32);
+    put_f32(&mut next, moved + 4, 3.0);
+    put_i32(&mut next, moved + 16, 30);
+    put_i32(&mut next, 0x350, 40);
+    memory.memory.bytes.store(Arc::new(next));
+    let batch = reader.replay_frame_batch(0x1500, 0).unwrap().unwrap();
+    assert_eq!(batch.index, 4);
+    assert_eq!(batch.newest().unwrap().time, 30);
+    assert_eq!(batch.newest().unwrap().x, 3.0);
+}
+
+#[test]
 fn stable_degraded_replay_repositions_without_reusing_stale_lookahead() {
     for seek_time in [500, 250_000] {
         let (memory, mut reader) = counting_replay(30_000, 30_000, 100_000);
