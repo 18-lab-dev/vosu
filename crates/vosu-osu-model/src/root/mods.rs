@@ -310,6 +310,209 @@ pub(super) fn js_number(number: &serde_json::Number) -> String {
     ecma_number_to_string(number.as_f64().unwrap_or(f64::NAN))
 }
 
+const EXACT_INTEGER_LIMIT: f64 = 9_007_199_254_740_992.0;
+const MAX_NON_INTEGER_F64: f64 = 4_503_599_627_370_496.0;
+/// Below 10^12 < 2^40, ulp(x) <= 2^-13 < 0.001 and x * 1000 < 2^50 < 2^53, so
+/// `(q as f64) / 1000.0 == |x|` holds iff `q / 1000` (with trailing fractional
+/// zeros stripped) is the unique shortest ECMA-262 representation of `|x|`.
+const SHORT_DECIMAL_LIMIT: f64 = 1e12;
+
+const DEC_DIGITS_LUT: &[u8; 200] = b"\
+    0001020304050607080910111213141516171819\
+    2021222324252627282930313233343536373839\
+    4041424344454647484950515253545556575859\
+    6061626364656667686970717273747576777879\
+    8081828384858687888990919293949596979899";
+
+#[inline]
+fn write_u64_to_slice(dst: &mut [u8], mut n: u64) -> usize {
+    if n < 100 {
+        let idx = (n as usize) * 2;
+        let two = usize::from(n >= 10);
+        dst[0] = DEC_DIGITS_LUT[idx + (1 - two)];
+        dst[1] = DEC_DIGITS_LUT[idx + 1];
+        return 1 + two;
+    }
+    if n < 10_000 {
+        if n >= 1_000 {
+            let hi = (n / 100) as usize * 2;
+            let lo = (n % 100) as usize * 2;
+            dst[0] = DEC_DIGITS_LUT[hi];
+            dst[1] = DEC_DIGITS_LUT[hi + 1];
+            dst[2] = DEC_DIGITS_LUT[lo];
+            dst[3] = DEC_DIGITS_LUT[lo + 1];
+            return 4;
+        }
+        let hi = (n / 100) as u8;
+        let lo = (n % 100) as usize * 2;
+        dst[0] = b'0' + hi;
+        dst[1] = DEC_DIGITS_LUT[lo];
+        dst[2] = DEC_DIGITS_LUT[lo + 1];
+        return 3;
+    }
+    let mut tmp = [0_u8; 20];
+    let mut curr = 20;
+    while n >= 100 {
+        let idx = ((n % 100) as usize) * 2;
+        n /= 100;
+        curr -= 2;
+        tmp[curr] = DEC_DIGITS_LUT[idx];
+        tmp[curr + 1] = DEC_DIGITS_LUT[idx + 1];
+    }
+    if n >= 10 {
+        let idx = (n as usize) * 2;
+        curr -= 2;
+        tmp[curr] = DEC_DIGITS_LUT[idx];
+        tmp[curr + 1] = DEC_DIGITS_LUT[idx + 1];
+    } else {
+        curr -= 1;
+        tmp[curr] = b'0' + n as u8;
+    }
+    let len = 20 - curr;
+    dst[..len].copy_from_slice(&tmp[curr..]);
+    len
+}
+
+/// Writes `value` in decimal into `dst` (which must have length >= 20),
+/// returning the number of bytes written.
+#[inline]
+pub fn write_i64_to_slice(dst: &mut [u8], value: i64) -> usize {
+    if (0..10).contains(&value) {
+        dst[0] = b'0' + value as u8;
+        return 1;
+    }
+    dst[0] = b'-';
+    let sign = usize::from(value < 0);
+    sign + write_u64_to_slice(&mut dst[sign..], value.unsigned_abs())
+}
+
+/// Reusable stack buffer for allocation-free ECMA-262 JSON number formatting.
+pub struct JsNumberBuffer {
+    zmij: zmij::Buffer,
+}
+
+impl Default for JsNumberBuffer {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl JsNumberBuffer {
+    #[inline]
+    pub fn new() -> Self {
+        Self {
+            zmij: zmij::Buffer::new(),
+        }
+    }
+
+    /// Formats `value` as `JSON.stringify` does into `dst` (must have length >= 32),
+    /// returning the number of ASCII bytes written.
+    #[inline]
+    pub fn format_json_into(&mut self, dst: &mut [u8], value: f64) -> usize {
+        if value == 0.0 {
+            dst[0] = b'0';
+            return 1;
+        }
+        let abs = value.abs();
+        if abs < SHORT_DECIMAL_LIMIT {
+            let scaled = (abs * 1000.0 + 0.5) as u64;
+            if (scaled as f64) / 1000.0 == abs {
+                dst[0] = b'-';
+                let mut pos = usize::from(value.is_sign_negative());
+                let int_part = scaled / 1000;
+                let frac = (scaled % 1000) as usize;
+                pos += write_u64_to_slice(&mut dst[pos..], int_part);
+                let d0 = (frac / 100) as u8;
+                let rem = frac % 100;
+                let lut_idx = rem * 2;
+                let d1 = DEC_DIGITS_LUT[lut_idx];
+                let d2 = DEC_DIGITS_LUT[lut_idx + 1];
+                dst[pos] = b'.';
+                dst[pos + 1] = b'0' + d0;
+                dst[pos + 2] = d1;
+                dst[pos + 3] = d2;
+                let frac_len = if frac == 0 {
+                    0
+                } else if rem == 0 {
+                    2
+                } else if d2 == b'0' {
+                    3
+                } else {
+                    4
+                };
+                return pos + frac_len;
+            }
+            let raw = self.zmij.format_finite(value).as_bytes();
+            if abs >= 1e-6 && !tail_has_exp(raw) {
+                dst[..raw.len()].copy_from_slice(raw);
+                return raw.len();
+            }
+            return format_ecma_from_zmij_into(dst, raw);
+        }
+        if abs < EXACT_INTEGER_LIMIT {
+            let integer = value as i64;
+            if integer as f64 == value {
+                return write_i64_to_slice(dst, integer);
+            }
+            let raw = self.zmij.format_finite(value).as_bytes();
+            if abs < MAX_NON_INTEGER_F64 && !tail_has_exp(raw) {
+                dst[..raw.len()].copy_from_slice(raw);
+                return raw.len();
+            }
+            return format_ecma_from_zmij_into(dst, raw);
+        }
+        format_large_or_nonfinite_into(&mut self.zmij, dst, value)
+    }
+
+    /// Appends `value` as `JSON.stringify` does into `output`.
+    #[inline]
+    pub fn push_json(&mut self, output: &mut Vec<u8>, value: f64) {
+        if value == 0.0 {
+            output.push(b'0');
+            return;
+        }
+        let mut buf = [0_u8; 32];
+        let len = self.format_json_into(&mut buf, value);
+        output.extend_from_slice(&buf[..len]);
+    }
+}
+
+#[inline]
+fn tail_has_exp(raw: &[u8]) -> bool {
+    let mut i = raw.len().saturating_sub(5);
+    while i < raw.len() {
+        if (raw[i] | 0x20) == b'e' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[cold]
+#[inline(never)]
+fn format_large_or_nonfinite_into(zmij: &mut zmij::Buffer, dst: &mut [u8], value: f64) -> usize {
+    if !value.is_finite() {
+        dst[..4].copy_from_slice(b"null");
+        return 4;
+    }
+    let raw = zmij.format_finite(value).as_bytes();
+    format_ecma_from_zmij_into(dst, raw)
+}
+
+#[cold]
+#[inline(never)]
+fn format_ecma_from_zmij_into(dst: &mut [u8], raw: &[u8]) -> usize {
+    let (negative, raw_abs) = match raw.first() {
+        Some(b'-') => (true, &raw[1..]),
+        _ => (false, raw),
+    };
+    let formatted = EcmaNumberBuffer::format_from_raw(negative, raw_abs);
+    dst[..formatted.len].copy_from_slice(&formatted.bytes[..formatted.len]);
+    formatted.len
+}
+
 pub(super) struct EcmaNumberBuffer {
     bytes: [u8; 32],
     len: usize,
@@ -318,10 +521,13 @@ pub(super) struct EcmaNumberBuffer {
 impl EcmaNumberBuffer {
     fn format(value: f64) -> Self {
         debug_assert!(value.is_finite() && value != 0.0);
-
         let negative = value.is_sign_negative();
         let mut raw_buffer = zmij::Buffer::new();
         let raw = raw_buffer.format_finite(value.abs()).as_bytes();
+        Self::format_from_raw(negative, raw)
+    }
+
+    fn format_from_raw(negative: bool, raw: &[u8]) -> Self {
         let exponent_index = raw.iter().position(|byte| matches!(byte, b'e' | b'E'));
         let mantissa = &raw[..exponent_index.unwrap_or(raw.len())];
         let exponent = exponent_index.map_or(0, |index| parse_decimal(&raw[index + 1..]));

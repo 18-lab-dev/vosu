@@ -1,7 +1,7 @@
 //! Direct ordered writers borrow the immutable projection; no history clones.
 use crate::{Error, dto::*};
 use bytes::Bytes;
-use vosu_adapter_support::json::{write_i64, write_js_number, write_str};
+use vosu_adapter_support::json::{push_js_f64_slice, write_i64, write_js_number, write_str};
 
 mod regular;
 
@@ -38,14 +38,7 @@ fn keys(out: &mut Vec<u8>, keys: &Keys) -> std::io::Result<()> {
     Ok(())
 }
 fn numbers(out: &mut Vec<u8>, values: &[f64]) -> std::io::Result<()> {
-    out.push(b'[');
-    for (i, &value) in values.iter().enumerate() {
-        if i != 0 {
-            out.push(b',');
-        }
-        write_js_number(out, value)?;
-    }
-    out.push(b']');
+    push_js_f64_slice(out, values);
     Ok(())
 }
 pub(crate) fn precise(r: &PreciseResponse) -> Result<Bytes, Error> {

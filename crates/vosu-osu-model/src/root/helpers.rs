@@ -185,13 +185,44 @@ pub fn write_js_json_number<W>(writer: &mut W, value: f64) -> std::io::Result<()
 where
     W: ?Sized + std::io::Write,
 {
-    if !value.is_finite() {
-        writer.write_all(b"null")
-    } else if value == 0.0 {
-        writer.write_all(b"0")
-    } else {
-        writer.write_all(super::mods::finite_ecma_number(value).as_str().as_bytes())
+    let mut buf = super::mods::JsNumberBuffer::new();
+    let mut out = [0_u8; 32];
+    let len = buf.format_json_into(&mut out, value);
+    writer.write_all(&out[..len])
+}
+
+/// Appends `value` as `JSON.stringify` does into `output`.
+#[inline]
+pub fn push_js_json_number(output: &mut Vec<u8>, value: f64) {
+    let mut buf = super::mods::JsNumberBuffer::new();
+    buf.push_json(output, value);
+}
+
+/// Appends a JSON array of `f64` values as `JSON.stringify` does into `output`,
+/// staging through an L1 stack buffer and reusing a single `zmij::Buffer`.
+pub fn push_js_json_f64_array(output: &mut Vec<u8>, values: &[f64]) {
+    if values.is_empty() {
+        output.extend_from_slice(b"[]");
+        return;
     }
+    const STAGE_CAP: usize = 4096;
+    const MAX_ELEM: usize = 36;
+    let mut stage = [0_u8; STAGE_CAP];
+    let mut buf = super::mods::JsNumberBuffer::new();
+    stage[0] = b'[';
+    let mut pos = 1 + buf.format_json_into(&mut stage[1..], values[0]);
+    for &value in &values[1..] {
+        if pos > STAGE_CAP - MAX_ELEM {
+            output.extend_from_slice(&stage[..pos]);
+            pos = 0;
+        }
+        stage[pos] = b',';
+        pos += 1;
+        pos += buf.format_json_into(&mut stage[pos..], value);
+    }
+    stage[pos] = b']';
+    pos += 1;
+    output.extend_from_slice(&stage[..pos]);
 }
 
 pub fn safe_join_with_separator<I, S>(paths: I, separator: char) -> String

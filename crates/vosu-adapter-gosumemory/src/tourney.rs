@@ -1,6 +1,6 @@
 use crate::{Error, View, model::*, view};
 use std::io;
-use vosu_adapter_support::json::{With, wire_object};
+use vosu_adapter_support::json::{JsNumberSlice, With, wire_object};
 use vosu_osu_model::source::TourneyAvailability;
 
 pub(super) fn check(v: &View) -> Result<(), Error> {
@@ -162,7 +162,7 @@ pub(super) fn write(out: &mut Vec<u8>, v: &View, source: &view::Tourney) -> io::
                             "hits": { "0": h.miss, "50": h.meh, "100": h.ok, "300": h.great, "geki": h.perfect, "katu": h.good,
                                 "sliderBreaks": p.statistics.slider_breaks,
                                 "grade": { "current": p.rank.current, "maxThisPlay": if v.client == "lazer" { "" } else { p.rank.max_this_play.as_str() } },
-                                "unstableRate": p.unstable_rate, "hitErrorArray": p.hit_errors.all.as_ref(),
+                                "unstableRate": p.unstable_rate, "hitErrorArray": JsNumberSlice(p.hit_errors.all.as_ref()),
                             }, "mods": { "num": p.mods.number, "str": p.mods.name },
                         },
                     });

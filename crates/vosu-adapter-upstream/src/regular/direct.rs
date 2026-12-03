@@ -187,14 +187,24 @@ pub(super) fn write_f64_cbor_array(
         out.extend_from_slice(b"[]");
         return Ok(());
     }
-    out.push(b'[');
-    for (i, item) in items.iter().enumerate() {
-        if i != 0 {
-            out.push(b',');
+    const STAGE_CAP: usize = 4096;
+    const MAX_ELEM: usize = 36;
+    let mut stage = [0_u8; STAGE_CAP];
+    let mut buf = vosu_osu_model::JsNumberBuffer::new();
+    stage[0] = b'[';
+    let mut pos = 1 + buf.format_json_into(&mut stage[1..], as_f64(&items[0], ctx)?);
+    for item in &items[1..] {
+        if pos > STAGE_CAP - MAX_ELEM {
+            out.extend_from_slice(&stage[..pos]);
+            pos = 0;
         }
-        push_js_number(out, as_f64(item, ctx)?);
+        stage[pos] = b',';
+        pos += 1;
+        pos += buf.format_json_into(&mut stage[pos..], as_f64(item, ctx)?);
     }
-    out.push(b']');
+    stage[pos] = b']';
+    pos += 1;
+    out.extend_from_slice(&stage[..pos]);
     Ok(())
 }
 

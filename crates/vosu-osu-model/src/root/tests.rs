@@ -501,6 +501,158 @@ fn allocation_free_json_number_writer_matches_ecmascript_boundaries() {
         write_js_json_number(&mut output, value).expect("write JSON number");
         assert_eq!(output, expected.as_bytes(), "value {value:?}");
         assert_eq!(js_json_number(value), expected, "value {value:?}");
+        let mut pushed = Vec::new();
+        push_js_json_number(&mut pushed, value);
+        assert_eq!(pushed, expected.as_bytes(), "pushed {value:?}");
+    }
+}
+
+#[test]
+fn fast_js_number_and_array_match_general_ecma_across_edges_and_sweep() {
+    let mut values = vec![
+        0.0,
+        -0.0,
+        f64::NAN,
+        -f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MIN_POSITIVE,
+        -f64::MIN_POSITIVE,
+        5e-324,
+        -5e-324,
+        1e-7,
+        -1e-7,
+        f64::from_bits(1e-6_f64.to_bits() - 1),
+        1e-6,
+        -1e-6,
+        1e-5,
+        -1e-5,
+        1e-4,
+        -1e-4,
+        5e-4,
+        -5e-4,
+        1e-3,
+        -1e-3,
+        0.01,
+        -0.01,
+        0.1,
+        -0.1,
+        0.125,
+        -0.125,
+        -3.875,
+        98.765625,
+        12.34,
+        -12.345,
+        1.0,
+        -1.0,
+        9.0,
+        -9.0,
+        10.0,
+        -10.0,
+        99.0,
+        -99.0,
+        100.0,
+        -100.0,
+        999.0,
+        -999.0,
+        1000.0,
+        -1000.0,
+        9999.0,
+        -9999.0,
+        10_000.0,
+        -10_000.0,
+        999_999_999_999.999,
+        -999_999_999_999.999,
+        1e12,
+        -1e12,
+        1e12 + 0.5,
+        f64::from_bits(1e12_f64.to_bits() - 1),
+        4_503_599_627_370_495.5,
+        -4_503_599_627_370_495.5,
+        4_503_599_627_370_496.0,
+        9_007_199_254_740_991.0,
+        -9_007_199_254_740_991.0,
+        9_007_199_254_740_992.0,
+        -9_007_199_254_740_992.0,
+        1e15,
+        1e16,
+        1e20,
+        1e21,
+        -1e21,
+        f64::MAX,
+        f64::MIN,
+    ];
+    for &(v, _) in vosu_proptest::ECMA_NUMBER_CASES {
+        values.push(v);
+    }
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    for i in 0..5_000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        values.push(f64::from_bits(state));
+        values.push(((i as i64 % 63) - 31) as f64 * 0.125);
+        values.push(((i as i64 % 2001) - 1000) as f64 / 1000.0);
+        let scale = 10_f64.powi((state % 32) as i32 - 10);
+        let frac = ((state >> 11) as f64) / ((1_u64 << 53) as f64);
+        values.push((frac - 0.5) * scale);
+    }
+    let mut expected_array = Vec::new();
+    expected_array.push(b'[');
+    for (idx, &v) in values.iter().enumerate() {
+        let reference = js_json_number(v);
+        let mut fast = Vec::new();
+        push_js_json_number(&mut fast, v);
+        assert_eq!(
+            fast,
+            reference.as_bytes(),
+            "mismatch for {v:?} ({:#018x})",
+            v.to_bits()
+        );
+        if idx != 0 {
+            expected_array.push(b',');
+        }
+        expected_array.extend_from_slice(reference.as_bytes());
+    }
+    expected_array.push(b']');
+    let mut actual_array = Vec::new();
+    push_js_json_f64_array(&mut actual_array, &values);
+    assert_eq!(actual_array, expected_array);
+
+    let mut empty = Vec::new();
+    push_js_json_f64_array(&mut empty, &[]);
+    assert_eq!(empty, b"[]");
+
+    let mut int_buf = [0_u8; 20];
+    for n in [
+        i64::MIN,
+        i64::MIN + 1,
+        -100_000,
+        -10_000,
+        -9_999,
+        -1_000,
+        -999,
+        -100,
+        -99,
+        -10,
+        -9,
+        -1,
+        0,
+        1,
+        9,
+        10,
+        99,
+        100,
+        999,
+        1_000,
+        9_999,
+        10_000,
+        100_000,
+        i64::MAX - 1,
+        i64::MAX,
+    ] {
+        let len = write_i64_to_slice(&mut int_buf, n);
+        assert_eq!(&int_buf[..len], n.to_string().as_bytes());
     }
 }
 

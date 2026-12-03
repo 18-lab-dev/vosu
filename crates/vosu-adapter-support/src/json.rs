@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use serde::Serialize;
-use serde_json::ser::{CompactFormatter, Formatter, Serializer};
+use serde_json::ser::{Formatter, Serializer};
 use vosu_osu_model::states::{CalculateMods, Mod};
 
 /// Serializer formatter matching JavaScript JSON number spelling.
@@ -29,62 +29,46 @@ impl Formatter for JsFormatter {
     }
 }
 
-#[cold]
-#[inline(never)]
-fn write_js_number_slow(output: &mut Vec<u8>, value: f64) {
-    vosu_osu_model::write_js_json_number(output, value).expect("writing to a Vec cannot fail");
-}
-
 /// Writes `value` as `JSON.stringify` does into a `Vec<u8>` without `io::Result` overhead.
 #[inline]
 pub fn push_js_number(output: &mut Vec<u8>, value: f64) {
-    const EXACT_INTEGER_LIMIT: f64 = 9_007_199_254_740_992.0;
-    if value == 0.0 {
-        output.push(b'0');
-        return;
-    }
-    let integer = value as i64;
-    if integer as f64 == value && value.abs() < EXACT_INTEGER_LIMIT {
-        write_i64(output, integer);
-    } else {
-        write_js_number_slow(output, value);
+    vosu_osu_model::push_js_json_number(output, value);
+}
+
+/// Writes a JSON array of `f64` values as `JSON.stringify` does into a `Vec<u8>`.
+#[inline]
+pub fn push_js_f64_slice(output: &mut Vec<u8>, values: &[f64]) {
+    vosu_osu_model::push_js_json_f64_array(output, values);
+}
+
+/// Wrapper writing a `&[f64]` slice as a JS-compatible JSON array using the
+/// batched stack-staged formatter.
+pub struct JsNumberSlice<'a>(pub &'a [f64]);
+
+impl Wire for JsNumberSlice<'_> {
+    #[inline]
+    fn write_wire(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        push_js_f64_slice(output, self.0);
+        Ok(())
     }
 }
 
 /// Writes `value` as `JSON.stringify` does, for hand-written wire writers.
-///
-/// Integral magnitudes below 2^53 are exact, so their shortest round-trip
-/// digits are the integer itself and integer formatting is byte-identical to
-/// the general ECMAScript conversion. Larger integers are not taken here
-/// because JavaScript prints shortest digits padded with zeros, not the exact
-/// binary value. NaN and infinities fail the round-trip test. The test uses a
-/// conversion round trip rather than `f64::fract`, which is a libm call on the
-/// baseline x86-64 target.
 #[inline]
 pub fn write_js_number(output: &mut Vec<u8>, value: f64) -> io::Result<()> {
     push_js_number(output, value);
     Ok(())
 }
 
-#[cold]
-#[inline(never)]
-fn write_i64_slow(output: &mut Vec<u8>, value: i64) {
-    CompactFormatter
-        .write_i64(output, value)
-        .expect("writing to a Vec cannot fail");
-}
-
 /// Writes `value` in decimal, as serde_json's `CompactFormatter` does.
-///
-/// Most API integers are counts, flags and enum numbers below ten, which are
-/// pushed as one digit instead of going through the general formatter and
-/// `io::Write` adapter.
 #[inline]
 pub fn write_i64(output: &mut Vec<u8>, value: i64) {
     if (0..10).contains(&value) {
         output.push(b'0' + value as u8);
     } else {
-        write_i64_slow(output, value);
+        let mut buf = [0_u8; 20];
+        let len = vosu_osu_model::write_i64_to_slice(&mut buf, value);
+        output.extend_from_slice(&buf[..len]);
     }
 }
 

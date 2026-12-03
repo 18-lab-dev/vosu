@@ -10,14 +10,14 @@ use std::io::{self, Write};
 
 use super::*;
 use vosu_adapter_support::json::{
-    Serde, Wire, With, wire_object, write_js_number, write_str_content,
+    JsNumberSlice, Serde, Wire, With, wire_object, write_js_number, write_str_content,
 };
 
 /// Encodes the unfiltered streamCompanion document exactly as
 /// `build` serializes through [`JsFormatter`](vosu_adapter_support::json::JsFormatter).
 pub(super) fn encode(view: &View, chart: Option<&ChartFacts>) -> Result<Vec<u8>, ApiError> {
     let mut out =
-        Vec::with_capacity(3 * 1024 + 256 * view.leaderboard.len() + 24 * view.hit_errors.len());
+        Vec::with_capacity(3 * 1024 + 256 * view.leaderboard.len() + 8 * view.hit_errors.len());
     write_document(&mut out, view, chart).map_err(|e| ApiError::serialization(e.to_string()))?;
     Ok(out)
 }
@@ -379,7 +379,7 @@ fn write_document(out: &mut Vec<u8>, view: &View, parsed: Option<&ChartFacts>) -
         "convertedUnstableRate": fix_decimals(view.play.precise_unstable_rate),
         "grade"?: grade_number(&view.play.rank.current),
         "maxGrade"?: grade_number(&view.play.rank.max_this_play),
-        "hitErrors": view.hit_errors.as_ref(),
+        "hitErrors": JsNumberSlice(view.hit_errors.as_ref()),
         "mods": current_mods.name,
         "modsEnum": current_mods.number,
         "ppIfMapEndsNow": fix_decimals(view.pp.current),

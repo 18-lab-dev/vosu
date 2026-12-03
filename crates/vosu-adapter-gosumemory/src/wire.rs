@@ -4,13 +4,13 @@ use crate::{
     Error, View, game_folder, helpers::joined_path, legacy_hits, skin_folder, songs_folder,
 };
 use std::io;
-use vosu_adapter_support::json::{Wire, With, wire_object};
+use vosu_adapter_support::json::{JsNumberSlice, Wire, With, wire_object};
 
 pub(super) fn encode(v: &View) -> Result<Vec<u8>, Error> {
     // Tournament failure is evaluated before emitting any response bytes.
     crate::tourney::check(v)?;
     let mut out = Vec::with_capacity(
-        4096 + 24
+        4096 + 8
             * (v.play.hit_errors.len()
                 + v.performance.graph.primary.len()
                 + v.performance.graph.xaxis.len()),
@@ -74,15 +74,15 @@ fn document(out: &mut Vec<u8>, v: &View) -> io::Result<()> {
                 "pp": {
                     "90": pp("90"), "91": pp("91"), "92": pp("92"), "93": pp("93"), "94": pp("94"), "95": pp("95"),
                     "96": pp("96"), "97": pp("97"), "98": pp("98"), "99": pp("99"), "100": pp("100"),
-                    "strains": g.primary.as_ref(), "strainsAll": {
+                    "strains": JsNumberSlice(g.primary.as_ref()), "strainsAll": {
                         "series": With(|out: &mut Vec<u8>| {
                             out.push(b'[');
                             for (i, series) in g.series.iter().enumerate() {
                                 if i != 0 { out.push(b','); }
-                                wire_object!(out { "name": series.name, "data": series.data.as_ref() });
+                                wire_object!(out { "name": series.name, "data": JsNumberSlice(series.data.as_ref()) });
                             }
                             out.push(b']'); Ok(())
-                        }), "xaxis": g.xaxis.as_ref(),
+                        }), "xaxis": JsNumberSlice(g.xaxis.as_ref()),
                     },
                 },
             });
@@ -98,7 +98,7 @@ fn document(out: &mut Vec<u8>, v: &View) -> io::Result<()> {
                     "0": h.n0, "50": h.n50, "100": h.n100, "300": h.n300, "geki": h.geki, "katu": h.katu,
                     "sliderEndHits": h.slider_end_hits, "smallTickHits": h.small_tick_hits, "largeTickHits": h.large_tick_hits,
                     "sliderBreaks": p.statistics.slider_breaks, "grade": { "current": p.rank.current, "maxThisPlay": p.rank.max_this_play },
-                    "unstableRate": p.unstable_rate, "hitErrorArray": p.hit_errors.as_ref(),
+                    "unstableRate": p.unstable_rate, "hitErrorArray": JsNumberSlice(p.hit_errors.as_ref()),
                 },
                 "pp": { "current": p.pp.current, "fc": p.pp.fc, "maxThisPlay": p.pp.max_achievable },
                 "keyOverlay": { "k1": key(v.keys.as_ref().and_then(|k| k.k1)), "k2": key(v.keys.as_ref().and_then(|k| k.k2)), "m1": key(v.keys.as_ref().and_then(|k| k.m1)), "m2": key(v.keys.as_ref().and_then(|k| k.m2)) },
