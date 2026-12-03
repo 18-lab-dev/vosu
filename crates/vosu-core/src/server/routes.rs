@@ -331,15 +331,13 @@ pub fn service_with_upgrades(
 }
 
 pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Request) -> Response {
-    let api_v1 = request.uri().path() == "/api/v1" || request.uri().path().starts_with("/api/v1/");
+    let listener = providers.authorization.origins();
+    let dashboard = listener.is_some_and(|(_, dashboard)| dashboard);
+    let endpoint = classify(request.method(), request.uri().path());
+    let api_v1 = endpoint == Some(Endpoint::ApiV1);
     // API routes have independent methods, credentials and JSON envelopes.
     // They still pass through the same transport peer and Origin gate below.
-    if api_v1
-        && providers
-            .authorization
-            .origins()
-            .is_some_and(|(_, dashboard)| dashboard)
-    {
+    if api_v1 && dashboard {
         return super::api_v1::error::error(
             StatusCode::NOT_FOUND,
             "invalid_request",
@@ -351,12 +349,10 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         .get::<ConnectInfo<ConnectionAddresses>>()
         .copied();
     let local_ip = addresses.and_then(|addresses| addresses.0.local.map(|address| address.ip()));
-    if let Some(addresses) = addresses {
-        request
-            .extensions_mut()
-            .insert(ConnectInfo(PeerAddress(addresses.0.peer)));
-    }
-    if let Some((origins, true)) = providers.authorization.origins() {
+    let peer = addresses
+        .map(|addresses| addresses.0.peer)
+        .or_else(|| request_peer(&request));
+    if let Some((origins, true)) = listener {
         let mut hosts = request.headers().get_all(header::HOST).iter();
         if !hosts
             .next()
@@ -378,17 +374,21 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
                 .unwrap();
         }
     }
-    let listener = providers.authorization.origins();
-    let session_exchange = request.uri().path() == tool_cors::SESSION_PATH
-        && matches!(*request.method(), Method::POST | Method::OPTIONS);
-    let tool_surface = matches!(
-        classify(request.method(), request.uri().path()),
-        Some(Endpoint::ToolHost)
-    );
+    let session_exchange = matches!(*request.method(), Method::POST | Method::OPTIONS)
+        && request.uri().path() == tool_cors::SESSION_PATH;
+    let tool_surface = endpoint == Some(Endpoint::ToolHost);
     let dev_origin = (api_v1 || session_exchange || tool_surface)
         .then(|| tool_cors::development_origin(listener, &request))
         .flatten();
-    if !admission::allowed(&providers, &request, local_ip, dev_origin.is_some()) {
+    if !admission::allowed(
+        &providers,
+        &request,
+        peer,
+        endpoint,
+        listener,
+        local_ip,
+        dev_origin.is_some(),
+    ) {
         if session_exchange || tool_surface {
             return tool_cors::exchange_response(
                 (StatusCode::FORBIDDEN, "Not Found").into_response(),
@@ -409,9 +409,9 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
                 .unwrap(),
         );
     }
-    let exchange_origin = if session_exchange && !listener.is_some_and(|(_, dashboard)| dashboard) {
+    let exchange_origin = if session_exchange && !dashboard {
         match tool_cors::exchange_origin(listener, &request, local_ip, dev_origin.as_ref()) {
-            Ok(origin) if request.method() == Method::OPTIONS => {
+            Ok(origin) if *request.method() == Method::OPTIONS => {
                 return tool_cors::preflight(&request, origin.as_ref());
             }
             Ok(origin) => origin,
@@ -426,6 +426,11 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         None
     };
     if api_v1 {
+        if let Some(addresses) = addresses {
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(PeerAddress(addresses.0.peer)));
+        }
         let tool_action =
             dev_origin.is_some() && super::api_v1::router::tool_action_route(request.uri().path());
         if tool_action {
@@ -445,18 +450,17 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         };
     }
 
-    let method = request.method().clone();
-    let path = request.uri().path().to_owned();
-    if let Some(endpoint @ Endpoint::Removed(_)) = classify(&method, &path) {
+    if let Some(endpoint @ Endpoint::Removed(_)) = endpoint {
         // A removed route answers exactly like an unknown one (A4.5, A7.5).
         // Only the overlay listener's tombstones are recorded; on the
         // dashboard listener the path is simply unknown.
         let response = cors(not_found_for(&request));
-        if !providers
-            .authorization
-            .origins()
-            .is_some_and(|(_, dashboard)| dashboard)
-        {
+        if !dashboard {
+            if let Some(addresses) = addresses {
+                request
+                    .extensions_mut()
+                    .insert(ConnectInfo(PeerAddress(addresses.0.peer)));
+            }
             let _ = providers
                 .delegate
                 .handle(endpoint, request, Bytes::new())
@@ -464,17 +468,7 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         }
         return response;
     }
-    let websocket_upgrade = request
-        .headers()
-        .get_all(header::CONNECTION)
-        .iter()
-        .any(|value| {
-            value.to_str().is_ok_and(|value| {
-                value
-                    .split(',')
-                    .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
-            })
-        })
+    let websocket_upgrade = request.headers().contains_key(header::UPGRADE)
         && request
             .headers()
             .get_all(header::UPGRADE)
@@ -483,10 +477,21 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
                 value
                     .to_str()
                     .is_ok_and(|value| value.trim().eq_ignore_ascii_case("websocket"))
+            })
+        && request
+            .headers()
+            .get_all(header::CONNECTION)
+            .iter()
+            .any(|value| {
+                value.to_str().is_ok_and(|value| {
+                    value
+                        .split(',')
+                        .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+                })
             });
     if websocket_upgrade
         && !matches!(
-            classify(&method, &path),
+            endpoint,
             Some(
                 Endpoint::WsV1
                     | Endpoint::WsTokens
@@ -502,23 +507,35 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
     // harness endpoint; anyone else falls through to ordinary routing. The
     // dashboard listener never serves it, and it is never CORS-enabled.
     #[cfg(feature = "test-harness")]
-    if !providers
-        .authorization
-        .origins()
-        .is_some_and(|(_, dashboard)| dashboard)
-        && let Some(response) = providers.delegate.adapter_capture().and_then(|endpoint| {
-            endpoint.route(request_peer(&request).map(|peer| peer.ip()), &request)
-        })
+    if !dashboard
+        && let Some(response) = providers
+            .delegate
+            .adapter_capture()
+            .and_then(|endpoint| endpoint.route(peer.map(|peer| peer.ip()), &request))
     {
         return response.await;
     }
-    let Some(endpoint) = classify(&method, &path) else {
+    let Some(endpoint) = endpoint else {
         return cors(not_found_for(&request));
     };
-    if let Some((origins, dashboard)) = providers.authorization.origins() {
+    // An unregistered state or calculation path has no owner at all.
+    // These GET-only routes never consume mutation, peer, or surface-admission
+    // extensions, so they skip allocating or inserting them.
+    if matches!(endpoint, Endpoint::State(_) | Endpoint::CalculatePp) {
+        return cors(match providers.delegate.registered_http(&request) {
+            Some(response) => response.await,
+            None => not_found_for(&request),
+        });
+    }
+    if let Some(addresses) = addresses {
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(PeerAddress(addresses.0.peer)));
+    }
+    if let Some((origins, dashboard)) = listener {
         // A7.3: with the dashboard off, nothing serves its origin, so there is
         // nothing to discover and nowhere to redirect.
-        if method == Method::GET && path == "/api/dashboard" {
+        if *request.method() == Method::GET && request.uri().path() == "/api/dashboard" {
             if !origins.dashboard_enabled() {
                 return cors(not_found_for(&request));
             }
@@ -596,13 +613,13 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         // These management routes require a configured dashboard listener.
         return cors(not_found_for(&request));
     }
-    let keys = providers.delegate.api_keys();
-    let credential = if (method == Method::POST && endpoint != Endpoint::ToolSession)
+    let is_post = *request.method() == Method::POST;
+    let credential = if (is_post && endpoint != Endpoint::ToolSession)
         || (websocket_upgrade && endpoint == Endpoint::WsCommands)
     {
         super::api_keys::presented(request.headers(), websocket_upgrade).map(|key| {
             key.or_else(|| {
-                (method == Method::POST)
+                is_post
                     .then(|| {
                         request
                             .headers()
@@ -623,10 +640,11 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
     let mut key_protocol = false;
     match credential {
         Ok(Some((key, protocol))) => {
+            let keys = providers.delegate.api_keys();
             let scope = if endpoint == Endpoint::WsCommands && websocket_upgrade {
                 Some(super::api_keys::Scope::SettingsWrite)
-            } else if endpoint == Endpoint::CounterSettings && method == Method::POST {
-                if path == "/api/counters/profiles" {
+            } else if endpoint == Endpoint::CounterSettings && is_post {
+                if request.uri().path() == "/api/counters/profiles" {
                     Some(super::api_keys::Scope::ProfilesManage)
                 } else if !url::form_urlencoded::parse(
                     request.uri().query().unwrap_or_default().as_bytes(),
@@ -644,17 +662,14 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
                 .extensions()
                 .get::<Option<Arc<super::broker::BrokerToken>>>()
                 .and_then(Option::as_ref);
-            let peer = request_peer(&request).map(|peer| peer.ip());
-            if method == Method::POST
+            let peer_ip = peer.map(|peer| peer.ip());
+            if is_post
                 && scope.is_some()
-                && providers
-                    .authorization
-                    .origins()
-                    .is_some_and(|(_, dashboard)| !dashboard)
+                && listener.is_some_and(|(_, dashboard)| !dashboard)
                 && let Some(broker) = broker
-                && broker.authorize(request.headers(), peer) == Ok(true)
+                && broker.authorize(request.headers(), peer_ip) == Ok(true)
             {
-                broker_grant = Some((Arc::clone(broker), peer));
+                broker_grant = Some((Arc::clone(broker), peer_ip));
             } else {
                 let authenticated = keys
                     .as_ref()
@@ -682,23 +697,19 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         Ok(None) => {}
     }
     // Every DELETE (catalog and plugin management) is a mutation like POST.
-    let delete = method == Method::DELETE;
-    let mutation =
-        if method == Method::POST || delete || websocket_upgrade || endpoint == Endpoint::ApiKeys {
-            MutationAuthorization::from_headers(request.headers())
-        } else {
-            MutationAuthorization::default()
-        };
-    let dashboard_authorization = match providers.authorization.origins() {
+    let delete = *request.method() == Method::DELETE;
+    let mutation = if is_post || delete || websocket_upgrade || endpoint == Endpoint::ApiKeys {
+        MutationAuthorization::from_headers(request.headers())
+    } else {
+        MutationAuthorization::default()
+    };
+    let dashboard_authorization = match listener {
         Some((origins, true)) => origins.authorize_management(request.headers(), local_ip),
         None if mutation.0 => DashboardAuthorization::Allowed,
         _ => DashboardAuthorization::Forbidden,
     };
     let trusted_management = dashboard_authorization == DashboardAuthorization::Allowed;
-    if ((method == Method::POST
-        && endpoint != Endpoint::ToolSession
-        && grant.is_none()
-        && broker_grant.is_none())
+    if ((is_post && endpoint != Endpoint::ToolSession && grant.is_none() && broker_grant.is_none())
         || delete
         || endpoint == Endpoint::ApiKeys)
         && !trusted_management
@@ -720,7 +731,7 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
     if key_protocol {
         request.extensions_mut().insert(KeyProtocol);
     }
-    if let Some((origins, dashboard)) = providers.authorization.origins() {
+    if let Some((origins, dashboard)) = listener {
         request.extensions_mut().insert(SurfaceAdmission {
             listener: if dashboard {
                 vosu_surface::listener::ListenerRole::Dashboard
@@ -731,28 +742,18 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
         });
     }
     // Core-owned page context for the dashboard host's page shells (A7.1).
-    let page_script = providers
-        .authorization
-        .origins()
-        .and_then(|(origins, dashboard)| {
-            (dashboard
-                && matches!(
-                    endpoint,
-                    Endpoint::Root
-                        | Endpoint::Settings
-                        | Endpoint::Available
-                        | Endpoint::Tools
-                        | Endpoint::Plugins
-                ))
-            .then(|| origins.page_context(request.headers(), local_ip))
-        });
-    // An unregistered state or calculation path has no owner at all.
-    if matches!(endpoint, Endpoint::State(_) | Endpoint::CalculatePp) {
-        return cors(match providers.delegate.registered_http(&request) {
-            Some(response) => response.await,
-            None => not_found_for(&request),
-        });
-    }
+    let page_script = listener.and_then(|(origins, dashboard)| {
+        (dashboard
+            && matches!(
+                endpoint,
+                Endpoint::Root
+                    | Endpoint::Settings
+                    | Endpoint::Available
+                    | Endpoint::Tools
+                    | Endpoint::Plugins
+            ))
+        .then(|| origins.page_context(request.headers(), local_ip))
+    });
     if matches!(endpoint, Endpoint::PackageImport(_)) {
         return cors(
             providers
@@ -763,7 +764,7 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
     }
     let response = {
         let (parts, body) = request.into_parts();
-        let body = if method == Method::POST || delete {
+        let body = if is_post || delete {
             match to_bytes(body, MAX_POST_BODY).await {
                 Ok(body) => body,
                 Err(_) => {
@@ -835,11 +836,7 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
     } else {
         response
     };
-    if providers
-        .authorization
-        .origins()
-        .is_some_and(|(_, dashboard)| dashboard)
-    {
+    if dashboard {
         // Dashboard HTML contains the CSRF secret. Never expose it to overlay
         // fetches via the overlay protocol's permissive read CORS policy.
         response
@@ -858,12 +855,12 @@ fn request_peer(request: &Request) -> Option<SocketAddr> {
     extensions
         .get::<ConnectInfo<PeerAddress>>()
         .map(|value| value.0.0)
+        .or_else(|| extensions.get::<PeerAddress>().map(|value| value.0))
         .or_else(|| {
             extensions
                 .get::<ConnectInfo<SocketAddr>>()
                 .map(|value| value.0)
         })
-        .or_else(|| extensions.get::<PeerAddress>().map(|value| value.0))
 }
 
 pub fn classify(method: &Method, path: &str) -> Option<Endpoint> {

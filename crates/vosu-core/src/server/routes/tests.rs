@@ -935,3 +935,42 @@ async fn updater_and_migration_endpoints_are_dashboard_only_post_csrf_protected(
         }
     }
 }
+
+#[tokio::test]
+async fn state_route_fast_path_preserves_upgrade_rejection_and_cors() {
+    let payload = Bytes::from_static(br#"{"play":{"score":42}}"#);
+    let mut keep_alive = Request::builder()
+        .method(Method::GET)
+        .uri("/json/v2")
+        .header(header::HOST, "127.0.0.1")
+        .header(header::CONNECTION, "keep-alive")
+        .extension(ConnectInfo(ConnectionAddresses {
+            peer: "127.0.0.1:41234".parse().unwrap(),
+            local: Some("127.0.0.1:24050".parse().unwrap()),
+        }))
+        .body(Body::empty())
+        .unwrap();
+    let response = bounded!(dispatch(
+        State(providers(CachedJson::Ready(payload.clone()))),
+        keep_alive,
+    ));
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    assert_eq!(bounded!(body(response)), payload);
+
+    keep_alive = make_request(Method::GET, "/json/v2", Body::empty());
+    keep_alive.headers_mut().insert(
+        header::CONNECTION,
+        HeaderValue::from_static("keep-alive, Upgrade"),
+    );
+    keep_alive
+        .headers_mut()
+        .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    let upgrade = bounded!(dispatch(
+        State(providers(CachedJson::Ready(payload))),
+        keep_alive,
+    ));
+    assert_eq!(upgrade.status(), StatusCode::NOT_FOUND);
+    assert_eq!(upgrade.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    assert_eq!(bounded!(body(upgrade)), "Not Found");
+}

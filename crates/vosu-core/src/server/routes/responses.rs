@@ -32,6 +32,9 @@ pub(super) fn json(status: StatusCode, body: Bytes) -> Response {
         .body(Body::from(body))
         .unwrap()
 }
+const ACCESS_CONTROL_ALLOW_PRIVATE_NETWORK: HeaderName =
+    HeaderName::from_static("access-control-allow-private-network");
+
 pub(super) fn cors(mut response: Response) -> Response {
     let headers = response.headers_mut();
     headers.insert(
@@ -47,7 +50,7 @@ pub(super) fn cors(mut response: Response) -> Response {
         HeaderValue::from_static("POST, GET, PUT, DELETE, OPTIONS"),
     );
     headers.insert(
-        HeaderName::from_static("access-control-allow-private-network"),
+        ACCESS_CONTROL_ALLOW_PRIVATE_NETWORK,
         HeaderValue::from_static("true"),
     );
     response
