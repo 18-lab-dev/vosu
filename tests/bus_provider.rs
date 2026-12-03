@@ -18,6 +18,8 @@ use vosu_surface::{files::*, resources::*, routes::*, state::*};
 
 #[path = "../crates/vosu-adapter-upstream/src/tests/fixture.rs"]
 mod fixture;
+#[path = "bus_provider/legacy_compat.rs"]
+mod legacy_compat;
 
 type Adapter = dyn Projection<Filter, Bytes>;
 type View = dyn ProjectionView<Filter, Bytes>;

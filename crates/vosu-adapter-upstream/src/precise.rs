@@ -268,58 +268,7 @@ fn write_button_body(out: &mut Vec<u8>, button: &KeyOverlayButton) {
 }
 
 fn write_cbor_numbers(out: &mut Vec<u8>, items: &[Value], ctx: &str) -> Result<(), Error> {
-    if items.is_empty() {
-        out.extend_from_slice(b"[]");
-        return Ok(());
-    }
-    const STAGE_CAP: usize = 4096;
-    const MAX_ELEM: usize = 36;
-    let mut stage = [0_u8; STAGE_CAP];
-    let mut buf = vosu_osu_model::JsNumberBuffer::new();
-    stage[0] = b'[';
-    let first = match &items[0] {
-        Value::Float(n) => *n,
-        other => as_f64(other, ctx)?,
-    };
-    let mut pos = 1 + buf.format_json_fixed((&mut stage[1..33]).try_into().unwrap(), first);
-    let mut chunks = items[1..].chunks_exact(4);
-    for chunk in &mut chunks {
-        if pos > STAGE_CAP - 4 * MAX_ELEM {
-            out.extend_from_slice(&stage[..pos]);
-            pos = 0;
-        }
-        let vals = match (&chunk[0], &chunk[1], &chunk[2], &chunk[3]) {
-            (Value::Float(a), Value::Float(b), Value::Float(c), Value::Float(d)) => {
-                [*a, *b, *c, *d]
-            }
-            _ => [
-                as_f64(&chunk[0], ctx)?,
-                as_f64(&chunk[1], ctx)?,
-                as_f64(&chunk[2], ctx)?,
-                as_f64(&chunk[3], ctx)?,
-            ],
-        };
-        for val in vals {
-            let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
-            pos += buf.format_comma_json_fixed(slot, val);
-        }
-    }
-    for item in chunks.remainder() {
-        if pos > STAGE_CAP - MAX_ELEM {
-            out.extend_from_slice(&stage[..pos]);
-            pos = 0;
-        }
-        let val = match item {
-            Value::Float(n) => *n,
-            other => as_f64(other, ctx)?,
-        };
-        let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
-        pos += buf.format_comma_json_fixed(slot, val);
-    }
-    stage[pos] = b']';
-    pos += 1;
-    out.extend_from_slice(&stage[..pos]);
-    Ok(())
+    vosu_osu_model::try_push_js_json_f64_array(out, items, |item| as_f64(item, ctx))
 }
 
 pub(crate) fn encode_capture(capture: &CapturedSelection) -> Result<Bytes, Error> {

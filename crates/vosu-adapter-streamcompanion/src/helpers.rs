@@ -1,7 +1,10 @@
 use crate::Error as ApiError;
 use serde::Serialize;
 use vosu_adapter_support::fixed::fix_decimals_to;
-use vosu_adapter_support::json::{push_str, write_str_content};
+use vosu_adapter_support::{
+    is_simple_segment,
+    json::{push_str, write_str_content},
+};
 use vosu_osu_model::enums::{CountryCodes, Rulesets};
 use vosu_osu_model::{js_json_number, safe_join};
 pub(super) fn stream_companion_status(raw: i64, watching_replay: bool) -> i64 {
@@ -120,16 +123,6 @@ pub(super) fn pad_start_2(value: String) -> String {
 
 pub(super) fn path_join(folder: Option<&str>, file: Option<&str>) -> String {
     safe_join([folder.unwrap_or_default(), file.unwrap_or_default()])
-}
-
-#[inline]
-fn is_simple_segment(segment: &str, separator: char) -> bool {
-    !segment.is_empty()
-        && segment != "."
-        && segment != ".."
-        && !segment
-            .bytes()
-            .any(|b| b == b'/' || b == b'\\' || (separator == '\\' && b == b':'))
 }
 
 #[inline]

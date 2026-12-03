@@ -1,14 +1,13 @@
 //! Direct CBOR tournament parser and writer for gosuMemory `/json`.
+use vosu_adapter_support::cbor_struct_fields;
 use vosu_adapter_support::json::{push_bool, push_js_number, push_str, write_i64};
-use vosu_osu_model::{
-    JsNumberBuffer,
-    source::{Combo, HealthRaw, Judgements, TourneyAvailability},
-};
+use vosu_osu_model::source::{Combo, HealthRaw, Judgements, TourneyAvailability};
 use vosu_plugin_api::CborValue;
 
 use super::parse::{
-    ModsRef, RankRef, as_array, as_bool, as_f64, as_i64, as_map, as_str, decode_err, parse_combo,
-    parse_health, parse_judgements, parse_mods, parse_number, parse_play_stats, parse_rank,
+    ModsRef, RankRef, as_array, as_bool, as_f64, as_i64, as_map, as_number, as_str, decode_err,
+    parse_combo, parse_health, parse_judgements, parse_mods, parse_number, parse_play_stats,
+    parse_rank,
 };
 use crate::Error;
 
@@ -87,71 +86,56 @@ pub(super) fn parse_tourney<'a>(
         mut total_score,
         mut clients_val,
     ) = (None, None, None, None, None, None, None, None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("ipcState") => ipc_state = Some(as_i64(val, ptr)?),
-            Some("bestOf") => best_of = Some(as_i64(val, ptr)?),
-            Some("team") => {
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            IpcState: "ipcState" => ipc_state = Some(as_i64(val, ptr)?),
+            BestOf: "bestOf" => best_of = Some(as_i64(val, ptr)?),
+            Team: "team" => {
                 let (mut l, mut r) = (None, None);
-                for (sk, sval) in as_map(val, ptr)? {
-                    match sk.as_text() {
-                        Some("left") => l = Some(as_str(sval, ptr)?),
-                        Some("right") => r = Some(as_str(sval, ptr)?),
-                        _ => {}
-                    }
-                }
+                cbor_struct_fields!(as_map(val, ptr)?, || decode_err(ptr), |sval| {
+                        Left: "left" => l = Some(as_str(sval, ptr)?),
+                        Right: "right" => r = Some(as_str(sval, ptr)?),
+                });
                 team = Some((
                     l.ok_or_else(|| decode_err(ptr))?,
                     r.ok_or_else(|| decode_err(ptr))?,
                 ));
-            }
-            Some("points") => {
+            },
+            Points: "points" => {
                 let (mut l, mut r) = (None, None);
-                for (sk, sval) in as_map(val, ptr)? {
-                    match sk.as_text() {
-                        Some("left") => l = Some(as_i64(sval, ptr)?),
-                        Some("right") => r = Some(as_i64(sval, ptr)?),
-                        _ => {}
-                    }
-                }
+                cbor_struct_fields!(as_map(val, ptr)?, || decode_err(ptr), |sval| {
+                        Left: "left" => l = Some(as_i64(sval, ptr)?),
+                        Right: "right" => r = Some(as_i64(sval, ptr)?),
+                });
                 points = Some((
                     l.ok_or_else(|| decode_err(ptr))?,
                     r.ok_or_else(|| decode_err(ptr))?,
                 ));
-            }
-            Some("scoreVisible") => score_visible = Some(as_bool(val, ptr)?),
-            Some("starsVisible") => stars_visible = Some(as_bool(val, ptr)?),
-            Some("chat") => chat_val = Some(as_array(val, ptr)?),
-            Some("totalScore") => {
+            },
+            ScoreVisible: "scoreVisible" => score_visible = Some(as_bool(val, ptr)?),
+            StarsVisible: "starsVisible" => stars_visible = Some(as_bool(val, ptr)?),
+            Chat: "chat" => chat_val = Some(as_array(val, ptr)?),
+            TotalScore: "totalScore" => {
                 let (mut l, mut r) = (None, None);
-                for (sk, sval) in as_map(val, ptr)? {
-                    match sk.as_text() {
-                        Some("left") => l = Some(as_f64(sval, ptr)?),
-                        Some("right") => r = Some(as_f64(sval, ptr)?),
-                        _ => {}
-                    }
-                }
+                cbor_struct_fields!(as_map(val, ptr)?, || decode_err(ptr), |sval| {
+                        Left: "left" => l = Some(as_number(sval, ptr)?),
+                        Right: "right" => r = Some(as_number(sval, ptr)?),
+                });
                 total_score = Some((
                     l.ok_or_else(|| decode_err(ptr))?,
                     r.ok_or_else(|| decode_err(ptr))?,
                 ));
-            }
-            Some("clients") => clients_val = Some(as_array(val, ptr)?),
-            _ => {}
-        }
-    }
+            },
+            Clients: "clients" => clients_val = Some(as_array(val, ptr)?),
+    });
     let raw_chat = chat_val.ok_or_else(|| decode_err(ptr))?;
     let mut chat = Vec::with_capacity(raw_chat.len());
     for item in raw_chat {
         let (mut ts, mut name, mut msg) = (None, None, None);
-        for (k, val) in as_map(item, ptr)? {
-            match k.as_text() {
-                Some("timestamp") => ts = Some(as_str(val, ptr)?),
-                Some("name") => name = Some(as_str(val, ptr)?),
-                Some("message") => msg = Some(as_str(val, ptr)?),
-                _ => {}
-            }
-        }
+        cbor_struct_fields!(as_map(item, ptr)?, || decode_err(ptr), |val| {
+                Timestamp: "timestamp" => ts = Some(as_str(val, ptr)?),
+                Name: "name" => name = Some(as_str(val, ptr)?),
+                Message: "message" => msg = Some(as_str(val, ptr)?),
+        });
         chat.push(TourneyMsgRef {
             timestamp: ts.ok_or_else(|| decode_err(ptr))?,
             name: name.ok_or_else(|| decode_err(ptr))?,
@@ -187,29 +171,23 @@ pub(super) fn parse_tourney_client<'a>(
     ptr: &str,
 ) -> Result<TourneyClientRef<'a>, Error> {
     let (mut team, mut user_val, mut play_val) = (None, None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("team") => team = Some(as_str(val, ptr)?),
-            Some("user") => user_val = Some(val),
-            Some("play") => play_val = Some(val),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            Team: "team" => team = Some(as_str(val, ptr)?),
+            User: "user" => user_val = Some(val),
+            Play: "play" => play_val = Some(val),
+    });
     let (mut id, mut uname, mut country, mut uacc, mut rscore, mut pcount, mut grank, mut tpp) =
         (None, None, None, None, None, None, None, None);
-    for (k, val) in as_map(user_val.ok_or_else(|| decode_err(ptr))?, ptr)? {
-        match k.as_text() {
-            Some("id") => id = Some(as_i64(val, ptr)?),
-            Some("name") => uname = Some(as_str(val, ptr)?),
-            Some("country") => country = Some(as_str(val, ptr)?),
-            Some("accuracy") => uacc = Some(as_f64(val, ptr)?),
-            Some("rankedScore") => rscore = Some(as_f64(val, ptr)?),
-            Some("playCount") => pcount = Some(as_i64(val, ptr)?),
-            Some("globalRank") => grank = Some(as_i64(val, ptr)?),
-            Some("totalPP") => tpp = Some(as_f64(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(user_val.ok_or_else(|| decode_err(ptr))?, ptr)?, || decode_err(ptr), |val| {
+            Id: "id" => id = Some(as_i64(val, ptr)?),
+            Name: "name" => uname = Some(as_str(val, ptr)?),
+            Country: "country" => country = Some(as_str(val, ptr)?),
+            Accuracy: "accuracy" => uacc = Some(as_number(val, ptr)?),
+            RankedScore: "rankedScore" => rscore = Some(as_number(val, ptr)?),
+            PlayCount: "playCount" => pcount = Some(as_i64(val, ptr)?),
+            GlobalRank: "globalRank" => grank = Some(as_i64(val, ptr)?),
+            TotalPp: "totalPP" => tpp = Some(as_number(val, ptr)?),
+    });
     let (
         mut pname,
         mut pmode,
@@ -226,31 +204,28 @@ pub(super) fn parse_tourney_client<'a>(
     ) = (
         None, None, None, None, None, None, None, None, None, None, None, None,
     );
-    for (k, val) in as_map(play_val.ok_or_else(|| decode_err(ptr))?, ptr)? {
-        match k.as_text() {
-            Some("playerName") => pname = Some(as_str(val, ptr)?),
-            Some("mode") => pmode = Some(parse_number(val, ptr)?),
-            Some("score") => pscore = Some(as_f64(val, ptr)?),
-            Some("accuracy") => pacc = Some(as_f64(val, ptr)?),
-            Some("combo") => pcombo = Some(parse_combo(val, ptr)?),
-            Some("healthRaw") => phealth = Some(parse_health(val, ptr)?),
-            Some("rawJudgements") => pjudge = Some(parse_judgements(val, ptr)?),
-            Some("statistics") => pstats = Some(parse_play_stats(val, ptr)?),
-            Some("hitErrors") => {
+    cbor_struct_fields!(as_map(play_val.ok_or_else(|| decode_err(ptr))?, ptr)?, || decode_err(ptr), |val| {
+            PlayerName: "playerName" => pname = Some(as_str(val, ptr)?),
+            Mode: "mode" => pmode = Some(parse_number(val, ptr)?),
+            Score: "score" => pscore = Some(as_number(val, ptr)?),
+            Accuracy: "accuracy" => pacc = Some(as_number(val, ptr)?),
+            Combo: "combo" => pcombo = Some(parse_combo(val, ptr)?),
+            HealthRaw: "healthRaw" => phealth = Some(parse_health(val, ptr)?),
+            RawJudgements: "rawJudgements" => pjudge = Some(parse_judgements(val, ptr)?),
+            Statistics: "statistics" => pstats = Some(parse_play_stats(val, ptr)?),
+            HitErrors: "hitErrors" => {
                 let mut all = None;
-                for (hk, hval) in as_map(val, ptr)? {
-                    if hk.as_text() == Some("all") {
+                cbor_struct_fields!(as_map(val, ptr)?, || decode_err(ptr), |hval| {
+                    All: "all" => {
                         all = Some(as_array(hval, ptr)?);
                     }
-                }
+                });
                 phits = Some(all.ok_or_else(|| decode_err(ptr))?);
-            }
-            Some("mods") => pmods = Some(parse_mods(val, ptr)?),
-            Some("rank") => prank = Some(parse_rank(val, ptr)?),
-            Some("unstableRate") => pur = Some(as_f64(val, ptr)?),
-            _ => {}
-        }
-    }
+            },
+            Mods: "mods" => pmods = Some(parse_mods(val, ptr)?),
+            Rank: "rank" => prank = Some(parse_rank(val, ptr)?),
+            UnstableRate: "unstableRate" => pur = Some(as_number(val, ptr)?),
+    });
     Ok(TourneyClientRef {
         team: team.ok_or_else(|| decode_err(ptr))?,
         user_id: id.ok_or_else(|| decode_err(ptr))?,
@@ -281,61 +256,7 @@ pub(super) fn write_f64_cbor_array(
     items: &[CborValue],
     ptr: &str,
 ) -> Result<(), Error> {
-    if items.is_empty() {
-        out.extend_from_slice(b"[]");
-        return Ok(());
-    }
-    const STAGE_CAP: usize = 4096;
-    const MAX_ELEM: usize = 36;
-    let mut stage = [0_u8; STAGE_CAP];
-    let mut buf = JsNumberBuffer::new();
-    stage[0] = b'[';
-    let first = match &items[0] {
-        CborValue::Float(n) => *n,
-        other => as_f64(other, ptr)?,
-    };
-    let mut pos = 1 + buf.format_json_fixed((&mut stage[1..33]).try_into().unwrap(), first);
-    let mut chunks = items[1..].chunks_exact(4);
-    for chunk in &mut chunks {
-        if pos > STAGE_CAP - 4 * MAX_ELEM {
-            out.extend_from_slice(&stage[..pos]);
-            pos = 0;
-        }
-        let vals = match (&chunk[0], &chunk[1], &chunk[2], &chunk[3]) {
-            (
-                CborValue::Float(a),
-                CborValue::Float(b),
-                CborValue::Float(c),
-                CborValue::Float(d),
-            ) => [*a, *b, *c, *d],
-            _ => [
-                as_f64(&chunk[0], ptr)?,
-                as_f64(&chunk[1], ptr)?,
-                as_f64(&chunk[2], ptr)?,
-                as_f64(&chunk[3], ptr)?,
-            ],
-        };
-        for val in vals {
-            let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
-            pos += buf.format_comma_json_fixed(slot, val);
-        }
-    }
-    for item in chunks.remainder() {
-        if pos > STAGE_CAP - MAX_ELEM {
-            out.extend_from_slice(&stage[..pos]);
-            pos = 0;
-        }
-        let val = match item {
-            CborValue::Float(n) => *n,
-            other => as_f64(other, ptr)?,
-        };
-        let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
-        pos += buf.format_comma_json_fixed(slot, val);
-    }
-    stage[pos] = b']';
-    pos += 1;
-    out.extend_from_slice(&stage[..pos]);
-    Ok(())
+    vosu_osu_model::try_push_js_json_f64_array(out, items, |item| as_f64(item, ptr))
 }
 
 #[inline]
@@ -467,4 +388,3 @@ pub(super) fn write_tourney(
     out.extend_from_slice(b"]}");
     Ok(())
 }
-

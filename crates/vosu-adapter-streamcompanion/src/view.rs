@@ -321,9 +321,9 @@ impl View {
         }
     }
 }
-struct Image<'a>(&'a CapturedSelection);
-impl Image<'_> {
-    fn get<T: DeserializeOwned>(&self, pointer: &str) -> Result<T, Error> {
+pub(crate) struct Image<'a>(pub(crate) &'a CapturedSelection);
+impl<'a> Image<'a> {
+    pub(crate) fn value(&self, pointer: &str) -> Result<&'a CborValue, Error> {
         let entry = self
             .0
             .values
@@ -337,23 +337,16 @@ impl Image<'_> {
             })
             .max_by_key(|entry| entry.pointer.len())
             .ok_or(Error::NotReady)?;
-        if entry.error.is_some() {
-            return Err(Error::NotReady);
-        }
-        let mut value = entry.value.as_ref().ok_or(Error::NotReady)?;
-        for token in pointer[entry.pointer.len()..]
-            .strip_prefix('/')
-            .into_iter()
-            .flat_map(|rest| rest.split('/'))
-        {
-            let CborValue::Map(fields) = value else {
-                return Err(Error::NotReady);
-            };
-            value = fields
-                .iter()
-                .find_map(|(key, value)| (key.as_text() == Some(token)).then_some(value))
-                .ok_or(Error::NotReady)?;
-        }
+        descend(
+            selected_value(entry)?,
+            pointer[entry.pointer.len()..]
+                .strip_prefix('/')
+                .into_iter()
+                .flat_map(|rest| rest.split('/')),
+        )
+    }
+    fn get<T: DeserializeOwned>(&self, pointer: &str) -> Result<T, Error> {
+        let value = self.value(pointer)?;
         value.deserialized().map_err(|e| {
             if matches!(value, CborValue::Null) {
                 Error::NotReady
@@ -362,4 +355,27 @@ impl Image<'_> {
             }
         })
     }
+}
+
+pub(crate) fn selected_value(entry: &vosu_plugin_api::StateEntry) -> Result<&CborValue, Error> {
+    if entry.error.is_some() {
+        return Err(Error::NotReady);
+    }
+    entry.value.as_ref().ok_or(Error::NotReady)
+}
+
+pub(crate) fn descend<'a, 'b>(
+    mut value: &'a CborValue,
+    tokens: impl IntoIterator<Item = &'b str>,
+) -> Result<&'a CborValue, Error> {
+    for token in tokens {
+        let CborValue::Map(fields) = value else {
+            return Err(Error::NotReady);
+        };
+        value = fields
+            .iter()
+            .find_map(|(key, value)| (key.as_text() == Some(token)).then_some(value))
+            .ok_or(Error::NotReady)?;
+    }
+    Ok(value)
 }

@@ -7,7 +7,6 @@ use vosu_adapter_support::{
     json::{Serde, Wire, push_js_number, push_str, write_i64, write_str_content},
 };
 use vosu_osu_model::{
-    JsNumberBuffer,
     enums::{CountryCodes, Rulesets},
     states::Statistics,
     to_legacy_hits,
@@ -16,10 +15,8 @@ use vosu_plugin_api::CborValue;
 use vosu_surface::state::CapturedSelection;
 
 use super::{
-    parse::{LeaderboardEntryRef, ScParsed, as_f64, parse_leaderboard_slot},
-    wire::{
-        write_bpm_text, write_debug_name, write_double_escaped, write_milliseconds,
-    },
+    parse::{LeaderboardEntryRef, ScParsed, as_f64},
+    wire::{write_bpm_text, write_debug_name, write_double_escaped, write_milliseconds},
 };
 use crate::{
     Error as ApiError,
@@ -40,61 +37,7 @@ pub(crate) fn encode_capture(
 }
 
 fn write_f64_cbor_array(out: &mut Vec<u8>, items: &[CborValue], ptr: &str) -> Result<(), ApiError> {
-    if items.is_empty() {
-        out.extend_from_slice(b"[]");
-        return Ok(());
-    }
-    const STAGE_CAP: usize = 4096;
-    const MAX_ELEM: usize = 36;
-    let mut stage = [0_u8; STAGE_CAP];
-    let mut buf = JsNumberBuffer::new();
-    stage[0] = b'[';
-    let first = match &items[0] {
-        CborValue::Float(n) => *n,
-        other => as_f64(other, ptr)?,
-    };
-    let mut pos = 1 + buf.format_json_fixed((&mut stage[1..33]).try_into().unwrap(), first);
-    let mut chunks = items[1..].chunks_exact(4);
-    for chunk in &mut chunks {
-        if pos > STAGE_CAP - 4 * MAX_ELEM {
-            out.extend_from_slice(&stage[..pos]);
-            pos = 0;
-        }
-        let vals = match (&chunk[0], &chunk[1], &chunk[2], &chunk[3]) {
-            (
-                CborValue::Float(a),
-                CborValue::Float(b),
-                CborValue::Float(c),
-                CborValue::Float(d),
-            ) => [*a, *b, *c, *d],
-            _ => [
-                as_f64(&chunk[0], ptr)?,
-                as_f64(&chunk[1], ptr)?,
-                as_f64(&chunk[2], ptr)?,
-                as_f64(&chunk[3], ptr)?,
-            ],
-        };
-        for val in vals {
-            let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
-            pos += buf.format_comma_json_fixed(slot, val);
-        }
-    }
-    for item in chunks.remainder() {
-        if pos > STAGE_CAP - MAX_ELEM {
-            out.extend_from_slice(&stage[..pos]);
-            pos = 0;
-        }
-        let val = match item {
-            CborValue::Float(n) => *n,
-            other => as_f64(other, ptr)?,
-        };
-        let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
-        pos += buf.format_comma_json_fixed(slot, val);
-    }
-    stage[pos] = b']';
-    pos += 1;
-    out.extend_from_slice(&stage[..pos]);
-    Ok(())
+    vosu_osu_model::try_push_js_json_f64_array(out, items, |item| as_f64(item, ptr))
 }
 
 #[inline]
@@ -126,9 +69,7 @@ fn push_escaped_leaderboard_entry(
     write_i64(out, p.combo);
     out.extend_from_slice(b",\\\"MaxCombo\\\":");
     write_i64(out, p.max_combo);
-    out.extend_from_slice(
-        b",\\\"Mods\\\":{\\\"ModsXor1\\\":-1,\\\"ModsXor2\\\":-1,\\\"Value\\\":",
-    );
+    out.extend_from_slice(b",\\\"Mods\\\":{\\\"ModsXor1\\\":-1,\\\"ModsXor2\\\":-1,\\\"Value\\\":");
     write_i64(out, p.mods_number);
     out.extend_from_slice(b"},\\\"Hit300\\\":");
     write_i64(out, p.hits.great);
@@ -149,9 +90,8 @@ fn push_escaped_leaderboard_entry(
 
 impl ScParsed<'_> {
     pub(crate) fn encode(&self, parsed: Option<&ChartFacts>) -> Result<Vec<u8>, ApiError> {
-        let mut out = Vec::with_capacity(
-            3 * 1024 + 256 * self.leaderboard.len() + 8 * self.hit_errors.len(),
-        );
+        let mut out =
+            Vec::with_capacity(3 * 1024 + 256 * self.leaderboard.len() + 8 * self.hit_errors.len());
         self.write_document(&mut out, parsed)?;
         Ok(out)
     }
@@ -430,7 +370,10 @@ impl ScParsed<'_> {
         out.extend_from_slice(b",\"spinners\":");
         write_i64(out, i64::from(objects.spinners));
         out.extend_from_slice(b",\"maxCombo\":");
-        write_i64(out, parsed.map_or(0, |map| i64::from(map.difficulty.max_combo)));
+        write_i64(
+            out,
+            parsed.map_or(0, |map| i64::from(map.difficulty.max_combo)),
+        );
         if let Some(v) = self.audio {
             out.extend_from_slice(b",\"mp3Name\":");
             push_str(out, v);
@@ -499,7 +442,10 @@ impl ScParsed<'_> {
         out.extend_from_slice(b",\"acc\":");
         push_js_number(out, fix_decimals(self.accuracy_percent));
         out.extend_from_slice(b",\"unstableRate\":");
-        push_js_number(out, fix_decimals(self.precise_unstable_rate * self.mods_rate));
+        push_js_number(
+            out,
+            fix_decimals(self.precise_unstable_rate * self.mods_rate),
+        );
         out.extend_from_slice(b",\"convertedUnstableRate\":");
         push_js_number(out, fix_decimals(self.precise_unstable_rate));
         if let Some(g) = grade_number(self.rank_current) {
@@ -523,12 +469,11 @@ impl ScParsed<'_> {
         out.extend_from_slice(b",\"leaderBoardMainPlayer\":\"");
         push_escaped_leaderboard_entry(out, Some(self.lb_visible), &self.lb_player);
         out.extend_from_slice(b"\",\"leaderBoardPlayers\":\"[");
-        for (index, item) in self.leaderboard.iter().enumerate() {
+        for (index, entry) in self.leaderboard.iter().enumerate() {
             if index > 0 {
                 out.push(b',');
             }
-            let entry = parse_leaderboard_slot(item, "/leaderboard")?;
-            push_escaped_leaderboard_entry(out, None, &entry);
+            push_escaped_leaderboard_entry(out, None, entry);
         }
         out.extend_from_slice(b"]\"");
         if let Some(rs) = self.status_number {

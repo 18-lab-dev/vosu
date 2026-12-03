@@ -20,7 +20,7 @@ pub struct Provider {
 struct State {
     worker: Option<ChartWorker>,
     dependents: usize,
-    last: Option<CapturedSelection>,
+    last: Option<Result<Option<Job>, crate::Error>>,
     key: Option<ChartKey>,
     chart: Option<Arc<DerivedChart>>,
     revision: u64,
@@ -166,12 +166,12 @@ impl Projection<Filter, Bytes> for Provider {
         state.worker.as_ref()?;
         state.dependents += 1;
         if state.dependents == 1
-            && let Some(capture) = state.last.clone()
+            && let Some(candidate) = state.last.clone()
         {
             state.key = state
                 .worker
                 .as_mut()
-                .and_then(|worker| worker.select_capture(&capture).ok().flatten());
+                .and_then(|worker| worker.select_job(candidate).ok().flatten());
         }
         Some(Box::new(Retained(Arc::clone(&self.state))))
     }
@@ -199,26 +199,37 @@ impl Projection<Filter, Bytes> for Provider {
         &self,
         capture: CapturedSelection,
     ) -> Result<Arc<dyn ProjectionView<Filter, Bytes>>, ProjectionError> {
-        let parsed = match crate::parse_capture(&capture) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                // The selection is no longer valid: an explicit invalidation.
-                let mut state = self.state.lock().unwrap();
-                state.last = None;
-                if let Some(worker) = state.worker.as_mut() {
-                    worker.invalidate();
+        // Keep the fast decoder allocation-free for ordinary captures. For
+        // anything it cannot decode, the canonical decoder owns diagnostics,
+        // pointer precedence, and support for richer CBOR such as tagged values.
+        let input = match crate::parse_capture(&capture) {
+            Ok(parsed) => Ok(parsed),
+            Err(_) => match View::decode(capture.clone()) {
+                Ok(view) => Err(Box::new(view)),
+                Err(error) => {
+                    let mut state = self.state.lock().unwrap();
+                    state.last = None;
+                    if let Some(worker) = state.worker.as_mut() {
+                        worker.invalidate();
+                    }
+                    state.key = None;
+                    state.refresh();
+                    return Err(match error {
+                        crate::Error::NotReady => ProjectionError::NotReady,
+                        other => ProjectionError::Failed(other.to_string()),
+                    });
                 }
-                state.key = None;
-                state.refresh();
-                return Err(match error {
-                    crate::Error::NotReady => ProjectionError::NotReady,
-                    other => ProjectionError::Failed(other.to_string()),
-                });
-            }
+            },
         };
         // Chart read/calculation errors intentionally use the pinned not-ready
         // defaults. current_for never pairs an old completion with a new view.
-        let job_candidate = Job::from_capture(&capture);
+        let job_candidate = match &input {
+            Ok(parsed) => {
+                let (mode, audio_length, mods) = parsed.chart_inputs();
+                Job::from_capture(&capture, mode, audio_length, mods)
+            }
+            Err(view) => Job::from_view(view),
+        };
         let key = job_candidate
             .as_ref()
             .ok()
@@ -239,28 +250,18 @@ impl Projection<Filter, Bytes> for Provider {
                 }
                 state.key = None;
             } else if key != state.key {
-                state.key = worker.select_job(job_candidate).ok().flatten();
+                state.key = worker.select_job(job_candidate.clone()).ok().flatten();
             }
             let chart = state.refresh();
-            state.last = Some(capture.clone());
+            state.last = Some(job_candidate);
             (chart, state.revision)
         };
-        let encoded = match parsed.encode(chart.as_ref().map(|c| &c.facts)) {
-            Ok(bytes) => Bytes::from(bytes),
-            Err(error) => {
-                let mut state = self.state.lock().unwrap();
-                state.last = None;
-                if let Some(worker) = state.worker.as_mut() {
-                    worker.invalidate();
-                }
-                state.key = None;
-                state.refresh();
-                return Err(match error {
-                    crate::Error::NotReady => ProjectionError::NotReady,
-                    other => ProjectionError::Failed(other.to_string()),
-                });
-            }
-        };
+        let facts = chart.as_ref().map(|c| &c.facts);
+        let encoded = match input {
+            Ok(parsed) => parsed.encode(facts).map(Bytes::from),
+            Err(view) => crate::encode(&view, facts),
+        }
+        .map_err(|error| error.to_string());
         Ok(Arc::new(Snapshot {
             capture,
             chart,
@@ -274,7 +275,7 @@ struct Snapshot {
     capture: CapturedSelection,
     chart: Option<Arc<DerivedChart>>,
     revision: u64,
-    encoded: Bytes,
+    encoded: Result<Bytes, String>,
     response: OnceLock<Result<crate::dto::Response, String>>,
 }
 impl ProjectionView<Filter, Bytes> for Snapshot {
@@ -283,7 +284,7 @@ impl ProjectionView<Filter, Bytes> for Snapshot {
     }
     fn encode(&self, filters: &[Filter]) -> Result<Bytes, String> {
         if filters.is_empty() {
-            return Ok(self.encoded.clone());
+            return self.encoded.clone();
         }
         let chart = self.chart.as_ref().map(|chart| &chart.facts);
         let response = self.response.get_or_init(|| {

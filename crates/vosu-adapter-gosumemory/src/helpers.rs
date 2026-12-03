@@ -1,17 +1,10 @@
-use vosu_adapter_support::json::{push_str, write_str_content};
+use vosu_adapter_support::{
+    is_simple_segment,
+    json::{push_str, write_str_content},
+};
 
 pub(super) fn joined_path(folder: &str, background: &str) -> String {
     join_node_path(folder, background, std::path::MAIN_SEPARATOR)
-}
-
-#[inline]
-fn is_simple_segment(segment: &str, separator: char) -> bool {
-    !segment.is_empty()
-        && segment != "."
-        && segment != ".."
-        && !segment
-            .bytes()
-            .any(|b| b == b'/' || b == b'\\' || (separator == '\\' && b == b':'))
 }
 
 /// Writes `joined_path(folder, background)` as a JSON string directly into `out`

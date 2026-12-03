@@ -265,38 +265,58 @@ impl super::mods::JsNumberBuffer {
 /// Appends a JSON array of `f64` values as `JSON.stringify` does into `output`,
 /// staging through an L1 stack buffer and reusing a single `zmij::Buffer`.
 pub fn push_js_json_f64_array(output: &mut Vec<u8>, values: &[f64]) {
+    let result = try_push_js_json_f64_array(output, values, |&value| {
+        Ok::<_, std::convert::Infallible>(value)
+    });
+    match result {
+        Ok(()) => (),
+        Err(impossible) => match impossible {},
+    }
+}
+
+/// Appends a JSON number array, converting each source element as it is written.
+/// On conversion failure the caller must discard the partial output.
+pub fn try_push_js_json_f64_array<T, E>(
+    output: &mut Vec<u8>,
+    values: &[T],
+    convert: impl Fn(&T) -> Result<f64, E>,
+) -> Result<(), E> {
     if values.is_empty() {
         output.extend_from_slice(b"[]");
-        return;
+        return Ok(());
     }
     const STAGE_CAP: usize = 4096;
     const MAX_ELEM: usize = 36;
     let mut stage = [0_u8; STAGE_CAP];
     let mut buf = super::mods::JsNumberBuffer::new();
     stage[0] = b'[';
-    let mut pos = 1 + buf.format_json_fixed((&mut stage[1..33]).try_into().unwrap(), values[0]);
+    let mut pos = 1 + buf.format_json_fixed(
+        (&mut stage[1..33]).try_into().unwrap(),
+        convert(&values[0])?,
+    );
     let mut chunks = values[1..].chunks_exact(4);
     for chunk in &mut chunks {
         if pos > STAGE_CAP - 4 * MAX_ELEM {
             output.extend_from_slice(&stage[..pos]);
             pos = 0;
         }
-        for &value in chunk {
+        for value in chunk {
             let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
-            pos += buf.format_comma_json_fixed(slot, value);
+            pos += buf.format_comma_json_fixed(slot, convert(value)?);
         }
     }
-    for &value in chunks.remainder() {
+    for value in chunks.remainder() {
         if pos > STAGE_CAP - MAX_ELEM {
             output.extend_from_slice(&stage[..pos]);
             pos = 0;
         }
         let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
-        pos += buf.format_comma_json_fixed(slot, value);
+        pos += buf.format_comma_json_fixed(slot, convert(value)?);
     }
     stage[pos] = b']';
     pos += 1;
     output.extend_from_slice(&stage[..pos]);
+    Ok(())
 }
 
 pub fn safe_join_with_separator<I, S>(paths: I, separator: char) -> String

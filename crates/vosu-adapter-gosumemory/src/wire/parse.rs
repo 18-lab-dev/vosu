@@ -1,4 +1,5 @@
 //! Zero-Serde CBOR parsers for direct gosuMemory wire encoding.
+use vosu_adapter_support::cbor_struct_fields;
 use vosu_osu_model::source::{Combo, HealthRaw, Judgements, OverlayButton, OverlaySlots};
 use vosu_plugin_api::CborValue;
 
@@ -31,9 +32,22 @@ pub(super) fn as_opt_i64(v: &CborValue, ptr: &str) -> Result<Option<i64>, Error>
 pub(super) fn as_f64(v: &CborValue, ptr: &str) -> Result<f64, Error> {
     match v {
         CborValue::Float(n) => Ok(*n),
-        CborValue::Integer(n) => Ok(i128::from(*n) as f64),
         _ => Err(decode_err(ptr)),
     }
+}
+
+/// Matches our `number::float` visitor, which accepts f64, i64, and u64.
+#[inline]
+pub(super) fn as_number(v: &CborValue, ptr: &str) -> Result<f64, Error> {
+    if let CborValue::Integer(n) = v {
+        if let Ok(n) = u64::try_from(*n) {
+            return Ok(n as f64);
+        }
+        return i64::try_from(*n)
+            .map(|n| n as f64)
+            .map_err(|_| decode_err(ptr));
+    }
+    as_f64(v, ptr)
 }
 
 #[inline]
@@ -41,7 +55,7 @@ pub(super) fn as_opt_f64(v: &CborValue, ptr: &str) -> Result<Option<f64>, Error>
     if matches!(v, CborValue::Null) {
         Ok(None)
     } else {
-        as_f64(v, ptr).map(Some)
+        as_number(v, ptr).map(Some)
     }
 }
 
@@ -91,32 +105,32 @@ pub(super) fn as_array<'a>(v: &'a CborValue, ptr: &str) -> Result<&'a [CborValue
 
 pub(super) fn parse_number(v: &CborValue, ptr: &str) -> Result<i64, Error> {
     let mut number = None;
-    for (k, val) in as_map(v, ptr)? {
-        if k.as_text() == Some("number") {
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+        Number: "number" => {
             number = Some(as_i64(val, ptr)?);
         }
-    }
+    });
     number.ok_or_else(|| decode_err(ptr))
 }
 
 pub(super) fn parse_opt_number(v: &CborValue, ptr: &str) -> Result<Option<i64>, Error> {
     let mut number = None;
-    for (k, val) in as_map(v, ptr)? {
-        if k.as_text() == Some("number") {
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+        Number: "number" => {
             number = as_opt_i64(val, ptr)?;
         }
-    }
+    });
     Ok(number)
 }
 
 pub(super) fn parse_opt_float_box(v: &CborValue, ptr: &str) -> Result<Option<f64>, Error> {
     let mut number = None;
-    for (k, val) in as_map(v, ptr)? {
-        if k.as_text() == Some("number") {
-            number = as_opt_f64(val, ptr)?;
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+        Number: "number" => {
+            number = Some(as_opt_f64(val, ptr)?);
         }
-    }
-    Ok(number)
+    });
+    number.ok_or_else(|| decode_err(ptr))
 }
 
 #[derive(Clone, Copy)]
@@ -127,13 +141,10 @@ pub(super) struct ModsRef<'a> {
 
 pub(super) fn parse_mods<'a>(v: &'a CborValue, ptr: &str) -> Result<ModsRef<'a>, Error> {
     let (mut number, mut name) = (None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("number") => number = Some(as_i64(val, ptr)?),
-            Some("name") => name = Some(as_str(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            Number: "number" => number = Some(as_i64(val, ptr)?),
+            Name: "name" => name = Some(as_str(val, ptr)?),
+    });
     Ok(ModsRef {
         number: number.ok_or_else(|| decode_err(ptr))?,
         name: name.ok_or_else(|| decode_err(ptr))?,
@@ -142,13 +153,10 @@ pub(super) fn parse_mods<'a>(v: &'a CborValue, ptr: &str) -> Result<ModsRef<'a>,
 
 pub(super) fn parse_combo(v: &CborValue, ptr: &str) -> Result<Combo, Error> {
     let (mut current, mut max) = (None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("current") => current = Some(as_i64(val, ptr)?),
-            Some("max") => max = Some(as_i64(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            Current: "current" => current = Some(as_i64(val, ptr)?),
+            Max: "max" => max = Some(as_i64(val, ptr)?),
+    });
     Ok(Combo {
         current: current.ok_or_else(|| decode_err(ptr))?,
         max: max.ok_or_else(|| decode_err(ptr))?,
@@ -157,13 +165,10 @@ pub(super) fn parse_combo(v: &CborValue, ptr: &str) -> Result<Combo, Error> {
 
 pub(super) fn parse_health(v: &CborValue, ptr: &str) -> Result<HealthRaw, Error> {
     let (mut normal, mut smooth) = (None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("normal") => normal = Some(as_f64(val, ptr)?),
-            Some("smooth") => smooth = Some(as_f64(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            Normal: "normal" => normal = Some(as_f64(val, ptr)?),
+            Smooth: "smooth" => smooth = Some(as_f64(val, ptr)?),
+    });
     Ok(HealthRaw {
         normal: normal.ok_or_else(|| decode_err(ptr))?,
         smooth: smooth.ok_or_else(|| decode_err(ptr))?,
@@ -173,17 +178,14 @@ pub(super) fn parse_health(v: &CborValue, ptr: &str) -> Result<HealthRaw, Error>
 pub(super) fn parse_judgements(v: &CborValue, ptr: &str) -> Result<Judgements, Error> {
     let (mut miss, mut meh, mut ok, mut good, mut great, mut perfect) =
         (None, None, None, None, None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("miss") => miss = Some(as_i64(val, ptr)?),
-            Some("meh") => meh = Some(as_i64(val, ptr)?),
-            Some("ok") => ok = Some(as_i64(val, ptr)?),
-            Some("good") => good = Some(as_i64(val, ptr)?),
-            Some("great") => great = Some(as_i64(val, ptr)?),
-            Some("perfect") => perfect = Some(as_i64(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            Miss: "miss" => miss = Some(as_i64(val, ptr)?),
+            Meh: "meh" => meh = Some(as_i64(val, ptr)?),
+            Ok: "ok" => ok = Some(as_i64(val, ptr)?),
+            Good: "good" => good = Some(as_i64(val, ptr)?),
+            Great: "great" => great = Some(as_i64(val, ptr)?),
+            Perfect: "perfect" => perfect = Some(as_i64(val, ptr)?),
+    });
     Ok(Judgements {
         miss: miss.ok_or_else(|| decode_err(ptr))?,
         meh: meh.ok_or_else(|| decode_err(ptr))?,
@@ -208,18 +210,15 @@ pub(super) struct PlayStats {
 pub(super) fn parse_play_stats(v: &CborValue, ptr: &str) -> Result<PlayStats, Error> {
     let (mut seh, mut sth, mut lth, mut stm, mut ltm, mut lb, mut sb) =
         (None, None, None, None, None, None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("sliderEndHits") => seh = Some(as_i64(val, ptr)?),
-            Some("smallTickHit") => sth = Some(as_i64(val, ptr)?),
-            Some("largeTickHit") => lth = Some(as_i64(val, ptr)?),
-            Some("smallTickMiss") => stm = Some(as_i64(val, ptr)?),
-            Some("largeTickMiss") => ltm = Some(as_i64(val, ptr)?),
-            Some("largeBonus") => lb = Some(as_i64(val, ptr)?),
-            Some("sliderBreaks") => sb = Some(as_i64(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            SliderEndHits: "sliderEndHits" => seh = Some(as_i64(val, ptr)?),
+            SmallTickHit: "smallTickHit" => sth = Some(as_i64(val, ptr)?),
+            LargeTickHit: "largeTickHit" => lth = Some(as_i64(val, ptr)?),
+            SmallTickMiss: "smallTickMiss" => stm = Some(as_i64(val, ptr)?),
+            LargeTickMiss: "largeTickMiss" => ltm = Some(as_i64(val, ptr)?),
+            LargeBonus: "largeBonus" => lb = Some(as_i64(val, ptr)?),
+            SliderBreaks: "sliderBreaks" => sb = Some(as_i64(val, ptr)?),
+    });
     Ok(PlayStats {
         slider_end_hits: seh.ok_or_else(|| decode_err(ptr))?,
         small_tick_hit: sth.ok_or_else(|| decode_err(ptr))?,
@@ -239,13 +238,10 @@ pub(super) struct RankRef<'a> {
 
 pub(super) fn parse_rank<'a>(v: &'a CborValue, ptr: &str) -> Result<RankRef<'a>, Error> {
     let (mut current, mut max_this_play) = (None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("current") => current = Some(as_str(val, ptr)?),
-            Some("maxThisPlay") => max_this_play = Some(as_str(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            Current: "current" => current = Some(as_str(val, ptr)?),
+            MaxThisPlay: "maxThisPlay" => max_this_play = Some(as_str(val, ptr)?),
+    });
     Ok(RankRef {
         current: current.ok_or_else(|| decode_err(ptr))?,
         max_this_play: max_this_play.ok_or_else(|| decode_err(ptr))?,
@@ -260,13 +256,10 @@ pub(super) fn parse_overlay_button(
         return Ok(None);
     }
     let (mut is_pressed, mut count) = (None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("isPressed") => is_pressed = Some(as_bool(val, ptr)?),
-            Some("count") => count = Some(as_i64(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            IsPressed: "isPressed" => is_pressed = Some(as_bool(val, ptr)?),
+            Count: "count" => count = Some(as_i64(val, ptr)?),
+    });
     Ok(Some(OverlayButton {
         is_pressed: is_pressed.ok_or_else(|| decode_err(ptr))?,
         count: count.ok_or_else(|| decode_err(ptr))?,
@@ -278,15 +271,12 @@ pub(super) fn parse_overlay_slots(v: &CborValue, ptr: &str) -> Result<Option<Ove
         return Ok(None);
     }
     let (mut k1, mut k2, mut m1, mut m2) = (None, None, None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("k1") => k1 = parse_overlay_button(val, ptr)?,
-            Some("k2") => k2 = parse_overlay_button(val, ptr)?,
-            Some("m1") => m1 = parse_overlay_button(val, ptr)?,
-            Some("m2") => m2 = parse_overlay_button(val, ptr)?,
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            K1: "k1" => k1 = parse_overlay_button(val, ptr)?,
+            K2: "k2" => k2 = parse_overlay_button(val, ptr)?,
+            M1: "m1" => m1 = parse_overlay_button(val, ptr)?,
+            M2: "m2" => m2 = parse_overlay_button(val, ptr)?,
+    });
     Ok(Some(OverlaySlots { k1, k2, m1, m2 }))
 }
 
@@ -329,13 +319,10 @@ pub(super) struct BeatmapRef<'a> {
 
 pub(super) fn parse_diff_pair(v: &CborValue, ptr: &str) -> Result<(f64, f64), Error> {
     let (mut orig, mut conv) = (None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("original") => orig = Some(as_f64(val, ptr)?),
-            Some("converted") => conv = Some(as_f64(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            Original: "original" => orig = Some(as_number(val, ptr)?),
+            Converted: "converted" => conv = Some(as_number(val, ptr)?),
+    });
     Ok((
         orig.ok_or_else(|| decode_err(ptr))?,
         conv.ok_or_else(|| decode_err(ptr))?,
@@ -356,97 +343,79 @@ pub(super) fn parse_beatmap<'a>(v: &'a CborValue, ptr: &str) -> Result<BeatmapRe
     let mut version = None;
     let mut time_val = None;
     let mut stats_val = None;
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("selectionMode") => selection_mode = as_opt_i64(val, ptr)?,
-            Some("id") => id = as_opt_i64(val, ptr)?,
-            Some("set") => set = as_opt_i64(val, ptr)?,
-            Some("checksum") => checksum = as_opt_str(val, ptr)?,
-            Some("status") => status = Some(parse_opt_float_box(val, ptr)?),
-            Some("artist") => artist = as_opt_str(val, ptr)?,
-            Some("artistUnicode") => artist_unicode = as_opt_str(val, ptr)?,
-            Some("title") => title = as_opt_str(val, ptr)?,
-            Some("titleUnicode") => title_unicode = as_opt_str(val, ptr)?,
-            Some("mapper") => mapper = as_opt_str(val, ptr)?,
-            Some("version") => version = as_opt_str(val, ptr)?,
-            Some("time") => time_val = Some(val),
-            Some("stats") => stats_val = Some(val),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            SelectionMode: "selectionMode" => selection_mode = as_opt_i64(val, ptr)?,
+            Id: "id" => id = as_opt_i64(val, ptr)?,
+            Set: "set" => set = as_opt_i64(val, ptr)?,
+            Checksum: "checksum" => checksum = as_opt_str(val, ptr)?,
+            Status: "status" => status = Some(parse_opt_float_box(val, ptr)?),
+            Artist: "artist" => artist = as_opt_str(val, ptr)?,
+            ArtistUnicode: "artistUnicode" => artist_unicode = as_opt_str(val, ptr)?,
+            Title: "title" => title = as_opt_str(val, ptr)?,
+            TitleUnicode: "titleUnicode" => title_unicode = as_opt_str(val, ptr)?,
+            Mapper: "mapper" => mapper = as_opt_str(val, ptr)?,
+            Version: "version" => version = as_opt_str(val, ptr)?,
+            Time: "time" => time_val = Some(val),
+            Stats: "stats" => stats_val = Some(val),
+    });
     let status_number = status.ok_or_else(|| decode_err(ptr))?;
     let (mut live, mut first, mut last, mut mp3) = (None, None, None, None);
-    for (k, val) in as_map(time_val.ok_or_else(|| decode_err(ptr))?, ptr)? {
-        match k.as_text() {
-            Some("live") => live = Some(as_f64(val, ptr)?),
-            Some("firstHitObject") => first = as_opt_i64(val, ptr)?,
-            Some("lastObject") => last = Some(as_f64(val, ptr)?),
-            Some("mp3Length") => mp3 = as_opt_f64(val, ptr)?,
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(time_val.ok_or_else(|| decode_err(ptr))?, ptr)?, || decode_err(ptr), |val| {
+            Live: "live" => live = Some(as_number(val, ptr)?),
+            FirstHitObject: "firstHitObject" => first = as_opt_i64(val, ptr)?,
+            LastObject: "lastObject" => last = Some(as_number(val, ptr)?),
+            Mp3Length: "mp3Length" => mp3 = Some(as_opt_f64(val, ptr)?),
+    });
     let (mut ar, mut cs, mut od, mut hp) = (None, None, None, None);
     let (mut stars, mut bpm, mut objects, mut max_combo) = (None, None, None, None);
-    for (k, val) in as_map(stats_val.ok_or_else(|| decode_err(ptr))?, ptr)? {
-        match k.as_text() {
-            Some("ar") => ar = Some(parse_diff_pair(val, ptr)?),
-            Some("cs") => cs = Some(parse_diff_pair(val, ptr)?),
-            Some("od") => od = Some(parse_diff_pair(val, ptr)?),
-            Some("hp") => hp = Some(parse_diff_pair(val, ptr)?),
-            Some("stars") => {
+    cbor_struct_fields!(as_map(stats_val.ok_or_else(|| decode_err(ptr))?, ptr)?, || decode_err(ptr), |val| {
+            Ar: "ar" => ar = Some(parse_diff_pair(val, ptr)?),
+            Cs: "cs" => cs = Some(parse_diff_pair(val, ptr)?),
+            Od: "od" => od = Some(parse_diff_pair(val, ptr)?),
+            Hp: "hp" => hp = Some(parse_diff_pair(val, ptr)?),
+            Stars: "stars" => {
                 let (mut sl, mut st) = (None, None);
-                for (sk, sval) in as_map(val, ptr)? {
-                    match sk.as_text() {
-                        Some("live") => sl = Some(as_f64(sval, ptr)?),
-                        Some("total") => st = Some(as_f64(sval, ptr)?),
-                        _ => {}
-                    }
-                }
+                cbor_struct_fields!(as_map(val, ptr)?, || decode_err(ptr), |sval| {
+                        Live: "live" => sl = Some(as_number(sval, ptr)?),
+                        Total: "total" => st = Some(as_number(sval, ptr)?),
+                });
                 stars = Some((
                     sl.ok_or_else(|| decode_err(ptr))?,
                     st.ok_or_else(|| decode_err(ptr))?,
                 ));
-            }
-            Some("bpm") => {
+            },
+            Bpm: "bpm" => {
                 let (mut rt, mut cm, mut mn, mut mx) = (None, None, None, None);
-                for (bk, bval) in as_map(val, ptr)? {
-                    match bk.as_text() {
-                        Some("realtime") => rt = Some(as_f64(bval, ptr)?),
-                        Some("common") => cm = Some(as_f64(bval, ptr)?),
-                        Some("min") => mn = Some(as_f64(bval, ptr)?),
-                        Some("max") => mx = Some(as_f64(bval, ptr)?),
-                        _ => {}
-                    }
-                }
+                cbor_struct_fields!(as_map(val, ptr)?, || decode_err(ptr), |bval| {
+                        Realtime: "realtime" => rt = Some(as_number(bval, ptr)?),
+                        Common: "common" => cm = Some(as_number(bval, ptr)?),
+                        Min: "min" => mn = Some(as_number(bval, ptr)?),
+                        Max: "max" => mx = Some(as_number(bval, ptr)?),
+                });
                 bpm = Some((
                     rt.ok_or_else(|| decode_err(ptr))?,
                     cm.ok_or_else(|| decode_err(ptr))?,
                     mn.ok_or_else(|| decode_err(ptr))?,
                     mx.ok_or_else(|| decode_err(ptr))?,
                 ));
-            }
-            Some("objects") => {
+            },
+            Objects: "objects" => {
                 let (mut c, mut sl, mut sp, mut ho) = (None, None, None, None);
-                for (ok, oval) in as_map(val, ptr)? {
-                    match ok.as_text() {
-                        Some("circles") => c = Some(as_i64(oval, ptr)?),
-                        Some("sliders") => sl = Some(as_i64(oval, ptr)?),
-                        Some("spinners") => sp = Some(as_i64(oval, ptr)?),
-                        Some("holds") => ho = Some(as_i64(oval, ptr)?),
-                        _ => {}
-                    }
-                }
+                cbor_struct_fields!(as_map(val, ptr)?, || decode_err(ptr), |oval| {
+                        Circles: "circles" => c = Some(as_i64(oval, ptr)?),
+                        Sliders: "sliders" => sl = Some(as_i64(oval, ptr)?),
+                        Spinners: "spinners" => sp = Some(as_i64(oval, ptr)?),
+                        Holds: "holds" => ho = Some(as_i64(oval, ptr)?),
+                });
                 objects = Some((
                     c.ok_or_else(|| decode_err(ptr))?,
                     sl.ok_or_else(|| decode_err(ptr))?,
                     sp.ok_or_else(|| decode_err(ptr))?,
                     ho.ok_or_else(|| decode_err(ptr))?,
                 ));
-            }
-            Some("maxCombo") => max_combo = Some(as_i64(val, ptr)?),
-            _ => {}
-        }
-    }
+            },
+            MaxCombo: "maxCombo" => max_combo = Some(as_i64(val, ptr)?),
+    });
     let (ar_orig, ar_conv) = ar.ok_or_else(|| decode_err(ptr))?;
     let (cs_orig, cs_conv) = cs.ok_or_else(|| decode_err(ptr))?;
     let (od_orig, od_conv) = od.ok_or_else(|| decode_err(ptr))?;
@@ -469,7 +438,7 @@ pub(super) fn parse_beatmap<'a>(v: &'a CborValue, ptr: &str) -> Result<BeatmapRe
         time_live: live.ok_or_else(|| decode_err(ptr))?,
         time_first: first,
         time_last: last.ok_or_else(|| decode_err(ptr))?,
-        time_mp3: mp3,
+        time_mp3: mp3.ok_or_else(|| decode_err(ptr))?,
         ar_orig,
         ar_conv,
         cs_orig,
@@ -507,41 +476,29 @@ pub(super) struct PathsRef<'a> {
 
 pub(super) fn parse_paths<'a>(v: &'a CborValue, ptr: &str) -> Result<PathsRef<'a>, Error> {
     let mut out = PathsRef::default();
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("stable") if !matches!(val, CborValue::Null) => {
-                for (sk, sval) in as_map(val, ptr)? {
-                    match sk.as_text() {
-                        Some("game") => out.stable_game = as_opt_str(sval, ptr)?,
-                        Some("songs") => out.stable_songs = as_opt_str(sval, ptr)?,
-                        _ => {}
-                    }
-                }
-            }
-            Some("lazer") if !matches!(val, CborValue::Null) => {
-                for (lk, lval) in as_map(val, ptr)? {
-                    match lk.as_text() {
-                        Some("data") => out.lazer_data = as_opt_str(lval, ptr)?,
-                        Some("files") => out.lazer_files = as_opt_str(lval, ptr)?,
-                        _ => {}
-                    }
-                }
-            }
-            Some("current") if !matches!(val, CborValue::Null) => {
-                for (ck, cval) in as_map(val, ptr)? {
-                    match ck.as_text() {
-                        Some("beatmapFolder") => out.beatmap_folder = as_opt_str(cval, ptr)?,
-                        Some("beatmapFile") => out.beatmap_file = as_opt_str(cval, ptr)?,
-                        Some("background") => out.background = as_opt_str(cval, ptr)?,
-                        Some("audio") => out.audio = as_opt_str(cval, ptr)?,
-                        _ => {}
-                    }
-                }
-            }
-            Some("skinFolder") => out.skin_folder = as_opt_str(val, ptr)?,
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            Stable: "stable" => if !matches!(val, CborValue::Null) {
+                cbor_struct_fields!(as_map(val, ptr)?, || decode_err(ptr), |sval| {
+                        Game: "game" => out.stable_game = as_opt_str(sval, ptr)?,
+                        Songs: "songs" => out.stable_songs = as_opt_str(sval, ptr)?,
+                });
+            },
+            Lazer: "lazer" => if !matches!(val, CborValue::Null) {
+                cbor_struct_fields!(as_map(val, ptr)?, || decode_err(ptr), |lval| {
+                        Data: "data" => out.lazer_data = as_opt_str(lval, ptr)?,
+                        Files: "files" => out.lazer_files = as_opt_str(lval, ptr)?,
+                });
+            },
+            Current: "current" => if !matches!(val, CborValue::Null) {
+                cbor_struct_fields!(as_map(val, ptr)?, || decode_err(ptr), |cval| {
+                        BeatmapFolder: "beatmapFolder" => out.beatmap_folder = as_opt_str(cval, ptr)?,
+                        BeatmapFile: "beatmapFile" => out.beatmap_file = as_opt_str(cval, ptr)?,
+                        Background: "background" => out.background = as_opt_str(cval, ptr)?,
+                        Audio: "audio" => out.audio = as_opt_str(cval, ptr)?,
+                });
+            },
+            SkinFolder: "skinFolder" => out.skin_folder = as_opt_str(val, ptr)?,
+    });
     Ok(out)
 }
 
@@ -563,13 +520,10 @@ pub(super) fn parse_performance<'a>(
 ) -> Result<PerformanceRef<'a>, Error> {
     let mut acc_val = None;
     let mut graph_val = None;
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("accuracy") => acc_val = Some(val),
-            Some("graph") => graph_val = Some(val),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            Accuracy: "accuracy" => acc_val = Some(val),
+            Graph: "graph" => graph_val = Some(val),
+    });
     let mut acc = [0.0_f64; 11];
     for (k, val) in as_map(acc_val.ok_or_else(|| decode_err(ptr))?, ptr)? {
         let key = as_str(k, ptr)?;
@@ -593,25 +547,19 @@ pub(super) fn parse_performance<'a>(
         }
     }
     let (mut primary, mut series_val, mut xaxis) = (None, None, None);
-    for (k, val) in as_map(graph_val.ok_or_else(|| decode_err(ptr))?, ptr)? {
-        match k.as_text() {
-            Some("primary") => primary = Some(as_array(val, ptr)?),
-            Some("series") => series_val = Some(as_array(val, ptr)?),
-            Some("xaxis") => xaxis = Some(as_array(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(graph_val.ok_or_else(|| decode_err(ptr))?, ptr)?, || decode_err(ptr), |val| {
+            Primary: "primary" => primary = Some(as_array(val, ptr)?),
+            Series: "series" => series_val = Some(as_array(val, ptr)?),
+            Xaxis: "xaxis" => xaxis = Some(as_array(val, ptr)?),
+    });
     let raw_series = series_val.ok_or_else(|| decode_err(ptr))?;
     let mut series = Vec::with_capacity(raw_series.len());
     for item in raw_series {
         let (mut name, mut data) = (None, None);
-        for (k, val) in as_map(item, ptr)? {
-            match k.as_text() {
-                Some("name") => name = Some(as_str(val, ptr)?),
-                Some("data") => data = Some(as_array(val, ptr)?),
-                _ => {}
-            }
-        }
+        cbor_struct_fields!(as_map(item, ptr)?, || decode_err(ptr), |val| {
+                Name: "name" => name = Some(as_str(val, ptr)?),
+                Data: "data" => data = Some(as_array(val, ptr)?),
+        });
         series.push(SeriesRef {
             name: name.ok_or_else(|| decode_err(ptr))?,
             data: data.ok_or_else(|| decode_err(ptr))?,
@@ -642,13 +590,10 @@ pub(super) fn parse_leaderboard_state<'a>(
     ptr: &str,
 ) -> Result<(bool, PlayerRef<'a>), Error> {
     let (mut visible, mut player_val) = (None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("visible") => visible = Some(as_bool(val, ptr)?),
-            Some("player") => player_val = Some(val),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            Visible: "visible" => visible = Some(as_bool(val, ptr)?),
+            Player: "player" => player_val = Some(val),
+    });
     let (
         mut name,
         mut score,
@@ -660,20 +605,17 @@ pub(super) fn parse_leaderboard_state<'a>(
         mut position,
         mut is_passing,
     ) = (None, None, None, None, None, None, None, None, None);
-    for (k, val) in as_map(player_val.ok_or_else(|| decode_err(ptr))?, ptr)? {
-        match k.as_text() {
-            Some("name") => name = Some(as_str(val, ptr)?),
-            Some("score") => score = Some(as_f64(val, ptr)?),
-            Some("combo") => combo = Some(as_i64(val, ptr)?),
-            Some("maxCombo") => max_combo = Some(as_i64(val, ptr)?),
-            Some("mods") => mods = Some(parse_mods(val, ptr)?),
-            Some("judgements") => judgements = Some(parse_judgements(val, ptr)?),
-            Some("team") => team = Some(as_i64(val, ptr)?),
-            Some("position") => position = Some(as_i64(val, ptr)?),
-            Some("isPassing") => is_passing = Some(as_bool(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(player_val.ok_or_else(|| decode_err(ptr))?, ptr)?, || decode_err(ptr), |val| {
+            Name: "name" => name = Some(as_str(val, ptr)?),
+            Score: "score" => score = Some(as_number(val, ptr)?),
+            Combo: "combo" => combo = Some(as_i64(val, ptr)?),
+            MaxCombo: "maxCombo" => max_combo = Some(as_i64(val, ptr)?),
+            Mods: "mods" => mods = Some(parse_mods(val, ptr)?),
+            Judgements: "judgements" => judgements = Some(parse_judgements(val, ptr)?),
+            Team: "team" => team = Some(as_i64(val, ptr)?),
+            Position: "position" => position = Some(as_i64(val, ptr)?),
+            IsPassing: "isPassing" => is_passing = Some(as_bool(val, ptr)?),
+    });
     Ok((
         visible.ok_or_else(|| decode_err(ptr))?,
         PlayerRef {
@@ -704,19 +646,16 @@ pub(super) fn parse_leaderboard_slot<'a>(
         mut position,
         mut is_failed,
     ) = (None, None, None, None, None, None, None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("name") => name = as_opt_str(val, ptr)?,
-            Some("score") => score = Some(as_f64(val, ptr)?),
-            Some("combo") => combo = Some(parse_combo(val, ptr)?),
-            Some("mods") => mods = Some(parse_mods(val, ptr)?),
-            Some("statistics") => statistics = Some(parse_judgements(val, ptr)?),
-            Some("team") => team = Some(as_i64(val, ptr)?),
-            Some("position") => position = Some(as_i64(val, ptr)?),
-            Some("isFailed") => is_failed = Some(as_bool(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            Name: "name" => name = as_opt_str(val, ptr)?,
+            Score: "score" => score = Some(as_number(val, ptr)?),
+            Combo: "combo" => combo = Some(parse_combo(val, ptr)?),
+            Mods: "mods" => mods = Some(parse_mods(val, ptr)?),
+            Statistics: "statistics" => statistics = Some(parse_judgements(val, ptr)?),
+            Team: "team" => team = Some(as_i64(val, ptr)?),
+            Position: "position" => position = Some(as_i64(val, ptr)?),
+            IsFailed: "isFailed" => is_failed = Some(as_bool(val, ptr)?),
+    });
     let combo = combo.ok_or_else(|| decode_err(ptr))?;
     Ok(PlayerRef {
         name: name.unwrap_or(""),
@@ -753,19 +692,16 @@ pub(super) fn parse_result<'a>(v: &'a CborValue, ptr: &str) -> Result<ResultRef<
         mut rank,
         mut created_at,
     ) = (None, None, None, None, None, None, None, None);
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("name") => name = Some(as_str(val, ptr)?),
-            Some("score") => score = Some(as_f64(val, ptr)?),
-            Some("accuracy") => accuracy = Some(as_f64(val, ptr)?),
-            Some("maxCombo") => max_combo = Some(as_i64(val, ptr)?),
-            Some("mods") => mods = Some(parse_mods(val, ptr)?),
-            Some("statistics") => statistics = Some(parse_judgements(val, ptr)?),
-            Some("rank") => rank = Some(as_str(val, ptr)?),
-            Some("createdAt") => created_at = Some(as_str(val, ptr)?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            Name: "name" => name = Some(as_str(val, ptr)?),
+            Score: "score" => score = Some(as_number(val, ptr)?),
+            Accuracy: "accuracy" => accuracy = Some(as_number(val, ptr)?),
+            MaxCombo: "maxCombo" => max_combo = Some(as_i64(val, ptr)?),
+            Mods: "mods" => mods = Some(parse_mods(val, ptr)?),
+            Statistics: "statistics" => statistics = Some(parse_judgements(val, ptr)?),
+            Rank: "rank" => rank = Some(as_str(val, ptr)?),
+            CreatedAt: "createdAt" => created_at = Some(as_str(val, ptr)?),
+    });
     Ok(ResultRef {
         name: name.ok_or_else(|| decode_err(ptr))?,
         score: score.ok_or_else(|| decode_err(ptr))?,
@@ -808,38 +744,34 @@ pub(super) fn parse_profile<'a>(v: &'a CborValue, ptr: &str) -> Result<ProfileRe
     let mut play_count = None;
     let mut global_rank = None;
     let mut background_colour = None;
-    for (k, val) in as_map(v, ptr)? {
-        match k.as_text() {
-            Some("userStatus") => user_status = Some(parse_opt_number(val, ptr)?),
-            Some("banchoStatus") => bancho_status = Some(parse_opt_number(val, ptr)?),
-            Some("mode") => mode = Some(parse_opt_number(val, ptr)?),
-            Some("countryCode") => country_code = Some(parse_opt_number(val, ptr)?),
-            Some("id") => id = as_opt_i64(val, ptr)?,
-            Some("name") => name = as_opt_str(val, ptr)?,
-            Some("rankedScore") => ranked_score = as_opt_f64(val, ptr)?,
-            Some("level") => level = as_opt_f64(val, ptr)?,
-            Some("accuracy") => accuracy = as_opt_f64(val, ptr)?,
-            Some("pp") => pp = as_opt_f64(val, ptr)?,
-            Some("playCount") => play_count = as_opt_i64(val, ptr)?,
-            Some("globalRank") => global_rank = as_opt_i64(val, ptr)?,
-            Some("backgroundColour") => background_colour = as_opt_str(val, ptr)?,
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(v, ptr)?, || decode_err(ptr), |val| {
+            UserStatus: "userStatus" => user_status = Some(parse_opt_number(val, ptr)?),
+            BanchoStatus: "banchoStatus" => bancho_status = Some(parse_opt_number(val, ptr)?),
+            Mode: "mode" => mode = Some(parse_opt_number(val, ptr)?),
+            CountryCode: "countryCode" => country_code = Some(parse_opt_number(val, ptr)?),
+            Id: "id" => id = as_opt_i64(val, ptr)?,
+            Name: "name" => name = as_opt_str(val, ptr)?,
+            RankedScore: "rankedScore" => ranked_score = Some(as_opt_f64(val, ptr)?),
+            Level: "level" => level = Some(as_opt_f64(val, ptr)?),
+            Accuracy: "accuracy" => accuracy = Some(as_opt_f64(val, ptr)?),
+            Pp: "pp" => pp = Some(as_opt_f64(val, ptr)?),
+            PlayCount: "playCount" => play_count = as_opt_i64(val, ptr)?,
+            GlobalRank: "globalRank" => global_rank = as_opt_i64(val, ptr)?,
+            BackgroundColour: "backgroundColour" => background_colour = as_opt_str(val, ptr)?,
+    });
     Ok(ProfileRef {
         raw_login_status: user_status.ok_or_else(|| decode_err(ptr))?,
         name,
-        accuracy,
-        ranked_score,
+        accuracy: accuracy.ok_or_else(|| decode_err(ptr))?,
+        ranked_score: ranked_score.ok_or_else(|| decode_err(ptr))?,
         id,
-        level,
+        level: level.ok_or_else(|| decode_err(ptr))?,
         play_count,
         play_mode: mode.ok_or_else(|| decode_err(ptr))?,
         rank: global_rank,
         country_code: country_code.ok_or_else(|| decode_err(ptr))?,
-        performance_points: pp,
+        performance_points: pp.ok_or_else(|| decode_err(ptr))?,
         raw_bancho_status: bancho_status.ok_or_else(|| decode_err(ptr))?,
         background_colour,
     })
 }
-

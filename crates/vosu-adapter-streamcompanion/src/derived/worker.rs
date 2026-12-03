@@ -12,7 +12,7 @@ use vosu_osu_calc::{
     beatmap::{BeatmapCache, BeatmapInput},
     live_beatmap::LiveBeatmapEngine,
 };
-use vosu_surface::{resources::ResourceRequester, state::CapturedSelection};
+use vosu_surface::resources::ResourceRequester;
 
 #[derive(Default)]
 struct Counters {
@@ -152,12 +152,6 @@ impl ChartWorker {
     /// completed chart; a different (or unselectable) key cancels and clears.
     pub fn select(&mut self, view: &View) -> Result<Option<ChartKey>, Error> {
         self.select_job(Job::from_view(view))
-    }
-    pub(crate) fn select_capture(
-        &mut self,
-        capture: &CapturedSelection,
-    ) -> Result<Option<ChartKey>, Error> {
-        self.select_job(Job::from_capture(capture))
     }
     pub(crate) fn select_job(
         &mut self,

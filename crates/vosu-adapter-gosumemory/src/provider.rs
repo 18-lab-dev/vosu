@@ -36,10 +36,20 @@ impl Projection<Filter, Bytes> for Provider {
         &self,
         capture: CapturedSelection,
     ) -> Result<Arc<dyn ProjectionView<Filter, Bytes>>, ProjectionError> {
-        let encoded = crate::encode_capture(&capture).map_err(|error| match error {
-            crate::Error::NotReady => ProjectionError::NotReady,
-            other => ProjectionError::Failed(other.to_string()),
-        })?;
+        let encoded = match crate::encode_capture(&capture) {
+            Ok(bytes) => Ok(bytes),
+            Err(_) => {
+                // Only selection errors are projection failures. Encoding a
+                // decoded selection can also fail (e.g. ready tourney with
+                // null data); that must remain an error of the snapshot.
+                let view =
+                    crate::view::View::decode(capture.clone()).map_err(|error| match error {
+                        crate::Error::NotReady => ProjectionError::NotReady,
+                        other => ProjectionError::Failed(other.to_string()),
+                    })?;
+                crate::encode(&view).map_err(|e| e.to_string())
+            }
+        };
         Ok(Arc::new(Snapshot {
             capture,
             encoded,
@@ -49,19 +59,19 @@ impl Projection<Filter, Bytes> for Provider {
 }
 struct Snapshot {
     capture: CapturedSelection,
-    encoded: Bytes,
+    encoded: Result<Bytes, String>,
     response: OnceLock<Result<crate::model::Response, String>>,
 }
 impl ProjectionView<Filter, Bytes> for Snapshot {
     fn encode(&self, filters: &[Filter]) -> Result<Bytes, String> {
         if filters.is_empty() {
-            Ok(self.encoded.clone())
+            self.encoded.clone()
         } else {
             // Cold DTO assembly happens once for this immutable generation,
             // never once per filtered client or distinct filter plan.
             let response = self.response.get_or_init(|| {
-                let view = crate::view::View::decode(self.capture.clone())
-                    .map_err(|e| e.to_string())?;
+                let view =
+                    crate::view::View::decode(self.capture.clone()).map_err(|e| e.to_string())?;
                 crate::build(&view).map_err(|e| e.to_string())
             });
             Ok(project_to_bytes(

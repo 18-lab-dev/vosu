@@ -2,6 +2,7 @@
 //! Borrows every string and array straight from `CapturedSelection` with zero
 //! Serde deserialization, zero `BTreeMap`s, and zero intermediate float copies.
 
+use vosu_adapter_support::cbor_struct_fields;
 use vosu_adapter_support::json::{push_bool, push_js_number, push_str, write_i64};
 use vosu_osu_model::{
     source::{OverlayButton, TourneyAvailability},
@@ -16,7 +17,7 @@ use super::{
         parse_tourney, parse_tourney_availability, push_mods, write_f64_cbor_array, write_tourney,
     },
     parse::{
-        PlayerRef, as_array, as_bool, as_f64, as_map, as_str, decode_err, parse_beatmap,
+        PlayerRef, as_array, as_bool, as_f64, as_map, as_number, as_str, decode_err, parse_beatmap,
         parse_combo, parse_health, parse_judgements, parse_leaderboard_slot,
         parse_leaderboard_state, parse_mods, parse_number, parse_overlay_slots, parse_paths,
         parse_performance, parse_play_stats, parse_profile, parse_rank, parse_result,
@@ -60,66 +61,37 @@ enum Slot {
 }
 
 struct Slots<'a> {
-    values: [&'a CborValue; SLOT_COUNT],
+    entries: [Option<&'a vosu_plugin_api::StateEntry>; SLOT_COUNT],
 }
 
 impl<'a> Slots<'a> {
-    fn index(capture: &'a CapturedSelection) -> Result<Self, Error> {
+    fn index(capture: &'a CapturedSelection) -> Self {
         let entries = &capture.values;
-        // Fast path: entries appear in exact `POINTERS` order (the bus default).
-        if entries.len() == SLOT_COUNT {
-            let mut in_order = true;
-            for (i, &expected) in POINTERS.iter().enumerate() {
-                let entry = &entries[i];
-                if entry.ns != "vosu.osu" || entry.pointer != expected {
-                    in_order = false;
-                    break;
-                }
-            }
-            if in_order {
-                let mut resolved: [Option<&'a CborValue>; SLOT_COUNT] = [None; SLOT_COUNT];
-                for (i, slot) in resolved.iter_mut().enumerate() {
-                    let entry = &entries[i];
-                    if entry.error.is_some() {
-                        return Err(Error::NotReady);
-                    }
-                    *slot = Some(entry.value.as_ref().ok_or(Error::NotReady)?);
-                }
-                return Ok(Self {
-                    values: resolved.map(|v| v.expect("all slots resolved")),
-                });
-            }
-        }
-
-        let mut indices: [Option<usize>; SLOT_COUNT] = [None; SLOT_COUNT];
-        for (idx, entry) in entries.iter().enumerate() {
-            if entry.ns != "vosu.osu" {
-                continue;
-            }
-            let Some(slot) = pointer_slot(entry.pointer.as_str()) else {
-                continue;
+        if entries.len() == SLOT_COUNT
+            && entries
+                .iter()
+                .zip(POINTERS)
+                .all(|(entry, expected)| entry.ns == "vosu.osu" && entry.pointer == *expected)
+        {
+            return Self {
+                entries: std::array::from_fn(|i| Some(&entries[i])),
             };
-            if indices[slot].is_none() {
-                indices[slot] = Some(idx);
+        }
+        let mut slots = [None; SLOT_COUNT];
+        for entry in entries.iter().filter(|entry| entry.ns == "vosu.osu") {
+            if let Some(slot) = pointer_slot(&entry.pointer) {
+                slots[slot].get_or_insert(entry);
             }
         }
-        let mut resolved: [Option<&'a CborValue>; SLOT_COUNT] = [None; SLOT_COUNT];
-        for (i, slot_idx) in indices.into_iter().enumerate() {
-            let idx = slot_idx.ok_or(Error::NotReady)?;
-            let entry = &entries[idx];
-            if entry.error.is_some() {
-                return Err(Error::NotReady);
-            }
-            resolved[i] = Some(entry.value.as_ref().ok_or(Error::NotReady)?);
-        }
-        Ok(Self {
-            values: resolved.map(|v| v.expect("all slots resolved")),
-        })
+        Self { entries: slots }
     }
 
     #[inline]
-    fn get(&self, slot: Slot) -> &'a CborValue {
-        self.values[slot as usize]
+    fn get(&self, slot: Slot) -> Result<&'a CborValue, Error> {
+        self.entries[slot as usize]
+            .filter(|entry| entry.error.is_none())
+            .and_then(|entry| entry.value.as_ref())
+            .ok_or(Error::NotReady)
     }
 }
 
@@ -214,57 +186,57 @@ pub(crate) fn encode_capture(capture: &CapturedSelection) -> Result<Vec<u8>, Err
         _ => return Err(Error::NotReady),
     };
     let lazer = client == "lazer";
-    let slots = Slots::index(capture)?;
+    let slots = Slots::index(capture);
 
-    let state = parse_number(slots.get(Slot::SessionState), "/session/state")?;
+    let state = parse_number(slots.get(Slot::SessionState)?, "/session/state")?;
     let interface_visible = as_bool(
-        slots.get(Slot::InterfaceVisible),
+        slots.get(Slot::InterfaceVisible)?,
         "/settings/interfaceVisible",
     )?;
     let replay_ui_visible = as_bool(
-        slots.get(Slot::ReplayUiVisible),
+        slots.get(Slot::ReplayUiVisible)?,
         "/settings/replayUIVisible",
     )?;
-    let chat_status = parse_number(slots.get(Slot::ChatStatus), "/settings/chatVisibilityStatus")?;
-    let bass_density = as_f64(slots.get(Slot::BassDensity), "/settings/bassDensity")?;
-    let beatmap = parse_beatmap(slots.get(Slot::Beatmap), "/beatmap")?;
-    let paths = parse_paths(slots.get(Slot::Paths), "/internal/paths")?;
+    let chat_status = parse_number(
+        slots.get(Slot::ChatStatus)?,
+        "/settings/chatVisibilityStatus",
+    )?;
+    let bass_density = as_f64(slots.get(Slot::BassDensity)?, "/settings/bassDensity")?;
+    let beatmap = parse_beatmap(slots.get(Slot::Beatmap)?, "/beatmap")?;
+    let paths = parse_paths(slots.get(Slot::Paths)?, "/internal/paths")?;
 
-    let play_score = as_f64(slots.get(Slot::PlayScore), "/play/score")?;
-    let play_combo = parse_combo(slots.get(Slot::PlayCombo), "/play/combo")?;
-    let play_accuracy = as_f64(slots.get(Slot::PlayAccuracy), "/play/accuracyPercent")?;
-    let play_health = parse_health(slots.get(Slot::PlayHealth), "/play/healthRaw")?;
-    let play_judgements = parse_judgements(slots.get(Slot::PlayJudgements), "/play/judgements")?;
-    let play_mode = parse_number(slots.get(Slot::PlayMode), "/play/mode")?;
-    let play_player_name = as_str(slots.get(Slot::PlayPlayerName), "/play/playerName")?;
-    let play_stats = parse_play_stats(slots.get(Slot::PlayStatistics), "/play/statistics")?;
-    let play_rank = parse_rank(slots.get(Slot::PlayRank), "/play/rank")?;
-    let play_unstable_rate = as_f64(slots.get(Slot::PlayUnstableRate), "/play/unstableRate")?;
-    let play_hit_errors = as_array(slots.get(Slot::PlayHitErrors), "/play/hitErrors/all")?;
-    let play_mods = parse_mods(slots.get(Slot::PlayMods), "/play/mods")?;
+    let play_score = as_f64(slots.get(Slot::PlayScore)?, "/play/score")?;
+    let play_combo = parse_combo(slots.get(Slot::PlayCombo)?, "/play/combo")?;
+    let play_accuracy = as_f64(slots.get(Slot::PlayAccuracy)?, "/play/accuracyPercent")?;
+    let play_health = parse_health(slots.get(Slot::PlayHealth)?, "/play/healthRaw")?;
+    let play_judgements = parse_judgements(slots.get(Slot::PlayJudgements)?, "/play/judgements")?;
+    let play_mode = parse_number(slots.get(Slot::PlayMode)?, "/play/mode")?;
+    let play_player_name = as_str(slots.get(Slot::PlayPlayerName)?, "/play/playerName")?;
+    let play_stats = parse_play_stats(slots.get(Slot::PlayStatistics)?, "/play/statistics")?;
+    let play_rank = parse_rank(slots.get(Slot::PlayRank)?, "/play/rank")?;
+    let play_unstable_rate = as_f64(slots.get(Slot::PlayUnstableRate)?, "/play/unstableRate")?;
+    let play_hit_errors = as_array(slots.get(Slot::PlayHitErrors)?, "/play/hitErrors/all")?;
+    let play_mods = parse_mods(slots.get(Slot::PlayMods)?, "/play/mods")?;
     let (mut pp_current, mut pp_fc, mut pp_max) = (None, None, None);
-    for (k, val) in as_map(slots.get(Slot::PlayPp), "/play/pp")? {
-        match k.as_text() {
-            Some("current") => pp_current = Some(as_f64(val, "/play/pp")?),
-            Some("fc") => pp_fc = Some(as_f64(val, "/play/pp")?),
-            Some("maxAchievable") => pp_max = Some(as_f64(val, "/play/pp")?),
-            _ => {}
-        }
-    }
+    cbor_struct_fields!(as_map(slots.get(Slot::PlayPp)?, "/play/pp")?, || decode_err("/play/pp"), |val| {
+            Current: "current" => pp_current = Some(as_number(val, "/play/pp")?),
+            Fc: "fc" => pp_fc = Some(as_number(val, "/play/pp")?),
+            MaxAchievable: "maxAchievable" => pp_max = Some(as_number(val, "/play/pp")?),
+    });
     let pp_current = pp_current.ok_or_else(|| decode_err("/play/pp"))?;
     let mut pp_fc = pp_fc.ok_or_else(|| decode_err("/play/pp"))?;
     let pp_max = pp_max.ok_or_else(|| decode_err("/play/pp"))?;
 
-    let keys = parse_overlay_slots(slots.get(Slot::KeysOverlay), "/keys/overlay")?;
-    let leaderboard_raw = as_array(slots.get(Slot::Leaderboard), "/leaderboard")?;
+    let keys = parse_overlay_slots(slots.get(Slot::KeysOverlay)?, "/keys/overlay")?;
+    let leaderboard_raw = as_array(slots.get(Slot::Leaderboard)?, "/leaderboard")?;
     let (lb_visible, lb_player) =
-        parse_leaderboard_state(slots.get(Slot::LeaderboardState), "/leaderboardState")?;
-    let perf = parse_performance(slots.get(Slot::Performance), "/performance")?;
-    let result = parse_result(slots.get(Slot::Result), "/result")?;
-    let profile = parse_profile(slots.get(Slot::Profile), "/profile")?;
-    let tourney = parse_tourney(slots.get(Slot::Tourney), "/tourney")?;
+        parse_leaderboard_state(slots.get(Slot::LeaderboardState)?, "/leaderboardState")?;
+    let perf = parse_performance(slots.get(Slot::Performance)?, "/performance")?;
+    let result = parse_result(slots.get(Slot::Result)?, "/result")?;
+    let profile = parse_profile(slots.get(Slot::Profile)?, "/profile")?;
+    let tourney = parse_tourney(slots.get(Slot::Tourney)?, "/tourney")?;
     let tourney_avail = parse_tourney_availability(
-        slots.get(Slot::TourneyAvailability),
+        slots.get(Slot::TourneyAvailability)?,
         "/tourneyAvailability",
     )?;
 
@@ -277,6 +249,15 @@ pub(crate) fn encode_capture(capture: &CapturedSelection) -> Result<Vec<u8>, Err
         return Err(Error::NotReady);
     }
     let emitted_tourney = if tourney_avail == TourneyAvailability::Pending {
+        // Ready tournament histories are checked by the writer. Pending
+        // histories are not emitted but still participate in decoding.
+        if let Some(tourney) = &tourney {
+            for client in &tourney.clients {
+                for item in client.play_hit_errors {
+                    as_f64(item, "/tourney")?;
+                }
+            }
+        }
         None
     } else {
         tourney.as_ref()
