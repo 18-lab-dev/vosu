@@ -96,6 +96,13 @@ impl StableMemory {
         self.replay_pending.clear();
     }
 
+    fn replay_frame_bytes(&self, items: usize, index: i64) -> Result<[u8; 16], MemoryError> {
+        let frame = self.ptr(self.add(items, LEADER_START + 4 * index as usize)?)?;
+        let mut bytes = [0; 16];
+        self.process.read_exact(self.add(frame, 4)?, &mut bytes)?;
+        Ok(bytes)
+    }
+
     pub(super) fn replay_frame_batch(
         &mut self,
         score: usize,
@@ -179,6 +186,17 @@ impl StableMemory {
                 self.replay_pending.clear();
                 self.replay_frame_index = start;
             }
+        }
+        // stable's GC relocates freshly recorded frames (observed live: dozens of the newest
+        // pointers change every second), so a read racing it can decode another object's
+        // bytes. A torn frame stamped in the future would be held here forever and stop
+        // every later frame, so the frame being waited on is re-read and the lookahead
+        // refetched when memory no longer agrees with it.
+        if let Some(&head) = self.replay_pending.front()
+            && i32::from_le_bytes(head[12..].try_into().unwrap()) as i64 > play_time
+            && self.replay_frame_bytes(items, self.replay_frame_index).ok() != Some(head)
+        {
+            self.replay_pending.clear();
         }
         loop {
             if self.replay_pending.is_empty() && self.replay_frame_index < end {
