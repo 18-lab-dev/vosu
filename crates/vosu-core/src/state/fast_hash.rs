@@ -1,4 +1,5 @@
-//! Fast per-process-seeded hashing for bounded internal state tables.
+//! Fast hashing for bounded subscription state. The fixed-seed `FastBuildHasher`
+//! is only for host-assigned IDs; the selector trie uses a per-process seed.
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::LazyLock;

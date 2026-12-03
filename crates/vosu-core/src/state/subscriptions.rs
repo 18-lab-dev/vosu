@@ -188,6 +188,8 @@ struct TrieNode {
 }
 
 #[derive(Default)]
+// At most MAX_DEMAND_SELECTORS distinct namespace/pointer pairs per session,
+// with at most 32 tokens per pointer. Prefix sharing can only reduce node count.
 struct DispatchIndex {
     namespaces: Vec<(Arc<str>, usize)>,
     nodes: Vec<TrieNode>,
@@ -195,22 +197,23 @@ struct DispatchIndex {
 
 impl DispatchIndex {
     fn rebuild(&mut self, non_api: &[Subscription]) {
+        const { assert!(MAX_SUBSCRIPTIONS <= u16::MAX as usize + 1) };
+        const { assert!(MAX_SELECTORS <= u16::MAX as usize + 1) };
         self.namespaces.clear();
         self.nodes.clear();
         for (sub_idx, sub) in non_api.iter().enumerate() {
             let sub_idx = u16::try_from(sub_idx).expect("MAX_SUBSCRIPTIONS fits u16");
             for (sel_idx, (ns, pointer)) in sub.selectors.iter().enumerate() {
                 let sel_idx = u16::try_from(sel_idx).expect("MAX_SELECTORS fits u16");
-                let mut node_idx = if let Some((_, root)) =
-                    self.namespaces.iter().find(|(name, _)| name == ns)
-                {
-                    *root
-                } else {
-                    let root = self.nodes.len();
-                    self.nodes.push(TrieNode::default());
-                    self.namespaces.push((Arc::clone(ns), root));
-                    root
-                };
+                let mut node_idx =
+                    if let Some((_, root)) = self.namespaces.iter().find(|(name, _)| name == ns) {
+                        *root
+                    } else {
+                        let root = self.nodes.len();
+                        self.nodes.push(TrieNode::default());
+                        self.namespaces.push((Arc::clone(ns), root));
+                        root
+                    };
                 for token in pointer.tokens() {
                     let next = if let Some(child) = self.nodes[node_idx].children.get(token) {
                         child
