@@ -15,7 +15,9 @@ use vosu_surface::filter::Filter;
 use vosu_surface::{
     projection::{Projection, ProjectionError, ProjectionView},
     requester::BundledRequester,
-    state::{CapturedSelection, SessionTarget, SurfaceSubscription},
+    state::{
+        CapturedSelection, IdentifiedRoster, IdentifiedSession, SessionTarget, SurfaceSubscription,
+    },
 };
 
 type Adapter = dyn Projection<Filter, Bytes>;
@@ -45,6 +47,35 @@ pub struct BusStateProvider {
 struct Latest {
     generation: u64,
     snapshot: Option<Arc<Snapshot>>,
+    checked: Option<CheckedMetadata>,
+}
+/// Coherent session/roster/bus-revision identity last verified to match
+/// `Latest::snapshot`. An empty-selector probe returns these fields without
+/// projecting or cloning the full selected CBOR tree; when they match, the
+/// selected values of a real bus requester cannot have changed.
+struct CheckedMetadata {
+    session: Option<IdentifiedSession>,
+    focus_revision: u64,
+    roster: IdentifiedRoster,
+    revision: u64,
+}
+impl CheckedMetadata {
+    fn from_capture(capture: &CapturedSelection) -> Self {
+        Self {
+            session: capture.session.clone(),
+            focus_revision: capture.focus_revision,
+            roster: capture.roster.clone(),
+            revision: capture.revision,
+        }
+    }
+
+    fn matches(&self, capture: &CapturedSelection) -> bool {
+        self.revision == capture.revision
+            && self.focus_revision == capture.focus_revision
+            && self.roster.revision == capture.roster.revision
+            && self.session == capture.session
+            && self.roster.sessions == capture.roster.sessions
+    }
 }
 struct Snapshot {
     capture: CapturedSelection,
@@ -113,21 +144,53 @@ impl BusStateProvider {
     fn snapshot(&self) -> Result<Arc<Snapshot>, String> {
         // Serialize captures as well as replacements: a delayed old capture must
         // not evict a newer one. This is not a host/state-bus lock.
-        let mut latest = self.latest.lock().unwrap();
-        let capture = self
-            .requester
-            .capture(SessionTarget::Focused, &self.selectors)
-            .map_err(|e| e.to_string())?;
+        let mut latest_guard = self.latest.lock().unwrap();
+        let latest = &mut *latest_guard;
+        let derived = self.adapter.revision();
+        let capture = if let Some(snapshot) = &latest.snapshot
+            && snapshot.derived == derived
+            && !self.selectors.is_empty()
+            && !snapshot.capture.values.is_empty()
+        {
+            let probe = self
+                .requester
+                .capture(SessionTarget::Focused, &[])
+                .map_err(|e| e.to_string())?;
+            if probe.values.is_empty() {
+                if latest
+                    .checked
+                    .as_ref()
+                    .is_some_and(|checked| checked.matches(&probe))
+                    && self.adapter.revision() == snapshot.derived
+                {
+                    return Ok(Arc::clone(snapshot));
+                }
+                self.requester
+                    .capture(SessionTarget::Focused, &self.selectors)
+                    .map_err(|e| e.to_string())?
+            } else {
+                // Requesters that ignore selector filtering already returned
+                // the full selection in `probe`; reuse it directly.
+                probe
+            }
+        } else {
+            self.requester
+                .capture(SessionTarget::Focused, &self.selectors)
+                .map_err(|e| e.to_string())?
+        };
         let derived = self.adapter.revision();
         if let Some(snapshot) = &latest.snapshot
             && snapshot.derived == derived
             && same_inputs(self.adapter.as_ref(), &snapshot.capture, &capture)
         {
-            return Ok(Arc::clone(snapshot));
+            let snapshot = Arc::clone(snapshot);
+            latest.checked = Some(CheckedMetadata::from_capture(&capture));
+            return Ok(snapshot);
         }
         latest.generation = latest.generation.wrapping_add(1);
         let view = self.adapter.decode(capture.clone());
         let derived = view.as_ref().map_or(derived, |view| view.revision());
+        latest.checked = Some(CheckedMetadata::from_capture(&capture));
         let snapshot = Arc::new(Snapshot {
             view,
             capture,
@@ -268,5 +331,250 @@ fn failed(error: String) -> CachedJson {
             serde_json::to_vec(&serde_json::json!({"error": error}))
                 .expect("error JSON serializes"),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use vosu_plugin_api::{CborValue, Selector, StateEntry};
+    use vosu_surface::{
+        files::{FileError, FilesRequester, OpenedFile, Operation, RootLease},
+        resources::{PublishedResource, ResourceRequester},
+        routes::{RegistrationError, RegistrationLease, RouteDescriptor, RouteProvider},
+        state::SurfaceError,
+    };
+
+    struct ProbeRequester {
+        image: Mutex<CapturedSelection>,
+        honors_empty: bool,
+        probe_captures: AtomicUsize,
+        full_captures: AtomicUsize,
+    }
+
+    impl ProbeRequester {
+        fn new(image: CapturedSelection, honors_empty: bool) -> Arc<Self> {
+            Arc::new(Self {
+                image: Mutex::new(image),
+                honors_empty,
+                probe_captures: AtomicUsize::new(0),
+                full_captures: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    impl FilesRequester for ProbeRequester {
+        fn declared_root(&self, _: &IdentifiedSession, _: &str) -> Result<RootLease, FileError> {
+            Err(FileError::PermissionDenied)
+        }
+        fn open_calculation_path(
+            &self,
+            _: &IdentifiedSession,
+            _: &str,
+        ) -> Operation<'_, OpenedFile> {
+            Box::pin(async { Err(FileError::PermissionDenied) })
+        }
+    }
+
+    impl ResourceRequester for ProbeRequester {
+        fn open_published_resource(
+            &self,
+            _: &IdentifiedSession,
+            _: &str,
+        ) -> Operation<'_, PublishedResource> {
+            Box::pin(async { Err(FileError::NotFound) })
+        }
+    }
+
+    impl BundledRequester for ProbeRequester {
+        fn capture(
+            &self,
+            _: SessionTarget,
+            selectors: &[Selector],
+        ) -> Result<CapturedSelection, SurfaceError> {
+            let mut image = self.image.lock().unwrap().clone();
+            if selectors.is_empty() {
+                self.probe_captures.fetch_add(1, Ordering::SeqCst);
+                if self.honors_empty {
+                    image.namespace_revisions = Arc::from([]);
+                    image.values = Arc::from([]);
+                }
+            } else {
+                self.full_captures.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(image)
+        }
+        fn capture_roster(&self, _: &str) -> Result<IdentifiedRoster, SurfaceError> {
+            Ok(self.image.lock().unwrap().roster.clone())
+        }
+        fn subscribe(
+            &self,
+            _: SessionTarget,
+            _: Vec<Selector>,
+        ) -> Result<SurfaceSubscription, SurfaceError> {
+            Err(SurfaceError::UnknownReader)
+        }
+        fn register_routes(
+            &self,
+            _: Vec<(RouteDescriptor, Arc<dyn RouteProvider>)>,
+        ) -> Result<RegistrationLease, RegistrationError> {
+            Err(RegistrationError::UnknownRequester)
+        }
+    }
+
+    struct StubAdapter {
+        decodes: AtomicUsize,
+        derived: AtomicU64,
+    }
+
+    struct StubView {
+        score: i128,
+        revision: u64,
+    }
+
+    impl Projection<Filter, Bytes> for StubAdapter {
+        fn selectors(&self) -> Vec<Selector> {
+            vec![Selector {
+                ns: "vosu.osu".into(),
+                pointer: "/play/score".into(),
+            }]
+        }
+        fn demand_selectors(&self, _: &[Filter]) -> Vec<Selector> {
+            self.selectors()
+        }
+        fn decode(&self, capture: CapturedSelection) -> Result<Arc<View>, ProjectionError> {
+            self.decodes.fetch_add(1, Ordering::SeqCst);
+            let score = match capture.values.first().and_then(|e| e.value.as_ref()) {
+                Some(CborValue::Integer(value)) => i128::from(*value),
+                _ => -1,
+            };
+            Ok(Arc::new(StubView {
+                score,
+                revision: self.revision(),
+            }))
+        }
+        fn revision(&self) -> u64 {
+            self.derived.load(Ordering::SeqCst)
+        }
+    }
+
+    impl ProjectionView<Filter, Bytes> for StubView {
+        fn revision(&self) -> u64 {
+            self.revision
+        }
+        fn encode(&self, _: &[Filter]) -> Result<Bytes, String> {
+            Ok(Bytes::from(format!("{{\"score\":{}}}", self.score)))
+        }
+    }
+
+    fn sample_image(score: i64, revision: u64) -> CapturedSelection {
+        let session = IdentifiedSession {
+            session: "s1".into(),
+            generation: 1,
+            owner: "vosu.osu".into(),
+            owner_instance: 1,
+            game: "osu".into(),
+            variant: "stable".into(),
+            foreground: Some(true),
+        };
+        CapturedSelection {
+            session: Some(session.clone()),
+            focus_revision: 1,
+            roster: IdentifiedRoster {
+                revision: 1,
+                sessions: Arc::from([session]),
+            },
+            revision,
+            namespace_revisions: Arc::from([("vosu.osu".to_owned(), revision)]),
+            values: Arc::from([StateEntry {
+                ns: "vosu.osu".into(),
+                pointer: "/play/score".into(),
+                value: Some(CborValue::Integer(score.into())),
+                error: None,
+            }]),
+        }
+    }
+
+    #[test]
+    fn metadata_probe_avoids_full_capture_when_unchanged_and_tracks_irrelevant_revisions() {
+        let requester = ProbeRequester::new(sample_image(10, 1), true);
+        let adapter = Arc::new(StubAdapter {
+            decodes: AtomicUsize::new(0),
+            derived: AtomicU64::new(0),
+        });
+        let provider = BusStateProvider::new(
+            Schema::V2,
+            requester.clone(),
+            adapter.clone(),
+            Duration::from_secs(1),
+        );
+
+        let first = provider.snapshot().unwrap();
+        assert_eq!(requester.full_captures.load(Ordering::SeqCst), 1);
+        assert_eq!(requester.probe_captures.load(Ordering::SeqCst), 0);
+        assert_eq!(adapter.decodes.load(Ordering::SeqCst), 1);
+
+        // Unchanged metadata hits the probe fast path without a full capture.
+        let second = provider.snapshot().unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(requester.full_captures.load(Ordering::SeqCst), 1);
+        assert_eq!(requester.probe_captures.load(Ordering::SeqCst), 1);
+
+        // A revision bump whose selected values are unchanged re-checks once,
+        // keeps the existing snapshot, and caches the new checked revision.
+        requester.image.lock().unwrap().revision = 2;
+        let third = provider.snapshot().unwrap();
+        assert!(Arc::ptr_eq(&first, &third));
+        assert_eq!(requester.full_captures.load(Ordering::SeqCst), 2);
+        assert_eq!(requester.probe_captures.load(Ordering::SeqCst), 2);
+        assert_eq!(adapter.decodes.load(Ordering::SeqCst), 1);
+
+        let fourth = provider.snapshot().unwrap();
+        assert!(Arc::ptr_eq(&first, &fourth));
+        assert_eq!(requester.full_captures.load(Ordering::SeqCst), 2);
+        assert_eq!(requester.probe_captures.load(Ordering::SeqCst), 3);
+
+        // A real value change or derived revision change refreshes the snapshot.
+        *requester.image.lock().unwrap() = sample_image(20, 3);
+        let fifth = provider.snapshot().unwrap();
+        assert_eq!(fifth.generation(), first.generation() + 1);
+        assert_eq!(fifth.encode_unfiltered().unwrap(), r#"{"score":20}"#);
+        assert_eq!(requester.full_captures.load(Ordering::SeqCst), 3);
+        assert_eq!(adapter.decodes.load(Ordering::SeqCst), 2);
+
+        adapter.derived.store(1, Ordering::SeqCst);
+        let sixth = provider.snapshot().unwrap();
+        assert_eq!(sixth.generation(), fifth.generation() + 1);
+        assert_eq!(requester.full_captures.load(Ordering::SeqCst), 4);
+        assert_eq!(adapter.decodes.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn probe_fallback_supports_requesters_that_ignore_empty_selectors() {
+        let requester = ProbeRequester::new(sample_image(10, 1), false);
+        let adapter = Arc::new(StubAdapter {
+            decodes: AtomicUsize::new(0),
+            derived: AtomicU64::new(0),
+        });
+        let provider = BusStateProvider::new(
+            Schema::V2,
+            requester.clone(),
+            adapter.clone(),
+            Duration::from_secs(1),
+        );
+
+        let first = provider.snapshot().unwrap();
+        assert_eq!(requester.full_captures.load(Ordering::SeqCst), 1);
+        assert_eq!(requester.probe_captures.load(Ordering::SeqCst), 0);
+
+        // Mutate the value without changing revision: because the mock ignored
+        // `&[]` and returned values, `same_inputs` runs directly in one call.
+        *requester.image.lock().unwrap() = sample_image(99, 1);
+        let second = provider.snapshot().unwrap();
+        assert_eq!(requester.full_captures.load(Ordering::SeqCst), 1);
+        assert_eq!(requester.probe_captures.load(Ordering::SeqCst), 1);
+        assert_eq!(second.generation(), first.generation() + 1);
+        assert_eq!(second.encode_unfiltered().unwrap(), r#"{"score":99}"#);
     }
 }
