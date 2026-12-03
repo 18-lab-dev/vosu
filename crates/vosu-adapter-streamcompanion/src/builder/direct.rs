@@ -76,8 +76,7 @@ fn write_f64_cbor_array(out: &mut Vec<u8>, items: &[CborValue], ptr: &str) -> Re
         };
         for val in vals {
             let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
-            slot[0] = b',';
-            pos += 1 + buf.format_json_fixed((&mut slot[1..]).try_into().unwrap(), val);
+            pos += buf.format_comma_json_fixed(slot, val);
         }
     }
     for item in chunks.remainder() {
@@ -90,8 +89,7 @@ fn write_f64_cbor_array(out: &mut Vec<u8>, items: &[CborValue], ptr: &str) -> Re
             other => as_f64(other, ptr)?,
         };
         let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
-        slot[0] = b',';
-        pos += 1 + buf.format_json_fixed((&mut slot[1..]).try_into().unwrap(), val);
+        pos += buf.format_comma_json_fixed(slot, val);
     }
     stage[pos] = b']';
     pos += 1;

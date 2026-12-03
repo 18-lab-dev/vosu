@@ -167,6 +167,11 @@ pub(super) fn filter_field(filter: &Filter) -> &str {
 pub(super) fn in_filter_order(filters: &[Filter]) -> bool {
     match filters {
         [] | [_] => true,
+        [a, b] => {
+            let fa = filter_field(a);
+            let fb = filter_field(b);
+            fa != fb && javascript_array_index(fa).is_none() && javascript_array_index(fb).is_none()
+        }
         _ if filters.len() > IN_ORDER_FILTERS => false,
         _ => filters.iter().enumerate().all(|(position, filter)| {
             let field = filter_field(filter);

@@ -12,8 +12,8 @@ mod value;
 
 pub use crate::impl_project_struct;
 pub use direct::{
-    Project, ProjectMode, project_to_bytes, write_js_entries, write_member_value,
-    write_project_filters, write_projected_value,
+    Project, ProjectMode, project_to_bytes, write_js_entries, write_member_literal,
+    write_project_filters, write_projected_literal, write_projected_value,
 };
 use selection::{Account, SelectedKey, serialize_accounted};
 pub use selection::{Selected, Selection, serialize_selected};

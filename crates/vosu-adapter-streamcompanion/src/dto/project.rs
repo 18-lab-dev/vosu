@@ -1,6 +1,4 @@
 //! Direct zero-Serde O(|filter|) [`Project`] implementations for streamCompanion DTOs.
-use std::io;
-
 use indexmap::IndexMap;
 use vosu_adapter_support::filtered::{
     Project, ProjectMode, impl_project_struct, write_js_entries, write_projected_value,
@@ -11,8 +9,8 @@ use super::*;
 struct StrainsMap<'a>(&'a IndexMap<String, f64>);
 
 impl Project for StrainsMap<'_> {
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        write_js_entries(out, self.0.iter())
+    fn write_whole(&self, out: &mut Vec<u8>) {
+        write_js_entries(out, self.0.iter());
     }
 
     #[inline]
@@ -27,11 +25,10 @@ impl Project for StrainsMap<'_> {
         key: &str,
         mode: ProjectMode<'_>,
         written: &mut bool,
-    ) -> io::Result<()> {
+    ) {
         if let Some(value) = self.0.get(key) {
-            write_projected_value(out, key, value, mode, written)?;
+            write_projected_value(out, key, value, mode, written);
         }
-        Ok(())
     }
 }
 

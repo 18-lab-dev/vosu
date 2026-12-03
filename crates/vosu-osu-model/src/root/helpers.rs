@@ -198,6 +198,70 @@ pub fn push_js_json_number(output: &mut Vec<u8>, value: f64) {
     buf.push_json(output, value);
 }
 
+const fn build_comma_int_tables() -> ([u32; 200], [u8; 200]) {
+    let mut bytes = [0_u32; 200];
+    let mut lens = [0_u8; 200];
+    let mut n = 0_usize;
+    while n < 100 {
+        let d0 = b'0' + (n / 10) as u8;
+        let d1 = b'0' + (n % 10) as u8;
+        if n < 10 {
+            bytes[n] = u32::from_le_bytes([b',', d1, 0, 0]);
+            lens[n] = 2;
+            bytes[100 + n] = u32::from_le_bytes([b',', b'-', d1, 0]);
+            lens[100 + n] = 3;
+        } else {
+            bytes[n] = u32::from_le_bytes([b',', d0, d1, 0]);
+            lens[n] = 3;
+            bytes[100 + n] = u32::from_le_bytes([b',', b'-', d0, d1]);
+            lens[100 + n] = 4;
+        }
+        n += 1;
+    }
+    (bytes, lens)
+}
+
+const COMMA_INT_TABLES: ([u32; 200], [u8; 200]) = build_comma_int_tables();
+
+/// Packed fractional bytes for `k / 8` (`k in 0..8`): low 32 bits hold the
+/// little-endian ASCII suffix, high 32 bits hold its byte length.
+const DYADIC_FRAC_PACKED: [u64; 8] = [
+    0,
+    (u32::from_le_bytes(*b".125") as u64) | (4_u64 << 32),
+    (u32::from_le_bytes(*b".25\0") as u64) | (3_u64 << 32),
+    (u32::from_le_bytes(*b".375") as u64) | (4_u64 << 32),
+    (u32::from_le_bytes(*b".5\0\0") as u64) | (2_u64 << 32),
+    (u32::from_le_bytes(*b".625") as u64) | (4_u64 << 32),
+    (u32::from_le_bytes(*b".75\0") as u64) | (3_u64 << 32),
+    (u32::from_le_bytes(*b".875") as u64) | (4_u64 << 32),
+];
+
+impl super::mods::JsNumberBuffer {
+    /// Formats `","` followed by `value` as `JSON.stringify` does into `dst`,
+    /// packing common `|x| < 100` dyadic `k / 8` values into a single 64-bit store.
+    #[inline]
+    pub fn format_comma_json_fixed(&mut self, dst: &mut [u8; 33], value: f64) -> usize {
+        let abs = value.abs();
+        if abs < 100.0 {
+            let scaled8 = abs * 8.0;
+            let m = scaled8 as u64;
+            if m < 800 && m as f64 == scaled8 {
+                let int_part = (m >> 3) as usize;
+                let frac = (m & 7) as usize;
+                let idx = usize::from(value < 0.0) * 100 + int_part;
+                let int_bytes = u64::from(COMMA_INT_TABLES.0[idx]);
+                let int_len = usize::from(COMMA_INT_TABLES.1[idx]);
+                let frac_entry = DYADIC_FRAC_PACKED[frac];
+                let word = int_bytes | ((frac_entry & 0xffff_ffff) << (int_len * 8));
+                dst[..8].copy_from_slice(&word.to_le_bytes());
+                return int_len + (frac_entry >> 32) as usize;
+            }
+        }
+        dst[0] = b',';
+        1 + self.format_json_fixed((&mut dst[1..]).try_into().unwrap(), value)
+    }
+}
+
 /// Appends a JSON array of `f64` values as `JSON.stringify` does into `output`,
 /// staging through an L1 stack buffer and reusing a single `zmij::Buffer`.
 pub fn push_js_json_f64_array(output: &mut Vec<u8>, values: &[f64]) {
@@ -219,8 +283,7 @@ pub fn push_js_json_f64_array(output: &mut Vec<u8>, values: &[f64]) {
         }
         for &value in chunk {
             let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
-            slot[0] = b',';
-            pos += 1 + buf.format_json_fixed((&mut slot[1..]).try_into().unwrap(), value);
+            pos += buf.format_comma_json_fixed(slot, value);
         }
     }
     for &value in chunks.remainder() {
@@ -229,8 +292,7 @@ pub fn push_js_json_f64_array(output: &mut Vec<u8>, values: &[f64]) {
             pos = 0;
         }
         let slot: &mut [u8; 33] = (&mut stage[pos..pos + 33]).try_into().unwrap();
-        slot[0] = b',';
-        pos += 1 + buf.format_json_fixed((&mut slot[1..]).try_into().unwrap(), value);
+        pos += buf.format_comma_json_fixed(slot, value);
     }
     stage[pos] = b']';
     pos += 1;

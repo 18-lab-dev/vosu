@@ -1,6 +1,4 @@
 //! Direct zero-Serde O(|filter|) [`Project`] implementations for upstream v2 DTOs.
-use std::io;
-
 use vosu_adapter_support::filtered::{Project, ProjectMode, impl_project_struct};
 
 use super::*;
@@ -165,7 +163,7 @@ impl_project_struct!(LazerHits, |s| {
 });
 
 impl Project for PlayHits {
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_whole(&self, out: &mut Vec<u8>) {
         match self {
             PlayHits::Normal(h) => h.write_whole(out),
             PlayHits::Lazer(h) => h.write_whole(out),
@@ -185,7 +183,7 @@ impl Project for PlayHits {
         key: &str,
         mode: ProjectMode<'_>,
         written: &mut bool,
-    ) -> io::Result<()> {
+    ) {
         match self {
             PlayHits::Normal(h) => h.write_projected(out, key, mode, written),
             PlayHits::Lazer(h) => h.write_projected(out, key, mode, written),
@@ -363,7 +361,7 @@ impl_project_struct!(LazerTourneyChatMessage, |s| {
 });
 
 impl Project for TourneyChatMessage {
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_whole(&self, out: &mut Vec<u8>) {
         match self {
             TourneyChatMessage::Stable(m) => m.write_whole(out),
             TourneyChatMessage::Lazer(m) => m.write_whole(out),
@@ -383,7 +381,7 @@ impl Project for TourneyChatMessage {
         key: &str,
         mode: ProjectMode<'_>,
         written: &mut bool,
-    ) -> io::Result<()> {
+    ) {
         match self {
             TourneyChatMessage::Stable(m) => m.write_projected(out, key, mode, written),
             TourneyChatMessage::Lazer(m) => m.write_projected(out, key, mode, written),
@@ -393,12 +391,11 @@ impl Project for TourneyChatMessage {
 
 impl Project for TourneyTeam {
     #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_whole(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(match self {
             TourneyTeam::Left => b"\"left\"",
             TourneyTeam::Right => b"\"right\"",
         });
-        Ok(())
     }
     #[inline]
     fn has_projected(&self, key: &str, nested: bool) -> bool {
@@ -415,12 +412,12 @@ impl Project for TourneyTeam {
         key: &str,
         mode: ProjectMode<'_>,
         written: &mut bool,
-    ) -> io::Result<()> {
+    ) {
         let s = match self {
             TourneyTeam::Left => "left",
             TourneyTeam::Right => "right",
         };
-        s.write_projected(out, key, mode, written)
+        s.write_projected(out, key, mode, written);
     }
 }
 

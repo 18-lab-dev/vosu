@@ -417,7 +417,7 @@ fn direct_project_matches_shared_document_across_full_response() {
     ];
     for filters in &filter_sets {
         let expected = SharedDocument::new(&response).encode(filters).unwrap();
-        let actual = project_to_bytes(&response, filters).unwrap();
+        let actual = project_to_bytes(&response, filters);
         assert_eq!(actual, expected);
     }
 }

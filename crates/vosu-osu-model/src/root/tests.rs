@@ -644,6 +644,18 @@ fn fast_js_number_and_array_match_general_ecma_across_edges_and_sweep() {
         assert_eq!(actual, expected, "len={len}");
     }
 
+    // Exhaustive check of packed 64-bit-store dyadic fast path across all [-100, 100] k/8 values.
+    let mut js_buf = JsNumberBuffer::new();
+    let mut slot = [0_u8; 33];
+    for k in -801_i64..=801 {
+        let v = (k as f64) * 0.125;
+        let len = js_buf.format_comma_json_fixed(&mut slot, v);
+        let expected = format!(",{}", js_json_number(v));
+        assert_eq!(&slot[..len], expected.as_bytes(), "k={k}, v={v:?}");
+    }
+    let len = js_buf.format_comma_json_fixed(&mut slot, -0.0);
+    assert_eq!(&slot[..len], b",0");
+
     let mut int_buf = [0_u8; 20];
     for n in [
         i64::MIN,

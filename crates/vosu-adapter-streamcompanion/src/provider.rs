@@ -290,7 +290,9 @@ impl ProjectionView<Filter, Bytes> for Snapshot {
             let view = View::decode(self.capture.clone()).map_err(|e| e.to_string())?;
             crate::build(&view, chart).map_err(|e| e.to_string())
         });
-        project_to_bytes(response.as_ref().map_err(Clone::clone)?, filters)
-            .map_err(|e| e.to_string())
+        Ok(project_to_bytes(
+            response.as_ref().map_err(Clone::clone)?,
+            filters,
+        ))
     }
 }

@@ -59,8 +59,10 @@ impl ProjectionView<Filter, Bytes> for RegularSnapshot {
             let response = self.response.get_or_init(|| {
                 crate::regular::decode_response_only(&self.capture).map_err(|e| e.to_string())
             });
-            project_to_bytes(response.as_ref().map_err(Clone::clone)?, filters)
-                .map_err(|e| e.to_string())
+            Ok(project_to_bytes(
+                response.as_ref().map_err(Clone::clone)?,
+                filters,
+            ))
         }
     }
 }
@@ -69,7 +71,7 @@ impl ProjectionView<Filter, Bytes> for crate::regular::View {
         if filters.is_empty() {
             crate::regular::encode(self).map_err(|e| e.to_string())
         } else {
-            project_to_bytes(self.response(), filters).map_err(|e| e.to_string())
+            Ok(project_to_bytes(self.response(), filters))
         }
     }
 }
@@ -127,8 +129,10 @@ impl ProjectionView<Filter, Bytes> for PreciseSnapshot {
             let response = self.response.get_or_init(|| {
                 crate::precise::decode_response_only(&self.capture).map_err(|e| e.to_string())
             });
-            project_to_bytes(response.as_ref().map_err(Clone::clone)?, filters)
-                .map_err(|e| e.to_string())
+            Ok(project_to_bytes(
+                response.as_ref().map_err(Clone::clone)?,
+                filters,
+            ))
         }
     }
 }
@@ -137,7 +141,7 @@ impl ProjectionView<Filter, Bytes> for crate::precise::View {
         if filters.is_empty() {
             crate::precise::encode(self).map_err(|e| e.to_string())
         } else {
-            project_to_bytes(self.response(), filters).map_err(|e| e.to_string())
+            Ok(project_to_bytes(self.response(), filters))
         }
     }
 }

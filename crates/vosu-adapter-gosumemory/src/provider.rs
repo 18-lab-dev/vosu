@@ -64,8 +64,10 @@ impl ProjectionView<Filter, Bytes> for Snapshot {
                     .map_err(|e| e.to_string())?;
                 crate::build(&view).map_err(|e| e.to_string())
             });
-            project_to_bytes(response.as_ref().map_err(Clone::clone)?, filters)
-                .map_err(|e| e.to_string())
+            Ok(project_to_bytes(
+                response.as_ref().map_err(Clone::clone)?,
+                filters,
+            ))
         }
     }
 }

@@ -2,7 +2,7 @@
 //! into JSON bytes, preserving exact JavaScript property lookup, key ordering,
 //! null omission, nonfinite float handling, and UTF-16 string indexing.
 
-use std::{borrow::Cow, io, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 use bytes::Bytes;
 use vosu_osu_model::{
@@ -30,12 +30,12 @@ pub trait Project {
     }
 
     /// Writes the full JSON representation of `self` in JS property order.
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()>;
+    fn write_whole(&self, out: &mut Vec<u8>);
 
     /// Writes a slice of `Self` as a JSON array; overridden by `f64` to use the
     /// batched stack-staged number array writer.
     #[inline]
-    fn write_slice_whole(slice: &[Self], out: &mut Vec<u8>) -> io::Result<()>
+    fn write_slice_whole(slice: &[Self], out: &mut Vec<u8>)
     where
         Self: Sized,
     {
@@ -44,10 +44,9 @@ pub trait Project {
             if index != 0 {
                 out.push(b',');
             }
-            item.write_whole(out)?;
+            item.write_whole(out);
         }
         out.push(b']');
-        Ok(())
     }
 
     /// Returns `true` if `key` resolves on `self` (and for `nested`, is not JS `null`).
@@ -65,38 +64,35 @@ pub trait Project {
         _key: &str,
         _mode: ProjectMode<'_>,
         _written: &mut bool,
-    ) -> io::Result<()> {
-        Ok(())
+    ) {
     }
 }
 
-/// Writes one resolved member (`key`: `value`) inside `write_whole`.
+/// Writes one resolved struct member using compile-time static JSON key prefixes.
 #[inline]
-pub fn write_member_value<T: Project + ?Sized>(
+pub fn write_member_literal<T: Project + ?Sized>(
     out: &mut Vec<u8>,
-    key: &str,
+    prefix_first: &'static [u8],
+    prefix_next: &'static [u8],
     value: &T,
     written: &mut bool,
-) -> io::Result<()> {
-    if *written {
-        out.push(b',');
-    }
-    *written = true;
-    write_json_str(out, key);
-    out.push(b':');
-    value.write_whole(out)
+) {
+    let prefix = if *written {
+        prefix_next
+    } else {
+        *written = true;
+        prefix_first
+    };
+    out.extend_from_slice(prefix);
+    value.write_whole(out);
 }
 
 /// Projects `document` through `filters` directly into `Bytes`.
 #[inline]
-pub fn project_to_bytes<T: Project + ?Sized>(
-    document: &T,
-    filters: &[Filter],
-) -> Result<Bytes, serde_json::Error> {
+pub fn project_to_bytes<T: Project + ?Sized>(document: &T, filters: &[Filter]) -> Bytes {
     let mut out = Vec::with_capacity(128);
-    write_project_filters(&mut out, document, filters)
-        .map_err(<serde_json::Error as serde::ser::Error>::custom)?;
-    Ok(Bytes::from(out))
+    write_project_filters(&mut out, document, filters);
+    Bytes::from(out)
 }
 
 /// Writes `value` projected through `filters` as a JSON object into `out`.
@@ -105,24 +101,21 @@ pub fn write_project_filters<T: Project + ?Sized>(
     out: &mut Vec<u8>,
     value: &T,
     filters: &[Filter],
-) -> io::Result<()> {
+) {
     if in_filter_order(filters) {
         out.push(b'{');
         let mut written = false;
         for filter in filters {
-            match filter {
-                Filter::Field(field) => {
-                    value.write_projected(out, field, ProjectMode::Whole, &mut written)?;
-                }
-                Filter::Nested { field, keys } => {
-                    value.write_projected(out, field, ProjectMode::Nested(keys), &mut written)?;
-                }
-            }
+            let (field, mode) = match filter {
+                Filter::Field(field) => (field.as_str(), ProjectMode::Whole),
+                Filter::Nested { field, keys } => (field.as_str(), ProjectMode::Nested(keys)),
+            };
+            value.write_projected(out, field, mode, &mut written);
         }
         out.push(b'}');
-        return Ok(());
+        return;
     }
-    write_project_filters_general(out, value, filters)
+    write_project_filters_general(out, value, filters);
 }
 
 #[cold]
@@ -131,7 +124,7 @@ fn write_project_filters_general<T: Project + ?Sized>(
     out: &mut Vec<u8>,
     value: &T,
     filters: &[Filter],
-) -> io::Result<()> {
+) {
     let mut entries: Vec<(&str, ProjectMode<'_>)> = Vec::with_capacity(filters.len());
     for filter in filters {
         let (field, mode, nested) = match filter {
@@ -168,7 +161,7 @@ fn write_project_filters_general<T: Project + ?Sized>(
                 .min_by_key(|(order, _)| *order)
                 .expect("a counted index key remains");
             previous = Some(order);
-            value.write_projected(out, field, mode, &mut written)?;
+            value.write_projected(out, field, mode, &mut written);
         }
     } else {
         let mut indices: Vec<_> = entries
@@ -179,20 +172,100 @@ fn write_project_filters_general<T: Project + ?Sized>(
             .collect();
         indices.sort_by_key(|&(idx, _, _)| idx);
         for (_, field, mode) in indices {
-            value.write_projected(out, field, mode, &mut written)?;
+            value.write_projected(out, field, mode, &mut written);
         }
     }
     for &(field, mode) in &entries {
         if index_count == 0 || javascript_array_index(field).is_none() {
-            value.write_projected(out, field, mode, &mut written)?;
+            value.write_projected(out, field, mode, &mut written);
         }
     }
     out.push(b'}');
-    Ok(())
 }
 
-/// Emits one resolved property (`key`: `value`) under `mode`, handling comma
-/// separation and `Nested` null omission.
+/// Emits one resolved struct property using compile-time static key prefixes
+/// (no escape scanning), handling comma separation and `Nested` null omission.
+#[inline]
+pub fn write_projected_literal<T: Project + ?Sized>(
+    out: &mut Vec<u8>,
+    prefix_first: &'static [u8],
+    prefix_next: &'static [u8],
+    value: &T,
+    mode: ProjectMode<'_>,
+    written: &mut bool,
+) {
+    match mode {
+        ProjectMode::Whole => {
+            let prefix = if *written {
+                prefix_next
+            } else {
+                *written = true;
+                prefix_first
+            };
+            out.extend_from_slice(prefix);
+            value.write_whole(out);
+        }
+        ProjectMode::Nested(keys) => {
+            if value.is_js_null() {
+                return;
+            }
+            let prefix = if *written {
+                prefix_next
+            } else {
+                *written = true;
+                prefix_first
+            };
+            out.extend_from_slice(prefix);
+            write_project_filters(out, value, keys);
+        }
+    }
+}
+
+/// Emits one resolved property whose `key` is already known to be plain ASCII
+/// needing no JSON escaping (e.g., canonical array indices).
+#[inline]
+fn write_projected_ascii_key<T: Project + ?Sized>(
+    out: &mut Vec<u8>,
+    key: &str,
+    value: &T,
+    mode: ProjectMode<'_>,
+    written: &mut bool,
+) {
+    match mode {
+        ProjectMode::Whole => {
+            let raw = key.as_bytes();
+            out.reserve(raw.len() + 4);
+            if *written {
+                out.push(b',');
+            } else {
+                *written = true;
+            }
+            out.push(b'"');
+            out.extend_from_slice(raw);
+            out.extend_from_slice(b"\":");
+            value.write_whole(out);
+        }
+        ProjectMode::Nested(keys) => {
+            if value.is_js_null() {
+                return;
+            }
+            let raw = key.as_bytes();
+            out.reserve(raw.len() + 4);
+            if *written {
+                out.push(b',');
+            } else {
+                *written = true;
+            }
+            out.push(b'"');
+            out.extend_from_slice(raw);
+            out.extend_from_slice(b"\":");
+            write_project_filters(out, value, keys);
+        }
+    }
+}
+
+/// Emits one resolved dynamic property (`key`: `value`) under `mode`, handling
+/// full JSON key escaping, comma separation, and `Nested` null omission.
 #[inline]
 pub fn write_projected_value<T: Project + ?Sized>(
     out: &mut Vec<u8>,
@@ -200,35 +273,37 @@ pub fn write_projected_value<T: Project + ?Sized>(
     value: &T,
     mode: ProjectMode<'_>,
     written: &mut bool,
-) -> io::Result<()> {
+) {
     match mode {
         ProjectMode::Whole => {
             if *written {
                 out.push(b',');
+            } else {
+                *written = true;
             }
-            *written = true;
             write_json_str(out, key);
             out.push(b':');
-            value.write_whole(out)
+            value.write_whole(out);
         }
         ProjectMode::Nested(keys) => {
             if value.is_js_null() {
-                return Ok(());
+                return;
             }
             if *written {
                 out.push(b',');
+            } else {
+                *written = true;
             }
-            *written = true;
             write_json_str(out, key);
             out.push(b':');
-            write_project_filters(out, value, keys)
+            write_project_filters(out, value, keys);
         }
     }
 }
 
 /// Writes an arbitrary string-keyed map in JavaScript property order
 /// (canonical array-index keys ascending, then remaining keys in insertion order).
-pub fn write_js_entries<'a, K, V, I>(out: &mut Vec<u8>, entries: I) -> io::Result<()>
+pub fn write_js_entries<'a, K, V, I>(out: &mut Vec<u8>, entries: I)
 where
     K: AsRef<str> + 'a,
     V: Project + 'a,
@@ -242,14 +317,15 @@ where
         .count();
     out.push(b'{');
     let mut written = false;
-    let mut emit = |out: &mut Vec<u8>, key: &str, value: &V| -> io::Result<()> {
+    let mut emit = |out: &mut Vec<u8>, key: &str, value: &V| {
         if written {
             out.push(b',');
+        } else {
+            written = true;
         }
-        written = true;
         write_json_str(out, key);
         out.push(b':');
-        value.write_whole(out)
+        value.write_whole(out);
     };
     if index_count <= SCANNED_INDICES {
         let mut previous = None;
@@ -265,7 +341,7 @@ where
                 .min_by_key(|(order, _, _)| *order)
                 .expect("a counted index key remains");
             previous = Some(order);
-            emit(out, key, value)?;
+            emit(out, key, value);
         }
     } else {
         let mut indices: Vec<_> = entries
@@ -275,16 +351,15 @@ where
             .collect();
         indices.sort_by_key(|&(idx, _, _)| idx);
         for (_, key, value) in indices {
-            emit(out, key, value)?;
+            emit(out, key, value);
         }
     }
     for (k, v) in entries {
         if index_count == 0 || javascript_array_index(k.as_ref()).is_none() {
-            emit(out, k.as_ref(), v)?;
+            emit(out, k.as_ref(), v);
         }
     }
     out.push(b'}');
-    Ok(())
 }
 
 /// Implements [`Project`] for a struct in exact Serde wire declaration order.
@@ -292,11 +367,23 @@ where
 #[macro_export]
 macro_rules! impl_project_struct {
     (@write $key:literal, $val:expr, $out:ident, $written:ident) => {
-        $crate::filtered::write_member_value($out, $key, &$val, &mut $written)?;
+        $crate::filtered::write_member_literal(
+            $out,
+            concat!("\"", $key, "\":").as_bytes(),
+            concat!(",\"", $key, "\":").as_bytes(),
+            &$val,
+            &mut $written,
+        );
     };
     (@write opt $key:literal, $val:expr, $out:ident, $written:ident) => {
         if let Some(value) = &$val {
-            $crate::filtered::write_member_value($out, $key, value, &mut $written)?;
+            $crate::filtered::write_member_literal(
+                $out,
+                concat!("\"", $key, "\":").as_bytes(),
+                concat!(",\"", $key, "\":").as_bytes(),
+                value,
+                &mut $written,
+            );
         }
     };
     (@has $val:expr, $nested:ident) => {
@@ -308,19 +395,31 @@ macro_rules! impl_project_struct {
             None => false,
         }
     };
-    (@proj $key:ident, $val:expr, $out:ident, $mode:ident, $written:ident) => {
-        $crate::filtered::write_projected_value($out, $key, &$val, $mode, $written)
+    (@proj $key:literal, $val:expr, $out:ident, $mode:ident, $written:ident) => {
+        $crate::filtered::write_projected_literal(
+            $out,
+            concat!("\"", $key, "\":").as_bytes(),
+            concat!(",\"", $key, "\":").as_bytes(),
+            &$val,
+            $mode,
+            $written,
+        )
     };
-    (@proj opt $key:ident, $val:expr, $out:ident, $mode:ident, $written:ident) => {
+    (@proj opt $key:literal, $val:expr, $out:ident, $mode:ident, $written:ident) => {
         if let Some(value) = &$val {
-            $crate::filtered::write_projected_value($out, $key, value, $mode, $written)
-        } else {
-            Ok(())
+            $crate::filtered::write_projected_literal(
+                $out,
+                concat!("\"", $key, "\":").as_bytes(),
+                concat!(",\"", $key, "\":").as_bytes(),
+                value,
+                $mode,
+                $written,
+            );
         }
     };
     (<$gen:ident : $bound:path> $ty:ty, |$this:ident| { $($($opt:ident)? $key:literal => $val:expr),* $(,)? }) => {
         impl<$gen: $bound> $crate::filtered::Project for $ty {
-            fn write_whole(&self, out: &mut Vec<u8>) -> ::std::io::Result<()> {
+            fn write_whole(&self, out: &mut Vec<u8>) {
                 let $this = self;
                 out.push(b'{');
                 let mut written = false;
@@ -328,10 +427,8 @@ macro_rules! impl_project_struct {
                     $crate::impl_project_struct!(@write $($opt)? $key, $val, out, written);
                 )*
                 out.push(b'}');
-                Ok(())
             }
 
-            #[inline]
             fn has_projected(&self, key: &str, nested: bool) -> bool {
                 let $this = self;
                 match key {
@@ -349,20 +446,20 @@ macro_rules! impl_project_struct {
                 key: &str,
                 mode: $crate::filtered::ProjectMode<'_>,
                 written: &mut bool,
-            ) -> ::std::io::Result<()> {
+            ) {
                 let $this = self;
                 match key {
                     $(
-                        $key => $crate::impl_project_struct!(@proj $($opt)? key, $val, out, mode, written),
+                        $key => $crate::impl_project_struct!(@proj $($opt)? $key, $val, out, mode, written),
                     )*
-                    _ => Ok(()),
+                    _ => {}
                 }
             }
         }
     };
     ($ty:ty, |$this:ident| { $($($opt:ident)? $key:literal => $val:expr),* $(,)? }) => {
         impl $crate::filtered::Project for $ty {
-            fn write_whole(&self, out: &mut Vec<u8>) -> ::std::io::Result<()> {
+            fn write_whole(&self, out: &mut Vec<u8>) {
                 let $this = self;
                 out.push(b'{');
                 let mut written = false;
@@ -370,10 +467,8 @@ macro_rules! impl_project_struct {
                     $crate::impl_project_struct!(@write $($opt)? $key, $val, out, written);
                 )*
                 out.push(b'}');
-                Ok(())
             }
 
-            #[inline]
             fn has_projected(&self, key: &str, nested: bool) -> bool {
                 let $this = self;
                 match key {
@@ -391,13 +486,13 @@ macro_rules! impl_project_struct {
                 key: &str,
                 mode: $crate::filtered::ProjectMode<'_>,
                 written: &mut bool,
-            ) -> ::std::io::Result<()> {
+            ) {
                 let $this = self;
                 match key {
                     $(
-                        $key => $crate::impl_project_struct!(@proj $($opt)? key, $val, out, mode, written),
+                        $key => $crate::impl_project_struct!(@proj $($opt)? $key, $val, out, mode, written),
                     )*
-                    _ => Ok(()),
+                    _ => {}
                 }
             }
         }
@@ -406,15 +501,14 @@ macro_rules! impl_project_struct {
 
 impl Project for bool {
     #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_whole(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(if *self { b"true" } else { b"false" });
-        Ok(())
     }
 }
 
 impl Project for i64 {
     #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_whole(&self, out: &mut Vec<u8>) {
         if (0..10).contains(self) {
             out.push(b'0' + *self as u8);
         } else {
@@ -422,44 +516,55 @@ impl Project for i64 {
             let len = vosu_osu_model::write_i64_to_slice(&mut buf, *self);
             out.extend_from_slice(&buf[..len]);
         }
-        Ok(())
     }
 }
 
 impl Project for usize {
     #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_whole(&self, out: &mut Vec<u8>) {
         write_integer(out, false, *self as u64);
-        Ok(())
     }
 }
 
 impl Project for f64 {
     #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        vosu_osu_model::push_js_json_number(out, *self);
-        Ok(())
+    fn write_whole(&self, out: &mut Vec<u8>) {
+        let v = *self;
+        if (0.0..100.0).contains(&v) {
+            let n = v as u8;
+            if f64::from(n) == v {
+                if n < 10 {
+                    out.push(b'0' + n);
+                } else {
+                    out.extend_from_slice(&[b'0' + (n / 10), b'0' + (n % 10)]);
+                }
+                return;
+            }
+        }
+        vosu_osu_model::push_js_json_number(out, v);
     }
 
     #[inline]
-    fn write_slice_whole(slice: &[Self], out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_slice_whole(slice: &[Self], out: &mut Vec<u8>) {
         vosu_osu_model::push_js_json_f64_array(out, slice);
-        Ok(())
     }
 }
 
 struct Utf16Unit(u16);
 
 impl Project for Utf16Unit {
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_whole(&self, out: &mut Vec<u8>) {
         const HEX: &[u8; 16] = b"0123456789abcdef";
-        out.extend_from_slice(b"\"\\u");
-        out.push(HEX[usize::from(self.0 >> 12)]);
-        out.push(HEX[usize::from((self.0 >> 8) & 0xf)]);
-        out.push(HEX[usize::from((self.0 >> 4) & 0xf)]);
-        out.push(HEX[usize::from(self.0 & 0xf)]);
-        out.push(b'"');
-        Ok(())
+        out.extend_from_slice(&[
+            b'"',
+            b'\\',
+            b'u',
+            HEX[usize::from(self.0 >> 12)],
+            HEX[usize::from((self.0 >> 8) & 0xf)],
+            HEX[usize::from((self.0 >> 4) & 0xf)],
+            HEX[usize::from(self.0 & 0xf)],
+            b'"',
+        ]);
     }
 
     fn has_projected(&self, key: &str, _nested: bool) -> bool {
@@ -472,22 +577,19 @@ impl Project for Utf16Unit {
         key: &str,
         mode: ProjectMode<'_>,
         written: &mut bool,
-    ) -> io::Result<()> {
+    ) {
         if key == "length" {
-            write_projected_value(out, key, &1_usize, mode, written)
+            write_projected_literal(out, b"\"length\":", b",\"length\":", &1_usize, mode, written);
         } else if javascript_array_index(key) == Some(0) {
-            write_projected_value(out, key, self, mode, written)
-        } else {
-            Ok(())
+            write_projected_ascii_key(out, key, self, mode, written);
         }
     }
 }
 
 impl Project for str {
     #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_whole(&self, out: &mut Vec<u8>) {
         write_json_str(out, self);
-        Ok(())
     }
 
     fn has_projected(&self, key: &str, _nested: bool) -> bool {
@@ -510,101 +612,70 @@ impl Project for str {
         key: &str,
         mode: ProjectMode<'_>,
         written: &mut bool,
-    ) -> io::Result<()> {
+    ) {
         if key == "length" {
             let len = if self.is_ascii() {
                 self.len()
             } else {
                 self.encode_utf16().count()
             };
-            return write_projected_value(out, key, &len, mode, written);
+            write_projected_literal(out, b"\"length\":", b",\"length\":", &len, mode, written);
+            return;
         }
         let Some(index) = javascript_array_index(key).and_then(|i| usize::try_from(i).ok()) else {
-            return Ok(());
+            return;
         };
         if self.is_ascii() {
             if let Some(&byte) = self.as_bytes().get(index) {
                 let buf = [byte];
                 let ch = std::str::from_utf8(&buf).expect("ASCII byte is UTF-8");
-                write_projected_value(out, key, ch, mode, written)?;
+                write_projected_ascii_key(out, key, ch, mode, written);
             }
-            return Ok(());
+            return;
         }
         if let Some(unit) = self.encode_utf16().nth(index) {
             if let Some(character) = char::from_u32(u32::from(unit)) {
                 let mut buf = [0_u8; 4];
                 let ch = character.encode_utf8(&mut buf);
-                write_projected_value(out, key, ch, mode, written)?;
+                write_projected_ascii_key(out, key, ch, mode, written);
             } else {
-                write_projected_value(out, key, &Utf16Unit(unit), mode, written)?;
+                write_projected_ascii_key(out, key, &Utf16Unit(unit), mode, written);
             }
         }
-        Ok(())
     }
 }
 
-impl Project for String {
-    #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        self.as_str().write_whole(out)
-    }
-    #[inline]
-    fn has_projected(&self, key: &str, nested: bool) -> bool {
-        self.as_str().has_projected(key, nested)
-    }
-    #[inline]
-    fn write_projected(
-        &self,
-        out: &mut Vec<u8>,
-        key: &str,
-        mode: ProjectMode<'_>,
-        written: &mut bool,
-    ) -> io::Result<()> {
-        self.as_str().write_projected(out, key, mode, written)
-    }
+macro_rules! delegate_str_project {
+    ($ty:ty) => {
+        impl Project for $ty {
+            #[inline]
+            fn write_whole(&self, out: &mut Vec<u8>) {
+                let s: &str = self.as_ref();
+                s.write_whole(out);
+            }
+            #[inline]
+            fn has_projected(&self, key: &str, nested: bool) -> bool {
+                let s: &str = self.as_ref();
+                s.has_projected(key, nested)
+            }
+            #[inline]
+            fn write_projected(
+                &self,
+                out: &mut Vec<u8>,
+                key: &str,
+                mode: ProjectMode<'_>,
+                written: &mut bool,
+            ) {
+                let s: &str = self.as_ref();
+                s.write_projected(out, key, mode, written);
+            }
+        }
+    };
 }
 
-impl Project for Arc<str> {
-    #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        (**self).write_whole(out)
-    }
-    #[inline]
-    fn has_projected(&self, key: &str, nested: bool) -> bool {
-        (**self).has_projected(key, nested)
-    }
-    #[inline]
-    fn write_projected(
-        &self,
-        out: &mut Vec<u8>,
-        key: &str,
-        mode: ProjectMode<'_>,
-        written: &mut bool,
-    ) -> io::Result<()> {
-        (**self).write_projected(out, key, mode, written)
-    }
-}
-
-impl Project for Cow<'_, str> {
-    #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        self.as_ref().write_whole(out)
-    }
-    #[inline]
-    fn has_projected(&self, key: &str, nested: bool) -> bool {
-        self.as_ref().has_projected(key, nested)
-    }
-    #[inline]
-    fn write_projected(
-        &self,
-        out: &mut Vec<u8>,
-        key: &str,
-        mode: ProjectMode<'_>,
-        written: &mut bool,
-    ) -> io::Result<()> {
-        self.as_ref().write_projected(out, key, mode, written)
-    }
-}
+delegate_str_project!(String);
+delegate_str_project!(Arc<str>);
+delegate_str_project!(Cow<'_, str>);
 
 impl<T: Project + ?Sized> Project for &T {
     #[inline]
@@ -612,8 +683,8 @@ impl<T: Project + ?Sized> Project for &T {
         (**self).is_js_null()
     }
     #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        (**self).write_whole(out)
+    fn write_whole(&self, out: &mut Vec<u8>) {
+        (**self).write_whole(out);
     }
     #[inline]
     fn has_projected(&self, key: &str, nested: bool) -> bool {
@@ -626,8 +697,8 @@ impl<T: Project + ?Sized> Project for &T {
         key: &str,
         mode: ProjectMode<'_>,
         written: &mut bool,
-    ) -> io::Result<()> {
-        (**self).write_projected(out, key, mode, written)
+    ) {
+        (**self).write_projected(out, key, mode, written);
     }
 }
 
@@ -637,13 +708,10 @@ impl<T: Project> Project for Option<T> {
         self.as_ref().is_none_or(Project::is_js_null)
     }
     #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_whole(&self, out: &mut Vec<u8>) {
         match self {
             Some(value) => value.write_whole(out),
-            None => {
-                out.extend_from_slice(b"null");
-                Ok(())
-            }
+            None => out.extend_from_slice(b"null"),
         }
     }
     #[inline]
@@ -658,18 +726,17 @@ impl<T: Project> Project for Option<T> {
         key: &str,
         mode: ProjectMode<'_>,
         written: &mut bool,
-    ) -> io::Result<()> {
-        match self {
-            Some(value) => value.write_projected(out, key, mode, written),
-            None => Ok(()),
+    ) {
+        if let Some(value) = self {
+            value.write_projected(out, key, mode, written);
         }
     }
 }
 
 impl<T: Project> Project for [T] {
     #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        T::write_slice_whole(self, out)
+    fn write_whole(&self, out: &mut Vec<u8>) {
+        T::write_slice_whole(self, out);
     }
 
     #[inline]
@@ -690,61 +757,54 @@ impl<T: Project> Project for [T] {
         key: &str,
         mode: ProjectMode<'_>,
         written: &mut bool,
-    ) -> io::Result<()> {
+    ) {
         if key == "length" {
-            return write_projected_value(out, key, &self.len(), mode, written);
+            write_projected_literal(
+                out,
+                b"\"length\":",
+                b",\"length\":",
+                &self.len(),
+                mode,
+                written,
+            );
+            return;
         }
         if let Some(elem) = javascript_array_index(key)
             .and_then(|i| usize::try_from(i).ok())
             .and_then(|i| self.get(i))
         {
-            write_projected_value(out, key, elem, mode, written)?;
+            write_projected_ascii_key(out, key, elem, mode, written);
         }
-        Ok(())
     }
 }
 
-impl<T: Project> Project for Vec<T> {
-    #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        self.as_slice().write_whole(out)
-    }
-    #[inline]
-    fn has_projected(&self, key: &str, nested: bool) -> bool {
-        self.as_slice().has_projected(key, nested)
-    }
-    #[inline]
-    fn write_projected(
-        &self,
-        out: &mut Vec<u8>,
-        key: &str,
-        mode: ProjectMode<'_>,
-        written: &mut bool,
-    ) -> io::Result<()> {
-        self.as_slice().write_projected(out, key, mode, written)
-    }
+macro_rules! delegate_slice_project {
+    ($ty:ty) => {
+        impl<T: Project> Project for $ty {
+            #[inline]
+            fn write_whole(&self, out: &mut Vec<u8>) {
+                (**self).write_whole(out);
+            }
+            #[inline]
+            fn has_projected(&self, key: &str, nested: bool) -> bool {
+                (**self).has_projected(key, nested)
+            }
+            #[inline]
+            fn write_projected(
+                &self,
+                out: &mut Vec<u8>,
+                key: &str,
+                mode: ProjectMode<'_>,
+                written: &mut bool,
+            ) {
+                (**self).write_projected(out, key, mode, written);
+            }
+        }
+    };
 }
 
-impl<T: Project> Project for Arc<[T]> {
-    #[inline]
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        (**self).write_whole(out)
-    }
-    #[inline]
-    fn has_projected(&self, key: &str, nested: bool) -> bool {
-        (**self).has_projected(key, nested)
-    }
-    #[inline]
-    fn write_projected(
-        &self,
-        out: &mut Vec<u8>,
-        key: &str,
-        mode: ProjectMode<'_>,
-        written: &mut bool,
-    ) -> io::Result<()> {
-        (**self).write_projected(out, key, mode, written)
-    }
-}
+delegate_slice_project!(Vec<T>);
+delegate_slice_project!(Arc<[T]>);
 
 impl Project for serde_json::Value {
     #[inline]
@@ -752,23 +812,18 @@ impl Project for serde_json::Value {
         self.is_null()
     }
 
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_whole(&self, out: &mut Vec<u8>) {
         match self {
-            serde_json::Value::Null => {
-                out.extend_from_slice(b"null");
-                Ok(())
-            }
+            serde_json::Value::Null => out.extend_from_slice(b"null"),
             serde_json::Value::Bool(v) => v.write_whole(out),
             serde_json::Value::Number(n) => {
                 if let Some(v) = n.as_i64() {
-                    v.write_whole(out)
+                    v.write_whole(out);
                 } else if let Some(v) = n.as_u64() {
                     write_integer(out, false, v);
-                    Ok(())
                 } else {
                     let v = n.as_f64().expect("JSON number");
                     vosu_osu_model::push_js_json_number(out, v);
-                    Ok(())
                 }
             }
             serde_json::Value::String(s) => s.write_whole(out),
@@ -794,19 +849,18 @@ impl Project for serde_json::Value {
         key: &str,
         mode: ProjectMode<'_>,
         written: &mut bool,
-    ) -> io::Result<()> {
+    ) {
         match self {
             serde_json::Value::String(s) => s.write_projected(out, key, mode, written),
             serde_json::Value::Array(items) => {
-                items.as_slice().write_projected(out, key, mode, written)
+                items.as_slice().write_projected(out, key, mode, written);
             }
             serde_json::Value::Object(map) => {
                 if let Some(value) = map.get(key) {
-                    write_projected_value(out, key, value, mode, written)?;
+                    write_projected_value(out, key, value, mode, written);
                 }
-                Ok(())
             }
-            _ => Ok(()),
+            _ => {}
         }
     }
 }
@@ -814,12 +868,12 @@ impl Project for serde_json::Value {
 struct ModSettings<'a>(&'a Mod);
 
 impl Project for ModSettings<'_> {
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_whole(&self, out: &mut Vec<u8>) {
         let Some(settings) = &self.0.settings else {
             out.extend_from_slice(b"null");
-            return Ok(());
+            return;
         };
-        write_js_entries(out, settings.iter())
+        write_js_entries(out, settings.iter());
     }
 
     fn has_projected(&self, key: &str, nested: bool) -> bool {
@@ -836,24 +890,22 @@ impl Project for ModSettings<'_> {
         key: &str,
         mode: ProjectMode<'_>,
         written: &mut bool,
-    ) -> io::Result<()> {
+    ) {
         if let Some(value) = self.0.settings.as_ref().and_then(|map| map.get(key)) {
-            write_projected_value(out, key, value, mode, written)?;
+            write_projected_value(out, key, value, mode, written);
         }
-        Ok(())
     }
 }
 
 impl Project for Mod {
-    fn write_whole(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    fn write_whole(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(b"{\"acronym\":");
         write_json_str(out, &self.acronym);
         if self.settings.is_some() {
             out.extend_from_slice(b",\"settings\":");
-            ModSettings(self).write_whole(out)?;
+            ModSettings(self).write_whole(out);
         }
         out.push(b'}');
-        Ok(())
     }
 
     fn has_projected(&self, key: &str, _nested: bool) -> bool {
@@ -870,13 +922,25 @@ impl Project for Mod {
         key: &str,
         mode: ProjectMode<'_>,
         written: &mut bool,
-    ) -> io::Result<()> {
+    ) {
         match key {
-            "acronym" => write_projected_value(out, key, &self.acronym, mode, written),
-            "settings" if self.settings.is_some() => {
-                write_projected_value(out, key, &ModSettings(self), mode, written)
-            }
-            _ => Ok(()),
+            "acronym" => write_projected_literal(
+                out,
+                b"\"acronym\":",
+                b",\"acronym\":",
+                &self.acronym,
+                mode,
+                written,
+            ),
+            "settings" if self.settings.is_some() => write_projected_literal(
+                out,
+                b"\"settings\":",
+                b",\"settings\":",
+                &ModSettings(self),
+                mode,
+                written,
+            ),
+            _ => {}
         }
     }
 }

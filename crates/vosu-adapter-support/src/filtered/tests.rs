@@ -192,7 +192,7 @@ fn direct_project_matches_shared_document_on_edge_cases() {
     ];
     for filters in &filter_sets {
         let expected = SharedDocument::new(&doc).encode(filters).unwrap();
-        let actual = project_to_bytes(&doc, filters).unwrap();
+        let actual = project_to_bytes(&doc, filters);
         assert_eq!(actual, expected, "filters={filters:?}");
     }
 }
