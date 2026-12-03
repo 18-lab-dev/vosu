@@ -581,84 +581,82 @@ impl StateBundle {
         None
     }
 
-    fn finish_regular_calculation<'a>(
-        &'a mut self,
-        snapshot: &'a RawRegularSnapshot,
+    async fn finish_regular_calculation(
+        &mut self,
+        snapshot: &RawRegularSnapshot,
         pending: PendingRegularCalculation,
-    ) -> RegularCalculationFuture<'a> {
-        Box::pin(async move {
-            let PendingRegularCalculation {
-                status,
-                mode: calculation_mode,
-                mods: calculation_mods,
-                key,
-                entry,
-            } = pending;
-            let (current, future) = self.start_calculation(
-                snapshot,
-                status,
-                calculation_mode,
-                &calculation_mods,
-                &key,
-                entry,
-            );
-            let mut current_is_reusable = true;
-            match future.await {
-                Ok(result) => {
-                    let outcome = self.apply_calculation(result, &key, &calculation_mods);
-                    if outcome != CalculationApplyOutcome::Mismatched {
-                        current_is_reusable = !matches!(
-                            outcome,
-                            CalculationApplyOutcome::Applied
-                                | CalculationApplyOutcome::AppliedRetryable
+    ) -> Result<Option<Arc<StateBundleSnapshot>>, StateWorkerError> {
+        let PendingRegularCalculation {
+            status,
+            mode: calculation_mode,
+            mods: calculation_mods,
+            key,
+            entry,
+        } = pending;
+        let (current, future) = self.start_calculation(
+            snapshot,
+            status,
+            calculation_mode,
+            &calculation_mods,
+            &key,
+            entry,
+        );
+        let mut current_is_reusable = true;
+        match future.await {
+            Ok(result) => {
+                let outcome = self.apply_calculation(result, &key, &calculation_mods);
+                if outcome != CalculationApplyOutcome::Mismatched {
+                    current_is_reusable = !matches!(
+                        outcome,
+                        CalculationApplyOutcome::Applied
+                            | CalculationApplyOutcome::AppliedRetryable
+                    );
+                    if matches!(
+                        outcome,
+                        CalculationApplyOutcome::Applied
+                            | CalculationApplyOutcome::AppliedRetryable
+                    ) {
+                        self.calculation_failures = 0;
+                    }
+                    if outcome != CalculationApplyOutcome::AppliedRetryable {
+                        helpers::write_state_key(
+                            &mut self.previous_state_key,
+                            &key.checksum,
+                            calculation_mode,
+                            &key.mods_checksum,
                         );
-                        if matches!(
-                            outcome,
-                            CalculationApplyOutcome::Applied
-                                | CalculationApplyOutcome::AppliedRetryable
-                        ) {
-                            self.calculation_failures = 0;
-                        }
-                        if outcome != CalculationApplyOutcome::AppliedRetryable {
-                            helpers::write_state_key(
-                                &mut self.previous_state_key,
-                                &key.checksum,
-                                calculation_mode,
-                                &key.mods_checksum,
-                            );
-                            self.previous_mp3_length = self.menu.mp3_length;
-                            if status == GameState::Edit.value() as i64 {
-                                self.previous_time = self.global.play_time;
-                            }
+                        self.previous_mp3_length = self.menu.mp3_length;
+                        if status == GameState::Edit.value() as i64 {
+                            self.previous_time = self.global.play_time;
                         }
                     }
                 }
-                Err(StateWorkerError::Transition(message)) => {
-                    self.calculation_failures = self.calculation_failures.saturating_add(1);
+            }
+            Err(StateWorkerError::Transition(message)) => {
+                self.calculation_failures = self.calculation_failures.saturating_add(1);
 
-                    if self.calculation_failures <= 10 {
-                        tracing::debug!(
-                            source = ?self.source,
-                            failures = self.calculation_failures,
-                            error = %message,
-                            "state calculation failed; retaining stale state"
-                        );
-                    } else if self.calculation_failures == 11 {
-                        tracing::error!(
-                            source = ?self.source,
-                            failures = self.calculation_failures,
-                            error = %message,
-                            "state calculation repeatedly failed; retaining stale state"
-                        );
-                    }
+                if self.calculation_failures <= 10 {
+                    tracing::debug!(
+                        source = ?self.source,
+                        failures = self.calculation_failures,
+                        error = %message,
+                        "state calculation failed; retaining stale state"
+                    );
+                } else if self.calculation_failures == 11 {
+                    tracing::error!(
+                        source = ?self.source,
+                        failures = self.calculation_failures,
+                        error = %message,
+                        "state calculation repeatedly failed; retaining stale state"
+                    );
                 }
-                Err(error) => return Err(error),
             }
-            if current_is_reusable {
-                return Ok(Some(current));
-            }
-            Ok(None)
-        })
+            Err(error) => return Err(error),
+        }
+        if current_is_reusable {
+            return Ok(Some(current));
+        }
+        Ok(None)
     }
 
     fn stable_mania_metadata(&self, snapshot: &RawPreciseSnapshot) -> StableManiaMetadata {

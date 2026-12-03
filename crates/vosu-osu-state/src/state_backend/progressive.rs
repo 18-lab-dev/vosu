@@ -26,6 +26,7 @@ impl PreparedLive {
 
 pub(super) struct GameplayTick<'a> {
     pub(super) gate: GameplayGate,
+    pub(super) reset_fc_pp: f64,
     pub(super) beatmap_checksum: &'a str,
     pub(super) mods_checksum: &'a str,
     pub(super) mp3_length: f64,
@@ -184,11 +185,11 @@ impl LiveGameplayState {
                 None
             }
             GameplayGate::Retry => {
-                self.reset_for_retry(0.0);
+                self.reset_for_retry(tick.reset_fc_pp);
                 None
             }
             GameplayGate::SongSelectionReset => {
-                self.reset_for_retry(0.0);
+                self.reset_for_retry(tick.reset_fc_pp);
                 Some(SkipReason::SongSelectionReset)
             }
             GameplayGate::NotPlaying => Some(SkipReason::NotPlaying),
@@ -543,6 +544,14 @@ fn std_max_acc(diff: DifficultyAttributes) -> f64 {
 }
 
 #[cfg(test)]
+#[path = "../../../../benches/support/calculation_chart.rs"]
+mod calculation_chart;
+
+#[cfg(test)]
+#[path = "progressive_tests.rs"]
+mod corpus_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use vosu_osu_calc::beatmap::{
@@ -578,7 +587,7 @@ SliderTickRate:1
 192,192,1800,1,0,0:0:0:0:
 "#;
 
-    fn assert_attrs_bitwise_eq(a: &ProgressiveAttributes, b: &ProgressiveAttributes) {
+    pub(super) fn assert_attrs_bitwise_eq(a: &ProgressiveAttributes, b: &ProgressiveAttributes) {
         assert_eq!(a.stars.to_bits(), b.stars.to_bits());
         assert_eq!(a.pp.to_bits(), b.pp.to_bits());
         assert_eq!(a.max_achieved.to_bits(), b.max_achieved.to_bits());
@@ -667,6 +676,7 @@ SliderTickRate:1
                         &live,
                         GameplayTick {
                             gate: GameplayGate::Active,
+                            reset_fc_pp: 0.0,
                             beatmap_checksum: "chk",
                             mods_checksum: "",
                             mp3_length: 2000.0,

@@ -504,6 +504,7 @@ impl LiveStateCalculationBackend {
                         prepared_live,
                         GameplayTick {
                             gate,
+                            reset_fc_pp,
                             beatmap_checksum: &request.input.checksum,
                             mods_checksum: &request.input.mods.checksum,
                             mp3_length: mp3_length.unwrap_or_default(),
