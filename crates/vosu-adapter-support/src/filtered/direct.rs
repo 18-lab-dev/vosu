@@ -579,7 +579,14 @@ impl Project for Utf16Unit {
         written: &mut bool,
     ) {
         if key == "length" {
-            write_projected_literal(out, b"\"length\":", b",\"length\":", &1_usize, mode, written);
+            write_projected_literal(
+                out,
+                b"\"length\":",
+                b",\"length\":",
+                &1_usize,
+                mode,
+                written,
+            );
         } else if javascript_array_index(key) == Some(0) {
             write_projected_ascii_key(out, key, self, mode, written);
         }

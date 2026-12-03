@@ -449,5 +449,8 @@ fn direct_encode_capture_handles_reordered_and_error_contracts() {
     replace(&mut null_overlay, "/keys/overlay", Value::Null);
     let expected_overlay =
         encode(&view::View::decode(null_overlay.clone()).unwrap(), None).unwrap();
-    assert_eq!(encode_capture(&null_overlay, None).unwrap(), expected_overlay);
+    assert_eq!(
+        encode_capture(&null_overlay, None).unwrap(),
+        expected_overlay
+    );
 }
