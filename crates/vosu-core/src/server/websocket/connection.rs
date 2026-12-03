@@ -14,7 +14,7 @@ impl Connection {
     }
 
     pub fn set_filters(&self, filters: Vec<Filter>) {
-        let demand = lock_unpoisoned(&self.client.demand);
+        let demand = self.client.demand.lock();
         if let Some(demand) = demand.as_ref()
             && demand.replace_filters(&filters).is_err()
         {
@@ -81,12 +81,12 @@ impl Connection {
                 None => {
                     if !self.client.cleaned.swap(true, Ordering::AcqRel) {
                         self.client.state.store(CLIENT_CLOSED, Ordering::Release);
-                        drop(lock_unpoisoned(&self.client.demand).take());
+                        drop(self.client.demand.lock().take());
                         self.client.cancellation.cancel();
                     }
                 }
             }
-            let mut clients = lock_unpoisoned(&self.hub.0.clients);
+            let mut clients = self.hub.0.clients.lock();
             clients.remove(&self.id);
             self.hub.publish_groups_locked(&clients);
             drop(clients);
@@ -138,7 +138,7 @@ impl Connection {
 
 impl ConnectionControl {
     pub fn set_filters(&self, filters: Vec<Filter>) {
-        let demand = lock_unpoisoned(&self.client.demand);
+        let demand = self.client.demand.lock();
         if let Some(demand) = demand.as_ref()
             && demand.replace_filters(&filters).is_err()
         {
@@ -159,10 +159,10 @@ impl ConnectionControl {
     pub fn cleanup(&self) {
         if !self.client.cleaned.swap(true, Ordering::AcqRel) {
             self.client.state.store(CLIENT_CLOSED, Ordering::Release);
-            drop(lock_unpoisoned(&self.client.demand).take());
+            drop(self.client.demand.lock().take());
             self.client.cancellation.cancel();
         }
-        let mut clients = lock_unpoisoned(&self.hub.0.clients);
+        let mut clients = self.hub.0.clients.lock();
         clients.remove(&self.id);
         self.hub.publish_groups_locked(&clients);
         drop(clients);

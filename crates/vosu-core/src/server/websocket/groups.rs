@@ -1,15 +1,6 @@
 //! Filter-plan hashing and pre-grouped client snapshots for broadcast passes.
 use super::*;
 
-/// Upper bounds for sharing filtered payloads between clients within one
-/// broadcast pass. Retained under `#[cfg(test)]` for the bounded-cache unit
-/// tests now that live dispatch pre-groups equal plans per pass with O(1)
-/// retained payload memory.
-#[cfg(test)]
-pub(super) const MAX_SHARED_PROJECTIONS: usize = 64;
-#[cfg(test)]
-pub(super) const MAX_SHARED_PROJECTION_BYTES: usize = 1 << 20;
-
 /// A client's requested filter list with a hash precomputed when the filters
 /// are set, so plan grouping compares plans without rehashing them.
 pub(super) struct FilterPlan {
@@ -25,47 +16,6 @@ impl FilterPlan {
             hash: hasher.finish(),
             filters,
         }
-    }
-}
-
-/// Filtered payloads encoded from one captured snapshot. It lives only for a
-/// single broadcast pass, so every reused payload belongs to that generation.
-#[cfg(test)]
-#[derive(Default)]
-pub(super) struct SharedProjections {
-    /// Each entry's plan hash, kept apart so a miss scans contiguous words
-    /// rather than every plan behind its `Arc`.
-    pub(super) hashes: Vec<u64>,
-    pub(super) entries: Vec<(Arc<FilterPlan>, Option<Bytes>)>,
-    pub(super) bytes: usize,
-}
-
-#[cfg(test)]
-impl SharedProjections {
-    pub(super) fn encode(
-        &mut self,
-        snapshot: &dyn StateSnapshot,
-        plan: &Arc<FilterPlan>,
-    ) -> Option<Bytes> {
-        if let Some((_, payload)) = self
-            .hashes
-            .iter()
-            .zip(&self.entries)
-            .find(|(hash, (candidate, _))| **hash == plan.hash && candidate.filters == plan.filters)
-            .map(|(_, entry)| entry)
-        {
-            return payload.clone();
-        }
-        let payload = snapshot.encode_filtered(&plan.filters).ok();
-        let size = payload.as_ref().map_or(0, Bytes::len);
-        if self.entries.len() < MAX_SHARED_PROJECTIONS
-            && self.bytes.saturating_add(size) <= MAX_SHARED_PROJECTION_BYTES
-        {
-            self.bytes += size;
-            self.hashes.push(plan.hash);
-            self.entries.push((Arc::clone(plan), payload.clone()));
-        }
-        payload
     }
 }
 

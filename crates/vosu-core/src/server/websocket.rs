@@ -13,7 +13,7 @@ use vosu_surface::filter::Filter;
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
-use parking_lot::{Mutex, MutexGuard};
+use parking_lot::Mutex;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -23,8 +23,6 @@ mod surface;
 mod upgrade;
 
 use groups::{ClientGroups, FilterPlan, build_groups};
-#[cfg(test)]
-use groups::{MAX_SHARED_PROJECTION_BYTES, MAX_SHARED_PROJECTIONS, SharedProjections};
 
 pub use upgrade::{
     MAX_FRAME_BYTES, MAX_MESSAGE_BYTES, UpgradeCallbackTracker, UpgradeDecision, decide_upgrade,
@@ -155,16 +153,16 @@ impl Client {
     fn terminate(&self, terminal: Outbound) {
         if !self.cleaned.swap(true, Ordering::AcqRel) {
             self.state.store(CLIENT_CLOSED, Ordering::Release);
-            *lock_unpoisoned(&self.terminal) = Some(terminal);
-            drop(lock_unpoisoned(&self.demand).take());
+            *self.terminal.lock() = Some(terminal);
+            drop(self.demand.lock().take());
             self.cancellation.cancel();
         }
     }
     fn terminate_for_shutdown(&self, code: u16) {
         self.cleaned.store(true, Ordering::Release);
-        drop(lock_unpoisoned(&self.demand).take());
+        drop(self.demand.lock().take());
         self.state.store(CLIENT_CLOSED, Ordering::Release);
-        *lock_unpoisoned(&self.terminal) = Some(Outbound::Close {
+        *self.terminal.lock() = Some(Outbound::Close {
             code,
             reason: "Server shutting down",
         });
@@ -460,10 +458,6 @@ pub struct ConnectionControl {
     hub: WebSocketHub,
 }
 
-fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock()
-}
-
 impl WebSocketHub {
     pub fn new(schema: Schema, provider: Arc<dyn StateProvider>) -> Self {
         let (wake, _) = watch::channel(0);
@@ -540,12 +534,12 @@ impl WebSocketHub {
         });
         if publishes_state {
             match self.0.provider.demand(self.0.schema, &[]) {
-                Ok(demand) => *lock_unpoisoned(&client.demand) = demand,
+                Ok(demand) => *client.demand.lock() = demand,
                 Err(_) => client.terminate_for_shutdown(GOING_AWAY),
             }
         }
         {
-            let mut clients = lock_unpoisoned(&self.0.clients);
+            let mut clients = self.0.clients.lock();
             if self.0.accepting.load(Ordering::Acquire) && !client.cleaned.load(Ordering::Acquire) {
                 clients.insert(id, Arc::clone(&client));
                 self.publish_groups_locked(&clients);
@@ -579,7 +573,7 @@ impl WebSocketHub {
 
     /// Rebuilds the pre-grouped client snapshot after a filter-plan change.
     fn rebuild_groups(&self) {
-        let clients = lock_unpoisoned(&self.0.clients);
+        let clients = self.0.clients.lock();
         self.publish_groups_locked(&clients);
     }
 
@@ -661,7 +655,7 @@ impl WebSocketHub {
     /// race into the hub after the seal point.
     pub async fn close_all(&self, code: u16) {
         let clients = {
-            let mut map = lock_unpoisoned(&self.0.clients);
+            let mut map = self.0.clients.lock();
             self.0.accepting.store(false, Ordering::Release);
             let clients = std::mem::take(&mut *map);
             self.0.has_state_clients.store(false, Ordering::Release);
@@ -679,7 +673,7 @@ impl WebSocketHub {
         // Publication shutdown is not a transport Close command. Keep the
         // caller's explicit close_all policy while releasing every demand lease.
         let clients = {
-            let mut map = lock_unpoisoned(&self.0.clients);
+            let mut map = self.0.clients.lock();
             self.0.accepting.store(false, Ordering::Release);
             let clients = std::mem::take(&mut *map);
             self.0.has_state_clients.store(false, Ordering::Release);
@@ -689,7 +683,7 @@ impl WebSocketHub {
         for client in clients.values() {
             if !client.cleaned.swap(true, Ordering::AcqRel) {
                 client.state.store(CLIENT_CLOSED, Ordering::Release);
-                drop(lock_unpoisoned(&client.demand).take());
+                drop(client.demand.lock().take());
                 client.cancellation.cancel();
             }
         }
@@ -697,7 +691,7 @@ impl WebSocketHub {
 
     /// Runs the schema publication loop. Spawn exactly one per schema.
     pub async fn run(&self) {
-        let state_events = self.0.provider.subscribe(self.0.schema);
+        let mut state_events = self.0.provider.subscribe(self.0.schema);
         let mut local_wake = self.0.wake.subscribe();
         let mut writable = self.0.writable.subscribe();
         // Subscribing marks any earlier change as seen; nothing will consume it.
@@ -755,6 +749,10 @@ impl WebSocketHub {
                 }
                 tokio::select! {
                     _ = self.0.shutdown.cancelled() => break,
+                    // Publications still follow cadence. This branch only
+                    // completes when the sender closes, and the no-client
+                    // wait above doesn't listen for publication wakes.
+                    _ = state_events.wait_for(|_| false) => break,
                     changed = local_wake.changed() => {
                         if changed.is_err() { break; }
                         only_new_generation = true;

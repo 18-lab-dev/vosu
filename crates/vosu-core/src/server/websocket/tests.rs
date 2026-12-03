@@ -4,6 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
 use vosu_proptest::bounded;
 
+#[path = "tests/grouping.rs"]
+mod grouping;
+
 #[path = "tests/surface_feed.rs"]
 mod surface_feed;
 
@@ -776,8 +779,8 @@ async fn valid_fragments_assemble_once() {
     );
 }
 
-/// Encodes the generation and the exact requested filters, so a payload reused
-/// for the wrong plan or generation is visible. `pad:N` appends N bytes.
+/// Encodes the generation and the exact requested filters, so a payload
+/// reused for the wrong plan or generation is visible.
 struct EchoSnapshot {
     generation: u64,
     calls: Arc<AtomicUsize>,
@@ -794,13 +797,7 @@ impl StateSnapshot for EchoSnapshot {
 
     fn encode_filtered(&self, filters: &[Filter]) -> Result<Bytes, String> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        let mut payload = echo(self.generation, filters);
-        if let Some(Filter::Field(field)) = filters.first()
-            && let Some(size) = field.strip_prefix("pad:")
-        {
-            payload.push_str(&" ".repeat(size.parse().unwrap()));
-        }
-        Ok(Bytes::from(payload))
+        Ok(Bytes::from(echo(self.generation, filters)))
     }
 }
 
@@ -860,230 +857,6 @@ async fn echo_text(receiver: &mut OutboundReceiver) -> Bytes {
 }
 
 #[tokio::test]
-async fn identical_filter_plans_share_one_projection_per_generation() {
-    let provider = EchoProvider::new();
-    let hub = WebSocketHub::new(Schema::V2, provider.clone());
-    let plan = || {
-        vec![Filter::Nested {
-            field: "play".into(),
-            keys: vec![Filter::Field("0".into())],
-        }]
-    };
-    let mut clients: Vec<_> = (0..100)
-        .map(|_| {
-            let (connection, receiver) = hub.connect();
-            connection.set_filters(plan());
-            (connection, receiver)
-        })
-        .collect();
-    let runner = tokio::spawn({
-        let hub = hub.clone();
-        async move { bounded!(hub.run()) }
-    });
-
-    for (_, receiver) in &mut clients {
-        assert_eq!(bounded!(echo_text(receiver)), echo(1, &plan()));
-    }
-    assert_eq!(provider.calls(), 1);
-
-    // Client 0 keeps its write pending; sharing must not deliver to it.
-    for (connection, _) in &clients[1..] {
-        connection.write_completed();
-    }
-    provider.publish();
-    hub.wake();
-    for (_, receiver) in &mut clients[1..] {
-        assert_eq!(bounded!(echo_text(receiver)), echo(2, &plan()));
-    }
-    assert!(clients[0].1.try_recv().is_none());
-    assert_eq!(provider.calls(), 2);
-
-    // Its own acknowledgement delivers the latest generation to it alone.
-    clients[0].0.write_completed();
-    assert_eq!(bounded!(echo_text(&mut clients[0].1)), echo(2, &plan()));
-    for (_, receiver) in &mut clients[1..] {
-        assert!(receiver.try_recv().is_none());
-    }
-
-    hub.shutdown();
-    bounded!(runner).unwrap();
-}
-
-#[tokio::test]
-async fn unique_filter_plans_beyond_sharing_bound_each_get_their_projection() {
-    let provider = EchoProvider::new();
-    let hub = WebSocketHub::new(Schema::V1, provider.clone());
-    let count = MAX_SHARED_PROJECTIONS * 2 + 3;
-    let plan = |index: usize| vec![Filter::Field(format!("u{index}"))];
-    let mut clients: Vec<_> = (0..count)
-        .map(|index| {
-            let (connection, receiver) = hub.connect();
-            connection.set_filters(plan(index));
-            (connection, receiver)
-        })
-        .collect();
-    let runner = tokio::spawn({
-        let hub = hub.clone();
-        async move { bounded!(hub.run()) }
-    });
-
-    for generation in [1, 2] {
-        if generation == 2 {
-            for (connection, _) in &clients {
-                connection.write_completed();
-            }
-            provider.publish();
-            hub.wake();
-        }
-        for (index, (_, receiver)) in clients.iter_mut().enumerate() {
-            assert_eq!(
-                bounded!(echo_text(receiver)),
-                echo(generation, &plan(index))
-            );
-        }
-        assert_eq!(provider.calls(), count * generation as usize);
-    }
-
-    hub.shutdown();
-    bounded!(runner).unwrap();
-}
-
-/// Publishes `generation` (the first is delivered on start) to `clients`,
-/// whose plans are `[Filter::Field(field)]`, and returns how many
-/// projections that took.
-async fn deliver_fields(
-    provider: &EchoProvider,
-    hub: &WebSocketHub,
-    clients: &mut [(Connection, OutboundReceiver)],
-    generation: u64,
-    fields: &[&str],
-) -> usize {
-    let before = provider.calls();
-    if generation > 1 {
-        for (connection, _) in clients.iter() {
-            connection.write_completed();
-        }
-        provider.publish();
-        hub.wake();
-    }
-    for ((_, receiver), field) in clients.iter_mut().zip(fields) {
-        let plan = [Filter::Field((*field).into())];
-        assert_eq!(bounded!(echo_text(receiver)), echo(generation, &plan));
-    }
-    provider.calls() - before
-}
-
-#[tokio::test]
-async fn plan_changes_and_departures_keep_one_projection_per_distinct_plan() {
-    let provider = EchoProvider::new();
-    let hub = WebSocketHub::new(Schema::V2, provider.clone());
-    let plan = |field: &str| vec![Filter::Field(field.into())];
-    let mut clients: Vec<_> = ["a", "b", "c"]
-        .into_iter()
-        .map(|field| {
-            let (connection, receiver) = hub.connect();
-            connection.set_filters(plan(field));
-            (connection, receiver)
-        })
-        .collect();
-    let runner = tokio::spawn({
-        let hub = hub.clone();
-        async move { bounded!(hub.run()) }
-    });
-
-    let fields = ["a", "b", "c"];
-    assert_eq!(
-        bounded!(deliver_fields(&provider, &hub, &mut clients, 1, &fields)),
-        3
-    );
-    // Once b moves to c's plan, the two share one projection.
-    clients[1].0.set_filters(plan("c"));
-    let fields = ["a", "c", "c"];
-    assert_eq!(
-        bounded!(deliver_fields(&provider, &hub, &mut clients, 2, &fields)),
-        2
-    );
-    // A newcomer joining a's plan shares it too.
-    let (connection, receiver) = hub.connect();
-    connection.set_filters(plan("a"));
-    clients.push((connection, receiver));
-    let fields = ["a", "c", "c", "a"];
-    assert_eq!(
-        bounded!(deliver_fields(&provider, &hub, &mut clients, 3, &fields)),
-        2
-    );
-    // Departures leave every remaining client its own correct frame.
-    let (departed, _) = clients.remove(1);
-    departed.cleanup();
-    drop(departed);
-    let fields = ["a", "c", "a"];
-    assert_eq!(
-        bounded!(deliver_fields(&provider, &hub, &mut clients, 4, &fields)),
-        2
-    );
-
-    hub.shutdown();
-    bounded!(runner).unwrap();
-}
-
-#[test]
-fn shared_projections_are_bounded_and_never_cross_plans() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let snapshot = EchoSnapshot {
-        generation: 1,
-        calls: Arc::clone(&calls),
-    };
-    let plan = |field: String| Arc::new(FilterPlan::new(vec![Filter::Field(field)]));
-
-    // Variant bound: equal plans in distinct allocations share until it is full.
-    let mut shared = SharedProjections::default();
-    for index in 0..MAX_SHARED_PROJECTIONS {
-        shared.encode(&snapshot, &plan(format!("v{index}")));
-    }
-    assert_eq!(calls.load(Ordering::Relaxed), MAX_SHARED_PROJECTIONS);
-    assert_eq!(
-        shared.encode(&snapshot, &plan("v0".into())).unwrap(),
-        echo(1, &[Filter::Field("v0".into())])
-    );
-    assert_eq!(calls.load(Ordering::Relaxed), MAX_SHARED_PROJECTIONS);
-    for _ in 0..2 {
-        assert_eq!(
-            shared.encode(&snapshot, &plan("overflow".into())).unwrap(),
-            echo(1, &[Filter::Field("overflow".into())])
-        );
-    }
-    assert_eq!(calls.load(Ordering::Relaxed), MAX_SHARED_PROJECTIONS + 2);
-    assert_eq!(shared.entries.len(), MAX_SHARED_PROJECTIONS);
-
-    // Byte bound: a payload that would exceed it is never retained.
-    calls.store(0, Ordering::Relaxed);
-    let mut shared = SharedProjections::default();
-    let large = plan(format!("pad:{MAX_SHARED_PROJECTION_BYTES}"));
-    for _ in 0..2 {
-        assert!(shared.encode(&snapshot, &large).unwrap().len() > MAX_SHARED_PROJECTION_BYTES);
-    }
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
-    assert_eq!((shared.entries.len(), shared.bytes), (0, 0));
-
-    // A hash collision between different plans still compares the filters.
-    let colliding = |field: &str| {
-        Arc::new(FilterPlan {
-            filters: vec![Filter::Field(field.into())],
-            hash: 7,
-        })
-    };
-    assert_eq!(
-        shared.encode(&snapshot, &colliding("a")).unwrap(),
-        echo(1, &[Filter::Field("a".into())])
-    );
-    assert_eq!(
-        shared.encode(&snapshot, &colliding("b")).unwrap(),
-        echo(1, &[Filter::Field("b".into())])
-    );
-    assert_eq!(calls.load(Ordering::Relaxed), 4);
-}
-
-#[tokio::test]
 async fn a_dropped_receiver_releases_its_frame_and_refuses_state_frames() {
     let hub = WebSocketHub::new(Schema::V2, EchoProvider::new());
     let (connection, mut receiver) = hub.connect();
@@ -1099,11 +872,7 @@ async fn a_dropped_receiver_releases_its_frame_and_refuses_state_frames() {
     connection.write_completed();
     assert!(connection.client.send_data(frame.clone(), 2, false));
     drop(receiver);
-    assert!(
-        lock_unpoisoned(&connection.client.data.state)
-            .frame
-            .is_none()
-    );
+    assert!(connection.client.data.state.lock().frame.is_none());
     connection.write_completed();
     assert!(!connection.client.send_data(frame, 3, false));
     assert_eq!(
@@ -1111,4 +880,34 @@ async fn a_dropped_receiver_releases_its_frame_and_refuses_state_frames() {
         CLIENT_CLOSED,
         "receiver loss synchronously closes the client and releases demand"
     );
+}
+
+#[tokio::test]
+async fn closing_state_events_ends_an_active_cadence_sleep() {
+    struct ClosingProvider(watch::Receiver<u64>, Arc<EchoProvider>);
+    impl StateProvider for ClosingProvider {
+        fn poll_rate(&self, schema: Schema) -> Duration {
+            self.1.poll_rate(schema)
+        }
+        fn subscribe(&self, _: Schema) -> watch::Receiver<u64> {
+            self.0.clone()
+        }
+        fn capture(&self, schema: Schema) -> Option<Arc<dyn StateSnapshot>> {
+            self.1.capture(schema)
+        }
+    }
+
+    let (events, subscription) = watch::channel(1);
+    let hub = WebSocketHub::new(
+        Schema::V2,
+        Arc::new(ClosingProvider(subscription, EchoProvider::new())),
+    );
+    let (_connection, mut receiver) = hub.connect();
+    let runner = hub.run();
+    tokio::pin!(runner);
+    assert!(futures_util::poll!(&mut runner).is_pending());
+    assert_eq!(echo_text(&mut receiver).await, "1");
+    drop(events);
+    // The normal cadence is 60 seconds, much longer than this wait.
+    bounded!(runner);
 }

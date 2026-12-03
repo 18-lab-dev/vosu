@@ -20,7 +20,7 @@ impl FeedControl for Control {
             .ok()
             .filter(|filters| vosu_surface::filter::within_limits(filters))
             .ok_or("invalid filters")?;
-        let demand = lock_unpoisoned(&self.control.client.demand);
+        let demand = self.control.client.demand.lock();
         if let Some(demand) = demand.as_ref() {
             demand.replace_filters(&filters)?;
         }

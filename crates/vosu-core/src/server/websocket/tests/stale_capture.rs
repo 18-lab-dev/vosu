@@ -12,7 +12,7 @@ type Gate = Arc<Mutex<Option<(SyncSender<u64>, Receiver<()>)>>>;
 
 /// Reports `generation` to the armed gate's owner and blocks until released.
 fn pass_gate(gate: &Gate, generation: u64) {
-    let armed = lock_unpoisoned(gate).take();
+    let armed = gate.lock().take();
     if let Some((reached, release)) = armed {
         reached.send(generation).unwrap();
         release.recv_timeout(BOUND).unwrap();
@@ -22,7 +22,7 @@ fn pass_gate(gate: &Gate, generation: u64) {
 fn arm(gate: &Gate) -> (Receiver<u64>, SyncSender<()>) {
     let (reached, reached_rx) = sync_channel(1);
     let (release_tx, release) = sync_channel(1);
-    *lock_unpoisoned(gate) = Some((reached, release));
+    *gate.lock() = Some((reached, release));
     (reached_rx, release_tx)
 }
 
@@ -277,13 +277,19 @@ fn parked_receiver_wakes_on_data_and_preserves_control_priority() {
             tokio::task::yield_now().await;
         }
     });
-    assert!(conn.client.send_data(Bytes::from_static(b"state-1"), 1, false));
+    assert!(
+        conn.client
+            .send_data(Bytes::from_static(b"state-1"), 1, false)
+    );
     let (first, mut rx) = runtime.block_on(waiter).unwrap();
     assert_eq!(first, Some(Outbound::Text(Bytes::from_static(b"state-1"))));
 
     // Queue both a data frame and a control reply before receiving: control wins.
     conn.write_completed();
-    assert!(conn.client.send_data(Bytes::from_static(b"state-2"), 2, false));
+    assert!(
+        conn.client
+            .send_data(Bytes::from_static(b"state-2"), 2, false)
+    );
     assert!(conn.try_send_text(Bytes::from_static(b"ctrl-1")));
     assert_eq!(
         runtime.block_on(async { tokio::time::timeout(BOUND, rx.recv()).await.unwrap() }),
