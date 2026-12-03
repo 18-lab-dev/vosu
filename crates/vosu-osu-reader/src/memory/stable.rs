@@ -23,6 +23,7 @@ mod batched;
 mod helpers;
 mod models;
 mod readers;
+mod replay_frames;
 mod settings;
 mod signatures;
 #[cfg(test)]
