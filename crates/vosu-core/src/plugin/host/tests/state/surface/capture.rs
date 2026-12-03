@@ -11,6 +11,16 @@ pub(super) fn reader(
     instance: u64,
     fields: &[&str],
 ) -> Arc<dyn vosu_surface::requester::BundledRequester> {
+    reader_with_snapshot(host, name, instance, fields, &host.validation_snapshot())
+}
+
+fn reader_with_snapshot(
+    host: &Arc<crate::plugin::host::PluginHost>,
+    name: &str,
+    instance: u64,
+    fields: &[&str],
+    snapshot: &crate::plugin::ValidationSnapshot,
+) -> Arc<dyn vosu_surface::requester::BundledRequester> {
     let requirements = fields
         .iter()
         .map(|field| format!("[[requires]]\nid='{field}'\nversion='*'\n"))
@@ -21,7 +31,7 @@ pub(super) fn reader(
     let _events = publisher::register(name);
     let loaded = registry::load_bundled(
         &semver::Version::parse("2.0.0-alpha.1").unwrap(),
-        &host.validation_snapshot(),
+        snapshot,
         &[registry::BundledPlugin {
             manifest: &publisher::manifest(name),
             settings_schema: None,
@@ -89,6 +99,148 @@ fn dispatch(
         host.dispatch_surface_route(ListenerRole::Overlay, false, request),
     ))
     .expect("surface dispatch timed out")
+}
+
+#[test]
+fn cached_http_read_rechecks_schema_registration_without_a_publication() {
+    use crate::{
+        plugin::host::state::SchemaRegistration,
+        server::{
+            bus_provider::BusStateProvider,
+            routes::{StateJsonProvider, StateRoute},
+            websocket::Schema,
+        },
+        state::PublisherGrant,
+    };
+    use bytes::Bytes;
+    use vosu_surface::{
+        filter::Filter,
+        projection::{Projection, ProjectionError, ProjectionView},
+        state::CapturedSelection,
+    };
+
+    const ID: &str = "vosu.osu";
+    const PUBLIC_SCHEMA: &str = r#"{"title":"vosu.osu","version":"1.0.0","type":"object","properties":{"internal":{"type":"object","properties":{"marker":{"type":"string"}}}}}"#;
+    const HIDDEN_SCHEMA: &str = r#"{"title":"vosu.osu","version":"1.0.0","type":"object","properties":{"internal":{"type":"object","x-visibility":"plugins","properties":{"marker":{"type":"string"}}}}}"#;
+    struct Adapter;
+    struct View(Bytes);
+    impl Projection<Filter, Bytes> for Adapter {
+        fn selectors(&self) -> Vec<Selector> {
+            vec![selector(ID, "/internal/marker")]
+        }
+        fn demand_selectors(&self, _: &[Filter]) -> Vec<Selector> {
+            self.selectors()
+        }
+        fn decode(
+            &self,
+            capture: CapturedSelection,
+        ) -> Result<Arc<dyn ProjectionView<Filter, Bytes>>, ProjectionError> {
+            let text = match &capture.values[0].value {
+                Some(CborValue::Text(text)) => Some(text),
+                None => None,
+                other => panic!("expected a projected string, got {other:?}"),
+            };
+            Ok(Arc::new(View(Bytes::from(
+                serde_json::to_vec(&text).unwrap(),
+            ))))
+        }
+    }
+    impl ProjectionView<Filter, Bytes> for View {
+        fn encode(&self, _: &[Filter]) -> Result<Bytes, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _enter = rt.enter();
+    let foreground = Arc::new(SyntheticForegroundSource::new(Some(8810)));
+    let (_logs, host) = test_host_with(rt.handle().clone(), foreground, RECV_TIMEOUT);
+    let handle = publisher_instance(&host, "test.p0.cache-publisher", 8810, 8810);
+    let mut snapshot = host.validation_snapshot();
+    snapshot
+        .providers
+        .push(crate::plugin::ProviderRegistration {
+            id: ID.into(),
+            official: true,
+            builtin: true,
+            replaces: Vec::new(),
+            revision: Some(semver::Version::new(1, 0, 0)),
+        });
+    // The reader's broad public scope must not grant access to /internal
+    // when the provider's schema makes that subtree private.
+    let requester = reader_with_snapshot(
+        &host,
+        "test.p0.cache-reader",
+        8811,
+        &["field:vosu.osu"],
+        &snapshot,
+    );
+    let manifest = session_manifest(ID, &[ID]).replace(
+        "[match]",
+        "[[provides]]\nid='field:vosu.osu'\nversion='1.0.0'\nschema='schema.json'\n[match]",
+    );
+    let register = |schema: &str| {
+        let plugins = registry::load_bundled(
+            &semver::Version::parse("2.0.0-alpha.1").unwrap(),
+            &host.validation_snapshot(),
+            &[registry::BundledPlugin {
+                manifest: &manifest,
+                settings_schema: None,
+                namespace_schemas: &[schema],
+                action_schemas: &[],
+                vtable: publisher::vosu_plugin_vtable,
+            }],
+        )
+        .unwrap();
+        (
+            SchemaRegistration::new(&host.state, &host.topology_generation, &plugins[0]).unwrap(),
+            PublisherGrant::from_manifest(plugins[0].manifest()).unwrap(),
+        )
+    };
+    let (schema, grant) = register(PUBLIC_SCHEMA);
+    host.state()
+        .store
+        .commit_as_guest(
+            &grant,
+            SessionKey(handle),
+            8812,
+            [vosu_plugin_api::PublishFieldRef {
+                handle,
+                ns: ID,
+                pointer: "/internal/marker",
+                value: PublishValueRef::String("fixture"),
+            }]
+            .into_iter(),
+        )
+        .unwrap();
+
+    let state = requester.capture(SessionTarget::Focused, &[]).unwrap();
+    let provider = BusStateProvider::new(
+        Schema::V2,
+        requester.clone(),
+        Arc::new(Adapter),
+        RECV_TIMEOUT,
+    );
+    let read = || {
+        rt.block_on(provider.cached_json(StateRoute::V2))
+            .status_body()
+    };
+    let ready = (
+        axum::http::StatusCode::OK,
+        Bytes::from_static(br#""fixture""#),
+    );
+    assert_eq!(read(), ready);
+    drop(schema);
+    let (_schema, _) = register(HIDDEN_SCHEMA);
+    assert_eq!(
+        requester.capture(SessionTarget::Focused, &[]).unwrap(),
+        state
+    );
+    assert_eq!(
+        read(),
+        (axum::http::StatusCode::OK, Bytes::from_static(b"null"))
+    );
+    host.destroy_all(RECV_TIMEOUT);
 }
 
 #[test]

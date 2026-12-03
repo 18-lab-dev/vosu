@@ -15,6 +15,17 @@ pub trait BundledRequester:
         target: SessionTarget,
         selectors: &[Selector],
     ) -> Result<CapturedSelection, SurfaceError>;
+    /// A capture and its schema/topology generation, sampled together.
+    /// Return `None` for the generation unless it changes whenever schema
+    /// validation or redaction could change independently of the bus image.
+    fn capture_with_topology(
+        &self,
+        target: SessionTarget,
+        selectors: &[Selector],
+    ) -> Result<(CapturedSelection, Option<u64>), SurfaceError> {
+        self.capture(target, selectors)
+            .map(|capture| (capture, None))
+    }
     fn capture_roster(&self, game: &str) -> Result<IdentifiedRoster, SurfaceError>;
     fn subscribe(
         &self,

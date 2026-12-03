@@ -16,7 +16,8 @@ use vosu_surface::{
     projection::{Projection, ProjectionError, ProjectionView},
     requester::BundledRequester,
     state::{
-        CapturedSelection, IdentifiedRoster, IdentifiedSession, SessionTarget, SurfaceSubscription,
+        CapturedSelection, IdentifiedRoster, IdentifiedSession, SessionTarget, SurfaceError,
+        SurfaceSubscription,
     },
 };
 
@@ -49,28 +50,30 @@ struct Latest {
     snapshot: Option<Arc<Snapshot>>,
     checked: Option<CheckedMetadata>,
 }
-/// Coherent session/roster/bus-revision identity last verified to match
-/// `Latest::snapshot`. An empty-selector probe returns these fields without
-/// projecting or cloning the full selected CBOR tree; when they match, the
-/// selected values of a real bus requester cannot have changed.
+/// Coherent session/roster/bus-revision and schema identity last verified
+/// to match `Latest::snapshot`. A metadata probe need not project or clone
+/// the selected CBOR tree when these fields match.
 struct CheckedMetadata {
     session: Option<IdentifiedSession>,
     focus_revision: u64,
     roster: IdentifiedRoster,
     revision: u64,
+    topology: u64,
 }
 impl CheckedMetadata {
-    fn from_capture(capture: &CapturedSelection) -> Self {
+    fn from_capture(capture: &CapturedSelection, topology: u64) -> Self {
         Self {
             session: capture.session.clone(),
             focus_revision: capture.focus_revision,
             roster: capture.roster.clone(),
             revision: capture.revision,
+            topology,
         }
     }
 
-    fn matches(&self, capture: &CapturedSelection) -> bool {
-        self.revision == capture.revision
+    fn matches(&self, capture: &CapturedSelection, topology: Option<u64>) -> bool {
+        topology == Some(self.topology)
+            && self.revision == capture.revision
             && self.focus_revision == capture.focus_revision
             && self.roster.revision == capture.roster.revision
             && self.session == capture.session
@@ -141,20 +144,23 @@ impl BusStateProvider {
             selectors,
         }
     }
-    fn finish_snapshot(&self, latest: &mut Latest, capture: CapturedSelection) -> Arc<Snapshot> {
+    fn finish_snapshot(
+        &self,
+        latest: &mut Latest,
+        capture: CapturedSelection,
+        topology: Option<u64>,
+    ) {
+        latest.checked = topology.map(|topology| CheckedMetadata::from_capture(&capture, topology));
         let derived = self.adapter.revision();
         if let Some(snapshot) = &latest.snapshot
             && snapshot.derived == derived
             && same_inputs(self.adapter.as_ref(), &snapshot.capture, &capture)
         {
-            let snapshot = Arc::clone(snapshot);
-            latest.checked = Some(CheckedMetadata::from_capture(&capture));
-            return snapshot;
+            return;
         }
         latest.generation = latest.generation.wrapping_add(1);
         let view = self.adapter.decode(capture.clone());
         let derived = view.as_ref().map_or(derived, |view| view.revision());
-        latest.checked = Some(CheckedMetadata::from_capture(&capture));
         let snapshot = Arc::new(Snapshot {
             view,
             capture,
@@ -163,95 +169,60 @@ impl BusStateProvider {
             unfiltered: OnceLock::new(),
             http: OnceLock::new(),
         });
-        latest.snapshot = Some(Arc::clone(&snapshot));
-        snapshot
+        latest.snapshot = Some(snapshot);
+    }
+
+    fn current_snapshot<'a>(
+        &self,
+        latest: &'a mut Latest,
+    ) -> Result<&'a Arc<Snapshot>, SurfaceError> {
+        let derived = self.adapter.revision();
+        let target = SessionTarget::Focused;
+        if let (Some(snapshot), Some(checked)) = (&latest.snapshot, &latest.checked)
+            && snapshot.derived == derived
+            && !self.selectors.is_empty()
+            && !snapshot.capture.values.is_empty()
+        {
+            let (probe, topology) = self.requester.capture_with_topology(target.clone(), &[])?;
+            if !probe.values.is_empty() {
+                // A requester that ignored the empty selector set already
+                // returned a full image; compare its values directly.
+                self.finish_snapshot(latest, probe, topology);
+                return Ok(latest.snapshot.as_ref().unwrap());
+            }
+            if checked.matches(&probe, topology) && self.adapter.revision() == snapshot.derived {
+                return Ok(latest.snapshot.as_ref().unwrap());
+            }
+        }
+        let (capture, topology) = self
+            .requester
+            .capture_with_topology(target, &self.selectors)?;
+        self.finish_snapshot(latest, capture, topology);
+        Ok(latest.snapshot.as_ref().unwrap())
     }
 
     fn snapshot(&self) -> Result<Arc<Snapshot>, String> {
         // Serialize captures as well as replacements: a delayed old capture must
         // not evict a newer one. This is not a host/state-bus lock.
-        let mut latest_guard = self.latest.lock();
-        let latest = &mut *latest_guard;
-        let derived = self.adapter.revision();
-        let capture = if let Some(snapshot) = &latest.snapshot
-            && snapshot.derived == derived
-            && !self.selectors.is_empty()
-            && !snapshot.capture.values.is_empty()
-        {
-            let probe = self
-                .requester
-                .capture(SessionTarget::Focused, &[])
-                .map_err(|e| e.to_string())?;
-            if probe.values.is_empty() {
-                if latest
-                    .checked
-                    .as_ref()
-                    .is_some_and(|checked| checked.matches(&probe))
-                    && self.adapter.revision() == snapshot.derived
-                {
-                    return Ok(Arc::clone(snapshot));
-                }
-                self.requester
-                    .capture(SessionTarget::Focused, &self.selectors)
-                    .map_err(|e| e.to_string())?
-            } else {
-                // Requesters that ignore selector filtering already returned
-                // the full selection in `probe`; reuse it directly.
-                probe
-            }
-        } else {
-            self.requester
-                .capture(SessionTarget::Focused, &self.selectors)
-                .map_err(|e| e.to_string())?
-        };
-        Ok(self.finish_snapshot(latest, capture))
+        self.current_snapshot(&mut self.latest.lock())
+            .cloned()
+            .map_err(|error| error.to_string())
     }
 
     /// Synchronous HTTP read fast path for adapters without background derived
     /// work: returns the already-encoded `CachedJson` directly on a metadata
     /// probe hit without cloning `Arc<Snapshot>` or boxing an async timeout.
     fn snapshot_http(&self) -> CachedJson {
-        let mut latest_guard = self.latest.lock();
-        let latest = &mut *latest_guard;
-        let derived = self.adapter.revision();
-        let capture = if let Some(snapshot) = &latest.snapshot
-            && snapshot.derived == derived
-            && !self.selectors.is_empty()
-            && !snapshot.capture.values.is_empty()
-        {
-            let probe = match self.requester.capture(SessionTarget::Focused, &[]) {
-                Ok(probe) => probe,
-                Err(error) => return failed(error.to_string()),
-            };
-            if probe.values.is_empty() {
-                if latest
-                    .checked
-                    .as_ref()
-                    .is_some_and(|checked| checked.matches(&probe))
-                    && self.adapter.revision() == snapshot.derived
-                {
-                    if let Some(cached) = snapshot.http.get() {
-                        return cached.clone();
-                    }
-                    let snapshot = Arc::clone(snapshot);
-                    drop(latest_guard);
-                    return snapshot.http();
-                }
-                match self.requester.capture(SessionTarget::Focused, &self.selectors) {
-                    Ok(capture) => capture,
-                    Err(error) => return failed(error.to_string()),
-                }
-            } else {
-                probe
-            }
-        } else {
-            match self.requester.capture(SessionTarget::Focused, &self.selectors) {
-                Ok(capture) => capture,
-                Err(error) => return failed(error.to_string()),
-            }
+        let mut latest = self.latest.lock();
+        let snapshot = match self.current_snapshot(&mut latest) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return failed(error.to_string()),
         };
-        let snapshot = self.finish_snapshot(latest, capture);
-        drop(latest_guard);
+        if let Some(cached) = snapshot.http.get() {
+            return cached.clone();
+        }
+        let snapshot = Arc::clone(snapshot);
+        drop(latest);
         snapshot.http()
     }
 
@@ -398,7 +369,6 @@ mod tests {
         files::{FileError, FilesRequester, OpenedFile, Operation, RootLease},
         resources::{PublishedResource, ResourceRequester},
         routes::{RegistrationError, RegistrationLease, RouteDescriptor, RouteProvider},
-        state::SurfaceError,
     };
 
     struct ProbeRequester {
@@ -448,6 +418,14 @@ mod tests {
             _: SessionTarget,
             selectors: &[Selector],
         ) -> Result<CapturedSelection, SurfaceError> {
+            self.capture_with_topology(SessionTarget::Focused, selectors)
+                .map(|(capture, _)| capture)
+        }
+        fn capture_with_topology(
+            &self,
+            _: SessionTarget,
+            selectors: &[Selector],
+        ) -> Result<(CapturedSelection, Option<u64>), SurfaceError> {
             let mut image = self.image.lock().unwrap().clone();
             if selectors.is_empty() {
                 self.probe_captures.fetch_add(1, Ordering::SeqCst);
@@ -458,7 +436,7 @@ mod tests {
             } else {
                 self.full_captures.fetch_add(1, Ordering::SeqCst);
             }
-            Ok(image)
+            Ok((image, Some(1)))
         }
         fn capture_roster(&self, _: &str) -> Result<IdentifiedRoster, SurfaceError> {
             Ok(self.image.lock().unwrap().roster.clone())

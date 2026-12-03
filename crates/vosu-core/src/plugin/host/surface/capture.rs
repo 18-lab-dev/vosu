@@ -27,6 +27,15 @@ impl BundledRequester for Requester {
         target: SessionTarget,
         selectors: &[Selector],
     ) -> Result<CapturedSelection, SurfaceError> {
+        self.capture_with_topology(target, selectors)
+            .map(|(capture, _)| capture)
+    }
+
+    fn capture_with_topology(
+        &self,
+        target: SessionTarget,
+        selectors: &[Selector],
+    ) -> Result<(CapturedSelection, Option<u64>), SurfaceError> {
         let host = self.host.upgrade().ok_or(SurfaceError::UnknownReader)?;
         // A single immutable bus image is loaded while focus and roster are pinned.
         // No callbacks, dispatch, samples or subscription writes occur here.
@@ -37,6 +46,11 @@ impl BundledRequester for Requester {
         let key = resolve(&sessions, focus.focused(), &target)?;
         let mut surfaces = host.surfaces.lock().unwrap();
         let registry = host.state.registry.read().unwrap();
+        // SchemaRegistration increments this while holding the same registry
+        // lock. An empty selection still observes the registry's identity.
+        let topology = host
+            .topology_generation
+            .load(std::sync::atomic::Ordering::Acquire);
         let parsed = surface::selectors(&registry, selectors)?;
         let state = key.and_then(|key| host.state.store.current(key));
         let foreground = host
@@ -103,7 +117,7 @@ impl BundledRequester for Requester {
                 ));
             }
         }
-        Ok(CapturedSelection {
+        let capture = CapturedSelection {
             session,
             focus_revision: surfaces.focus_revision,
             roster: IdentifiedRoster {
@@ -120,7 +134,8 @@ impl BundledRequester for Requester {
                 Some(&reader.publisher.read_fields),
             )
             .into(),
-        })
+        };
+        Ok((capture, Some(topology)))
     }
 
     fn capture_roster(&self, game: &str) -> Result<IdentifiedRoster, SurfaceError> {
