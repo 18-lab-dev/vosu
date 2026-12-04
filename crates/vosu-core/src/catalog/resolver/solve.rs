@@ -6,6 +6,8 @@ use vosu_plugin_api::{
     manifest::{Capability, PackageKind, Requirement},
 };
 
+const INLINE_CAP: usize = 256;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Node {
     Catalog(usize),
@@ -26,27 +28,145 @@ pub struct Resolution {
     pub edges: Vec<Edge>,
     pub errors: Vec<Failure>,
 }
+
+/// Fast version matcher avoiding repeated `parse_capability` heap allocations
+/// when a candidate's provided id exactly equals an already-parsed requirement id.
+pub(super) enum FastVersionReq {
+    Game,
+    Any,
+    CaretMajor(u64),
+    Semver(semver::VersionReq),
+}
+impl FastVersionReq {
+    pub(super) fn for_requirement(requirement: &Requirement) -> Result<Self, Failure> {
+        if requirement.id.starts_with("game:") {
+            return Ok(Self::Game);
+        }
+        Self::parse_non_game(&requirement.raw_version).map_err(|_| Failure::InvalidInput)
+    }
+
+    pub(super) fn parse_non_game(raw: &str) -> Result<Self, semver::Error> {
+        if raw == "*" {
+            return Ok(Self::Any);
+        }
+        if let Some(rest) = raw.strip_prefix('^')
+            && !rest.is_empty()
+            && rest.bytes().all(|b| b.is_ascii_digit())
+            && (rest.len() == 1 || !rest.starts_with('0'))
+            && let Ok(major) = rest.parse::<u64>()
+        {
+            return Ok(Self::CaretMajor(major));
+        }
+        Ok(Self::Semver(semver::VersionReq::parse(raw)?))
+    }
+
+    #[inline]
+    pub(super) fn matches_version(&self, provided_version: &str) -> bool {
+        match self {
+            Self::Game => provided_version == "*",
+            Self::Any => semver::Version::parse(provided_version).is_ok_and(|v| v.pre.is_empty()),
+            Self::CaretMajor(major) => semver::Version::parse(provided_version)
+                .is_ok_and(|v| v.major == *major && v.pre.is_empty()),
+            Self::Semver(req) => {
+                semver::Version::parse(provided_version).is_ok_and(|v| req.matches(&v))
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn satisfied_by(
+        &self,
+        requirement: &Requirement,
+        provided_id: &str,
+        provided_version: &str,
+    ) -> bool {
+        if same_str(provided_id, &requirement.id) {
+            self.matches_version(provided_version)
+        } else {
+            covers(provided_id, &requirement.id)
+                && requirement.satisfied_by(provided_id, provided_version)
+        }
+    }
+}
+
+#[inline]
+fn same_str(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.as_bytes().last() == b.as_bytes().last() && a == b
+}
+
 pub(super) struct Task {
     pub consumer: Node,
     /// Moved into `edges[k]` while solved at `k < cursor`, and restored on backtrack.
     pub requirement: Option<Requirement>,
+    pub fast_req: FastVersionReq,
 }
 #[derive(Clone, Copy)]
 struct ProvideEntry<'a> {
     id: &'a str,
-    rank: u32,
-    cand: u32,
+    rank: u16,
+    cand: u16,
     prov: u32,
 }
+const EMPTY_PROVIDE: ProvideEntry<'static> = ProvideEntry {
+    id: "",
+    rank: 0,
+    cand: 0,
+    prov: 0,
+};
+enum ProvideStorage<'a> {
+    Inline {
+        buf: [ProvideEntry<'a>; INLINE_CAP],
+        len: usize,
+    },
+    Heap(Vec<ProvideEntry<'a>>),
+}
+impl<'a> ProvideStorage<'a> {
+    #[inline]
+    fn as_slice(&self) -> &[ProvideEntry<'a>] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [ProvideEntry<'a>] {
+        match self {
+            Self::Inline { buf, len } => &mut buf[..*len],
+            Self::Heap(vec) => vec.as_mut_slice(),
+        }
+    }
+    #[inline]
+    fn push(&mut self, entry: ProvideEntry<'a>) {
+        match self {
+            Self::Inline { buf, len } => {
+                if *len < INLINE_CAP {
+                    buf[*len] = entry;
+                    *len += 1;
+                } else {
+                    let mut vec = Vec::with_capacity(INLINE_CAP * 2);
+                    vec.extend_from_slice(buf);
+                    vec.push(entry);
+                    *self = Self::Heap(vec);
+                }
+            }
+            Self::Heap(vec) => vec.push(entry),
+        }
+    }
+}
 struct ProvideIndex<'a> {
-    entries: Vec<ProvideEntry<'a>>,
+    entries: ProvideStorage<'a>,
     min_dots: usize,
 }
 impl<'a> ProvideIndex<'a> {
     fn build(snapshot: &Snapshot<'a>, ranked: Option<&[usize]>) -> Self {
         let len = snapshot.candidates.len();
-        let mut entries = Vec::with_capacity(len);
+        let mut entries = ProvideStorage::Inline {
+            buf: [EMPTY_PROVIDE; INLINE_CAP],
+            len: 0,
+        };
         let mut min_dots = usize::MAX;
+        let mut prev_id = "";
+        let mut sorted = true;
         for rank in 0..len {
             let cand = ranked.map_or(rank, |order| order[rank]);
             let candidate = &snapshot.candidates[cand];
@@ -54,39 +174,73 @@ impl<'a> ProvideIndex<'a> {
                 continue;
             }
             for (prov, capability) in candidate.entry.provides.iter().enumerate() {
-                let dots = capability.id.bytes().filter(|&b| b == b'.').count();
+                let id = capability.id.as_str();
+                if id < prev_id {
+                    sorted = false;
+                }
+                prev_id = id;
+                let dots = id.bytes().filter(|&b| b == b'.').count();
                 min_dots = min_dots.min(dots);
                 entries.push(ProvideEntry {
-                    id: &capability.id,
-                    rank: rank as u32,
-                    cand: cand as u32,
+                    id,
+                    rank: rank as u16,
+                    cand: cand as u16,
                     prov: prov as u32,
                 });
             }
         }
-        // Stable sort preserves ascending rank order within each capability id.
-        entries.sort_by(|a, b| a.id.cmp(b.id));
+        if !sorted {
+            // Stable sort preserves ascending rank order within each capability id.
+            entries.as_mut_slice().sort_by(|a, b| a.id.cmp(b.id));
+        }
         Self { entries, min_dots }
     }
 
+    #[inline]
+    fn as_slice(&self) -> &[ProvideEntry<'a>] {
+        self.entries.as_slice()
+    }
+
     fn range_for(&self, id: &str) -> std::ops::Range<usize> {
-        let start = self.entries.partition_point(|e| e.id < id);
+        let slice = self.as_slice();
+        let start = slice.partition_point(|e| e.id < id);
         let mut end = start;
-        while end < self.entries.len() && self.entries[end].id == id {
+        while end < slice.len() && same_str(slice[end].id, id) {
             end += 1;
         }
         start..end
     }
 }
-enum Eligibility {
-    Unknown,
-    Ok,
-    Err(Box<Failure>),
+enum U16Table {
+    Inline([u16; INLINE_CAP]),
+    Heap(Vec<u16>),
+}
+impl U16Table {
+    fn filled(len: usize, value: u16) -> Self {
+        if len <= INLINE_CAP {
+            Self::Inline([value; INLINE_CAP])
+        } else {
+            Self::Heap(vec![value; len])
+        }
+    }
+    #[inline]
+    fn get(&self, i: usize) -> u16 {
+        match self {
+            Self::Inline(arr) => arr[i],
+            Self::Heap(vec) => vec[i],
+        }
+    }
+    #[inline]
+    fn set(&mut self, i: usize, value: u16) {
+        match self {
+            Self::Inline(arr) => arr[i] = value,
+            Self::Heap(vec) => vec[i] = value,
+        }
+    }
 }
 struct OrderScratch {
     next: Vec<u32>,
     provider_slot: Vec<u16>,
-    path: Vec<usize>,
 }
 pub(super) struct Search<'s, 'a> {
     pub snapshot: &'s Snapshot<'a>,
@@ -96,9 +250,11 @@ pub(super) struct Search<'s, 'a> {
     tasks: Vec<Task>,
     ranked_len: usize,
     provides: ProvideIndex<'a>,
-    eligible: Vec<Eligibility>,
-    catalog_slot: Vec<u16>,
-    installed_slot: Vec<u16>,
+    /// 0 = unknown, 1 = eligible, 2 + err_idx = ineligible (index in `eligible_errors`).
+    eligible_state: U16Table,
+    eligible_errors: Vec<Failure>,
+    catalog_slot: U16Table,
+    installed_slot: [u16; MAX_NODES],
     adds: Vec<usize>,
     order_scratch: OrderScratch,
     work: usize,
@@ -158,6 +314,26 @@ impl Node {
             }
         }
     }
+    pub(super) fn satisfies_fast(
+        self,
+        snapshot: &Snapshot<'_>,
+        requirement: &Requirement,
+        fast_req: &FastVersionReq,
+    ) -> bool {
+        match self {
+            Self::Catalog(i) => snapshot.candidates[i]
+                .entry
+                .provides
+                .iter()
+                .any(|p| fast_req.satisfied_by(requirement, &p.id, &p.version)),
+            Self::Installed(i) => snapshot.installed[i]
+                .manifest
+                .fields()
+                .provides
+                .iter()
+                .any(|p| fast_req.satisfied_by(requirement, &p.id, &p.version)),
+        }
+    }
 }
 /// Requested identities explicitly update their installed counterparts. Every
 /// other installed consumer is a pinned root, including dependency-only plugins.
@@ -209,8 +385,6 @@ fn run(
         None
     };
     let provides = ProvideIndex::build(snapshot, ranked.as_deref());
-    let mut eligible = Vec::with_capacity(snapshot.candidates.len());
-    eligible.resize_with(snapshot.candidates.len(), || Eligibility::Unknown);
     let initial_cap = snapshot.candidates.len().min(32);
     let mut search = Search {
         snapshot,
@@ -220,14 +394,14 @@ fn run(
         tasks: Vec::with_capacity(initial_cap),
         ranked_len: snapshot.candidates.len(),
         provides,
-        eligible,
-        catalog_slot: vec![u16::MAX; snapshot.candidates.len()],
-        installed_slot: vec![u16::MAX; snapshot.installed.len()],
+        eligible_state: U16Table::filled(snapshot.candidates.len(), 0),
+        eligible_errors: Vec::new(),
+        catalog_slot: U16Table::filled(snapshot.candidates.len(), u16::MAX),
+        installed_slot: [u16::MAX; MAX_NODES],
         adds: Vec::with_capacity(initial_cap),
         order_scratch: OrderScratch {
             next: Vec::new(),
             provider_slot: Vec::new(),
-            path: Vec::new(),
         },
         work: 0,
     };
@@ -236,7 +410,9 @@ fn run(
             .candidates
             .iter()
             .position(|c| {
-                c.kind == request.kind && c.entry.id == request.id && c.source == request.source
+                c.kind == request.kind
+                    && same_str(&c.entry.id, request.id)
+                    && c.source == request.source
             })
             .ok_or(Failure::RequestedUnavailable)?;
         search.check_eligible(i).map_err(Clone::clone)?;
@@ -246,7 +422,7 @@ fn run(
         let fields = installed.manifest.fields();
         if !requests
             .iter()
-            .any(|r| r.kind == installed.manifest.kind() && r.id == fields.id)
+            .any(|r| r.kind == installed.manifest.kind() && same_str(r.id, fields.id))
         {
             search.select(Node::Installed(i))?;
             search.has_installed = true;
@@ -270,27 +446,38 @@ impl<'a> Search<'_, 'a> {
         }
     }
     fn check_eligible(&mut self, i: usize) -> Result<(), &Failure> {
-        if matches!(self.eligible[i], Eligibility::Unknown) {
-            self.eligible[i] = match self.snapshot.candidates[i].eligibility(self.snapshot) {
-                Ok(()) => Eligibility::Ok,
-                Err(error) => Eligibility::Err(Box::new(error)),
-            };
+        let state = self.eligible_state.get(i);
+        if state == 0 {
+            match self.snapshot.candidates[i].eligibility(self.snapshot) {
+                Ok(()) => {
+                    self.eligible_state.set(i, 1);
+                    return Ok(());
+                }
+                Err(error) => {
+                    let err_idx = self.eligible_errors.len();
+                    self.eligible_errors.push(error);
+                    self.eligible_state.set(i, (err_idx + 2) as u16);
+                    return Err(&self.eligible_errors[err_idx]);
+                }
+            }
         }
-        match &self.eligible[i] {
-            Eligibility::Ok => Ok(()),
-            Eligibility::Err(error) => Err(error),
-            Eligibility::Unknown => unreachable!(),
+        if state == 1 {
+            Ok(())
+        } else {
+            Err(&self.eligible_errors[(state - 2) as usize])
         }
     }
+    #[inline]
     fn slot_of(&self, node: Node) -> u16 {
         match node {
-            Node::Catalog(i) => self.catalog_slot[i],
+            Node::Catalog(i) => self.catalog_slot.get(i),
             Node::Installed(i) => self.installed_slot[i],
         }
     }
+    #[inline]
     fn set_slot(&mut self, node: Node, slot: u16) {
         match node {
-            Node::Catalog(i) => self.catalog_slot[i] = slot,
+            Node::Catalog(i) => self.catalog_slot.set(i, slot),
             Node::Installed(i) => self.installed_slot[i] = slot,
         }
     }
@@ -304,7 +491,7 @@ impl<'a> Search<'_, 'a> {
         let node_kind = node.kind(self.snapshot);
         let node_id = node.id(self.snapshot);
         if self.selected.iter().any(|other| {
-            other.kind(self.snapshot) == node_kind && other.id(self.snapshot) == node_id
+            other.kind(self.snapshot) == node_kind && same_str(other.id(self.snapshot), node_id)
         }) {
             return Err(Failure::InvalidInput);
         }
@@ -316,11 +503,13 @@ impl<'a> Search<'_, 'a> {
             if self.tasks.len() >= super::MAX_REQUIREMENTS {
                 return Err(Failure::ResolutionLimit);
             }
+            let requirement =
+                Requirement::parse(&cap.id, &cap.version).map_err(|_| Failure::InvalidInput)?;
+            let fast_req = FastVersionReq::for_requirement(&requirement)?;
             self.tasks.push(Task {
                 consumer: node,
-                requirement: Some(
-                    Requirement::parse(&cap.id, &cap.version).map_err(|_| Failure::InvalidInput)?,
-                ),
+                requirement: Some(requirement),
+                fast_req,
             });
         }
         Ok(())
@@ -368,12 +557,13 @@ impl<'a> Search<'_, 'a> {
             if self.has_installed
                 && let Some(provider) = self.selected.iter().copied().find(|n| {
                     matches!(n, Node::Installed(_))
-                        && n.satisfies(
+                        && n.satisfies_fast(
                             self.snapshot,
                             self.tasks[cursor]
                                 .requirement
                                 .as_ref()
                                 .expect("active task requirement"),
+                            &self.tasks[cursor].fast_req,
                         )
                 })
             {
@@ -400,7 +590,7 @@ impl<'a> Search<'_, 'a> {
             // with zero allocation.
             let mut single_range: Option<std::ops::Range<usize>> = None;
             let mut merged: Vec<ProvideEntry<'a>> = Vec::new();
-            if !self.provides.entries.is_empty() {
+            if !self.provides.as_slice().is_empty() {
                 let req_id = self.tasks[cursor]
                     .requirement
                     .as_ref()
@@ -415,12 +605,13 @@ impl<'a> Search<'_, 'a> {
                     }
                     let range = self.provides.range_for(prefix);
                     if !range.is_empty() {
+                        let entries = self.provides.as_slice();
                         if !merged.is_empty() {
-                            merged.extend_from_slice(&self.provides.entries[range]);
+                            merged.extend_from_slice(&entries[range]);
                         } else if let Some(first) = single_range.take() {
                             merged.reserve(first.len() + range.len());
-                            merged.extend_from_slice(&self.provides.entries[first]);
-                            merged.extend_from_slice(&self.provides.entries[range]);
+                            merged.extend_from_slice(&entries[first]);
+                            merged.extend_from_slice(&entries[range]);
                         } else {
                             single_range = Some(range);
                         }
@@ -448,7 +639,7 @@ impl<'a> Search<'_, 'a> {
                 let entry = if !merged.is_empty() {
                     merged[idx]
                 } else {
-                    self.provides.entries[single_start + idx]
+                    self.provides.as_slice()[single_start + idx]
                 };
                 let rank = entry.rank as usize;
                 if last_matched_rank == Some(rank) {
@@ -456,11 +647,11 @@ impl<'a> Search<'_, 'a> {
                 }
                 let i = entry.cand as usize;
                 let provide = &self.snapshot.candidates[i].entry.provides[entry.prov as usize];
-                if !self.tasks[cursor]
-                    .requirement
-                    .as_ref()
-                    .expect("active task requirement")
-                    .satisfied_by(&provide.id, &provide.version)
+                let task = &self.tasks[cursor];
+                let req = task.requirement.as_ref().expect("active task requirement");
+                if !task
+                    .fast_req
+                    .satisfied_by(req, &provide.id, &provide.version)
                 {
                     continue;
                 }
@@ -473,21 +664,26 @@ impl<'a> Search<'_, 'a> {
                     continue;
                 }
                 let provider = Node::Catalog(i);
-                let provider_id = &self.snapshot.candidates[i].entry.id;
-                if let Some(assigned) = self.selected.iter().copied().find(|n| {
-                    n.kind(self.snapshot) == PackageKind::Plugin
-                        && n.id(self.snapshot) == provider_id
-                        && *n != provider
-                }) {
-                    if !conflicting.contains(&assigned) {
-                        conflicting.push(assigned);
+                let already_selected = self.slot_of(provider) != u16::MAX;
+                if !already_selected {
+                    let provider_id = &self.snapshot.candidates[i].entry.id;
+                    if let Some(assigned) = self.selected.iter().copied().find(|n| {
+                        n.kind(self.snapshot) == PackageKind::Plugin
+                            && same_str(n.id(self.snapshot), provider_id)
+                            && *n != provider
+                    }) {
+                        if !conflicting.contains(&assigned) {
+                            conflicting.push(assigned);
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 let selected = self.selected.len();
                 let tasks = self.tasks.len();
                 let edges = self.edges.len();
-                self.select(provider)?;
+                if !already_selected {
+                    self.select(provider)?;
+                }
                 let requirement = self.tasks[cursor]
                     .requirement
                     .take()
@@ -510,7 +706,7 @@ impl<'a> Search<'_, 'a> {
                 self.edges.truncate(edges);
                 for removed in self.selected.drain(selected..) {
                     match removed {
-                        Node::Catalog(ci) => self.catalog_slot[ci] = u16::MAX,
+                        Node::Catalog(ci) => self.catalog_slot.set(ci, u16::MAX),
                         Node::Installed(ii) => self.installed_slot[ii] = u16::MAX,
                     }
                 }
@@ -584,70 +780,116 @@ impl<'a> Search<'_, 'a> {
         let mut head = [u32::MAX; MAX_NODES];
         let mut state = [0u8; MAX_NODES];
         let mut stack_pos = [0u16; MAX_NODES];
-
-        self.order_scratch.next.clear();
-        self.order_scratch.next.resize(e, u32::MAX);
-        self.order_scratch.provider_slot.clear();
-        self.order_scratch.provider_slot.resize(e, u16::MAX);
-        self.order_scratch.path.clear();
+        let mut path = [0usize; MAX_NODES + 1];
         self.adds.clear();
 
-        // Prepend in reverse edge order so traversing head -> next visits
-        // each consumer's outgoing non-builtin edges in ascending edge index.
+        if e <= INLINE_CAP {
+            let mut next = [u32::MAX; INLINE_CAP];
+            let mut provider_slot = [u16::MAX; INLINE_CAP];
+            // Prepend in reverse edge order so traversing head -> next visits
+            // each consumer's outgoing non-builtin edges in ascending edge index.
+            for ei in (0..e).rev() {
+                let Some(provider) = self.edges[ei].provider else {
+                    continue;
+                };
+                let consumer_slot = self.slot_of(self.edges[ei].consumer) as usize;
+                provider_slot[ei] = self.slot_of(provider);
+                next[ei] = head[consumer_slot];
+                head[consumer_slot] = ei as u32;
+            }
+            let mut dfs = DfsState {
+                head: &head,
+                next: &next[..e],
+                provider_slot: &provider_slot[..e],
+                state: &mut state,
+                stack_pos: &mut stack_pos,
+                path: &mut path,
+                path_len: 0,
+            };
+            for slot in 0..v {
+                self.visit_slot(slot, &mut dfs)?;
+            }
+            return Ok(());
+        }
+
+        let mut next = std::mem::take(&mut self.order_scratch.next);
+        let mut provider_slot = std::mem::take(&mut self.order_scratch.provider_slot);
+        next.clear();
+        next.resize(e, u32::MAX);
+        provider_slot.clear();
+        provider_slot.resize(e, u16::MAX);
         for ei in (0..e).rev() {
             let Some(provider) = self.edges[ei].provider else {
                 continue;
             };
             let consumer_slot = self.slot_of(self.edges[ei].consumer) as usize;
-            let provider_slot = self.slot_of(provider);
-            self.order_scratch.provider_slot[ei] = provider_slot;
-            self.order_scratch.next[ei] = head[consumer_slot];
+            provider_slot[ei] = self.slot_of(provider);
+            next[ei] = head[consumer_slot];
             head[consumer_slot] = ei as u32;
         }
-
+        let mut dfs = DfsState {
+            head: &head,
+            next: &next,
+            provider_slot: &provider_slot,
+            state: &mut state,
+            stack_pos: &mut stack_pos,
+            path: &mut path,
+            path_len: 0,
+        };
+        let mut result = Ok(());
         for slot in 0..v {
-            self.visit_slot(slot, &head, &mut state, &mut stack_pos)?;
+            if let Err(err) = self.visit_slot(slot, &mut dfs) {
+                result = Err(err);
+                break;
+            }
         }
-        Ok(())
+        self.order_scratch.next = next;
+        self.order_scratch.provider_slot = provider_slot;
+        result
     }
-    fn visit_slot(
-        &mut self,
-        slot: usize,
-        head: &[u32; MAX_NODES],
-        state: &mut [u8; MAX_NODES],
-        stack_pos: &mut [u16; MAX_NODES],
-    ) -> Result<(), Failure> {
+    fn visit_slot(&mut self, slot: usize, dfs: &mut DfsState<'_>) -> Result<(), Failure> {
         self.tick()?;
-        if state[slot] == 2 {
+        if dfs.state[slot] == 2 {
             return Ok(());
         }
-        state[slot] = 1;
-        stack_pos[slot] = self.order_scratch.path.len() as u16;
+        dfs.state[slot] = 1;
+        dfs.stack_pos[slot] = dfs.path_len as u16;
         let mut ticked_edges = 0usize;
-        let mut cursor = head[slot];
+        let mut cursor = dfs.head[slot];
         while cursor != u32::MAX {
             let ei = cursor as usize;
-            cursor = self.order_scratch.next[ei];
+            cursor = dfs.next[ei];
             self.tick_by(ei + 1 - ticked_edges)?;
             ticked_edges = ei + 1;
-            let provider_slot = self.order_scratch.provider_slot[ei] as usize;
-            self.order_scratch.path.push(ei);
-            if state[provider_slot] == 1 {
-                let start = stack_pos[provider_slot] as usize;
-                let cycle = self.order_scratch.path[start..]
+            let provider_slot = dfs.provider_slot[ei] as usize;
+            dfs.path[dfs.path_len] = ei;
+            dfs.path_len += 1;
+            if dfs.state[provider_slot] == 1 {
+                let start = dfs.stack_pos[provider_slot] as usize;
+                let cycle = dfs.path[start..dfs.path_len]
                     .iter()
                     .map(|&idx| self.site(self.edges[idx].consumer, &self.edges[idx].requirement))
                     .collect();
                 return Err(Failure::Cycle(cycle));
             }
-            self.visit_slot(provider_slot, head, state, stack_pos)?;
-            self.order_scratch.path.pop();
+            self.visit_slot(provider_slot, dfs)?;
+            dfs.path_len -= 1;
         }
         self.tick_by(self.edges.len() - ticked_edges)?;
-        state[slot] = 2;
+        dfs.state[slot] = 2;
         if let Node::Catalog(i) = self.selected[slot] {
             self.adds.push(i);
         }
         Ok(())
     }
+}
+
+struct DfsState<'a> {
+    head: &'a [u32; MAX_NODES],
+    next: &'a [u32],
+    provider_slot: &'a [u16],
+    state: &'a mut [u8; MAX_NODES],
+    stack_pos: &'a mut [u16; MAX_NODES],
+    path: &'a mut [usize; MAX_NODES + 1],
+    path_len: usize,
 }

@@ -1,4 +1,7 @@
-use super::{Edge, Failure, Node, solve::Search};
+use super::{
+    Edge, Failure, Node,
+    solve::{FastVersionReq, Search},
+};
 use vosu_plugin_api::manifest::Requirement;
 
 impl Search<'_, '_> {
@@ -12,6 +15,7 @@ impl Search<'_, '_> {
                 self.tick()?;
                 let requirement = Requirement::parse(&capability.id, &capability.version)
                     .map_err(|_| Failure::InvalidInput)?;
+                let fast_req = FastVersionReq::for_requirement(&requirement)?;
                 let provider = if self.snapshot.builtins.satisfies(&requirement) {
                     None
                 } else {
@@ -24,7 +28,7 @@ impl Search<'_, '_> {
                             .copied()
                             .filter(|n| matches!(n, Node::Installed(_)))
                         {
-                            if node.satisfies(self.snapshot, &requirement) {
+                            if node.satisfies_fast(self.snapshot, &requirement, &fast_req) {
                                 provider = Some(node);
                                 break;
                             }
@@ -37,7 +41,7 @@ impl Search<'_, '_> {
                             .copied()
                             .filter(|n| {
                                 matches!(n, Node::Catalog(_))
-                                    && n.satisfies(self.snapshot, &requirement)
+                                    && n.satisfies_fast(self.snapshot, &requirement, &fast_req)
                             })
                             .min_by_key(|n| match n {
                                 Node::Catalog(i) => self.snapshot.candidates[*i].rank(),

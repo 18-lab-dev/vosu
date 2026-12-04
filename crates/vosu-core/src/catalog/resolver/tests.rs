@@ -589,3 +589,58 @@ fn optional_edge_cycle_backtracks_to_acyclic_provider() {
         [2, 0]
     );
 }
+
+#[test]
+fn fast_version_req_matches_sdk_requirement_across_semver_and_prereleases() {
+    use vosu_plugin_api::manifest::Requirement;
+    let raw_reqs = [
+        "*",
+        "^0",
+        "^1",
+        "^2",
+        "^0.1",
+        "^1.2.3",
+        "=1.0.0",
+        ">=1.0.0, <2.0.0",
+    ];
+    let versions = [
+        "0.0.0",
+        "0.0.1",
+        "0.1.0",
+        "0.1.0-alpha.1",
+        "1.0.0",
+        "1.0.0-alpha.1",
+        "1.2.3",
+        "1.2.3+build.5",
+        "2.0.0",
+        "2.0.0-rc.1",
+        "not-semver",
+        "*",
+    ];
+    for raw in raw_reqs {
+        let req = Requirement::parse("field:acme.provider", raw).unwrap();
+        let fast = super::solve::FastVersionReq::for_requirement(&req).unwrap();
+        for version in versions {
+            assert_eq!(
+                fast.satisfied_by(&req, "field:acme.provider", version),
+                req.satisfied_by("field:acme.provider", version),
+                "req={raw} version={version}"
+            );
+            assert_eq!(
+                fast.satisfied_by(&req, "field:acme", version),
+                req.satisfied_by("field:acme", version),
+                "prefix req={raw} version={version}"
+            );
+        }
+    }
+    let game_req = Requirement::parse("game:osu", "*").unwrap();
+    let game_fast = super::solve::FastVersionReq::for_requirement(&game_req).unwrap();
+    for version in ["*", "1.0.0", ""] {
+        assert_eq!(
+            game_fast.satisfied_by(&game_req, "game:osu", version),
+            game_req.satisfied_by("game:osu", version),
+            "game version={version}"
+        );
+    }
+    assert!(super::solve::FastVersionReq::parse_non_game("^01").is_err());
+}
