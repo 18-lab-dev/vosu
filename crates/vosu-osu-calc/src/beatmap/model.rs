@@ -626,7 +626,9 @@ pub(super) fn parse_map<E: BeatmapEngine>(
                 }
                 _ => None,
             });
-    let actual_slider_distance = source_objects.last_slider_geometry().or(engine_slider_distance);
+    let actual_slider_distance = source_objects
+        .last_slider_geometry()
+        .or(engine_slider_distance);
     let parsed_full_raw = beatmap
         .hit_objects
         .last_mut()

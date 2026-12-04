@@ -317,7 +317,10 @@ impl<'a> SourceObjects<'a> {
                     summary.last_visible = Some(start);
                 }
             }
-            if summary.last.is_none_or(|(_, current)| start >= current.start()) {
+            if summary
+                .last
+                .is_none_or(|(_, current)| start >= current.start())
+            {
                 summary.last = Some((line, object));
             }
         }
@@ -341,7 +344,8 @@ impl<'a> SourceObjects<'a> {
                 let distance = distance
                     .filter(|distance| *distance != 0.0)
                     .or(actual_slider_distance)?;
-                let (beat_length, slider_velocity) = source_slider_control_points(self.source, start);
+                let (beat_length, slider_velocity) =
+                    source_slider_control_points(self.source, start);
                 let velocity = 100.0 * slider_velocity / beat_length;
                 start + spans * distance / velocity
             }
@@ -392,7 +396,6 @@ pub(super) fn source_format_version(source: &str) -> i64 {
 }
 
 fn slider_geometry(source: &str, line: &str) -> Option<f64> {
-
     let fields: Vec<_> = line.split(',').map(js_trim).collect();
     let (x, y, start, hit_sound, path) = (
         fields.first()?,
