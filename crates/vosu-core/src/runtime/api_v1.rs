@@ -9,6 +9,7 @@ use std::{sync::Arc, time::Duration};
 const RESOURCE_OPERATION_DEADLINE: Duration = Duration::from_secs(5);
 use crate::{config::Config, plugin::PluginHost};
 
+#[cfg(any(test, feature = "test-harness"))]
 pub(in crate::runtime) async fn resource_host(
     logger: crate::logging::Logger,
     settings: Arc<crate::plugin::settings::PluginSettingsService>,

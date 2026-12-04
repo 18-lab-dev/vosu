@@ -219,6 +219,30 @@ impl ProcessSource for PollingLinuxSource {
     }
 }
 
+/// Opens the platform process source ahead of [`start_discovery_with_source`]
+/// so kernel event backend setup (`CN_PROC` netlink handshake) can overlap
+/// with listener bind and broker credential publication.
+#[must_use]
+pub(super) fn prepare_source() -> Arc<dyn ProcessSource> {
+    process_source()
+}
+
+/// Starts production discovery with a pre-opened [`ProcessSource`].
+#[must_use]
+pub(super) fn start_discovery_with_source(
+    plugin_host: &Arc<PluginHost>,
+    source: Arc<dyn ProcessSource>,
+    runtime: Handle,
+    logger: &Logger,
+) -> Option<DiscoveryService> {
+    if !plugin_host.has_enabled_matchers() {
+        return None;
+    }
+    let source = Arc::new(operational::LoggedSource::new(source, logger.clone()));
+    logger.info(format!("Process events backend: {}", source.backend_name()));
+    Some(DiscoveryService::start(plugin_host, source, runtime))
+}
+
 /// Starts production discovery (M1 §4, phase d2b, unit d) iff
 /// `plugin_host.has_enabled_matchers()` — zero cost otherwise: no
 /// background thread is ever spawned, matching
@@ -228,6 +252,7 @@ impl ProcessSource for PollingLinuxSource {
 /// [`DiscoveryService::start`] directly. Logs
 /// `"Process events backend: {name}"` (DI, `ProcessSource::backend_name`)
 /// with the same backend name as the previous runtime.
+#[cfg(test)]
 #[must_use]
 pub(super) fn start_discovery(
     plugin_host: &Arc<PluginHost>,
@@ -237,12 +262,7 @@ pub(super) fn start_discovery(
     if !plugin_host.has_enabled_matchers() {
         return None;
     }
-    let source = Arc::new(operational::LoggedSource::new(
-        process_source(),
-        logger.clone(),
-    ));
-    logger.info(format!("Process events backend: {}", source.backend_name()));
-    Some(DiscoveryService::start(plugin_host, source, runtime))
+    start_discovery_with_source(plugin_host, process_source(), runtime, logger)
 }
 
 #[cfg(test)]

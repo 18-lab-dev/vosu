@@ -214,22 +214,9 @@ async fn run_daemon(
         logger.warn(warning.clone());
     }
 
-    #[cfg(any(target_os = "linux", windows))]
-    if startup_allows_login_reconcile(ordinary_role, &startup_decision) {
-        let enabled = config.current().start_at_login;
-        match tokio::task::spawn_blocking(move || crate::desktop::login::reconcile(enabled)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                logger.warn(format!("Start at login could not be reconciled: {error}"))
-            }
-            Err(error) => logger.warn(format!("Start at login task failed: {error}")),
-        }
-    }
     let current = config.current();
-    let changes = config.subscribe();
-    let shutdown_token = CancellationToken::new();
-    let signal_task = tokio::spawn(run_signal_cancellation(shutdown_token.clone()));
-    // Resolve development roots before constructing owned runtime resources.
+    // Resolve development roots and listener origins before starting async
+    // startup I/O so invalid CLI/config inputs fail without side effects.
     let dev_tools = crate::tools::development_roots(&args)?;
     let origins = crate::server::origins::Origins::new(
         crate::desktop::dashboard_url(&current.server_ip, listen_target(&current)?.port),
@@ -243,6 +230,31 @@ async fn run_daemon(
     } else {
         origins.without_dashboard()
     });
+    // Start `resource-secret` open/create (fsync I/O) early so it overlaps with
+    // login reconciliation, bundled manifest parsing, and service setup.
+    let resources_task = tokio::spawn(api_v1::resource_store(paths.data().to_path_buf()));
+    #[cfg(any(target_os = "linux", windows))]
+    if startup_allows_login_reconcile(ordinary_role, &startup_decision) {
+        let enabled = current.start_at_login;
+        #[cfg(target_os = "linux")]
+        let skip_blocking = !enabled && crate::desktop::login::is_noop_disabled();
+        #[cfg(not(target_os = "linux"))]
+        let skip_blocking = false;
+        if !skip_blocking {
+            match tokio::task::spawn_blocking(move || crate::desktop::login::reconcile(enabled))
+                .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    logger.warn(format!("Start at login could not be reconciled: {error}"))
+                }
+                Err(error) => logger.warn(format!("Start at login task failed: {error}")),
+            }
+        }
+    }
+    let changes = config.subscribe();
+    let shutdown_token = CancellationToken::new();
+    let signal_task = tokio::spawn(run_signal_cancellation(shutdown_token.clone()));
     let plugin_settings = Arc::new(PluginSettingsService::with_delivery_transform(
         settings_store as Arc<dyn SettingsStorage>,
         plugin_settings_delivery_transform(
@@ -251,8 +263,14 @@ async fn run_daemon(
             Arc::clone(&origins),
         ),
     ));
-    let plugin_host =
-        api_v1::resource_host(logger.clone(), plugin_settings.clone(), paths.data()).await?;
+    let pre_validated_manifests = dev_plugins::validate_bundled_ids(bundle, bundle.plugins).ok();
+    let resources = resources_task.await.map_err(io::Error::other)??;
+    let plugin_host = PluginHost::new_with_resources(
+        logger.clone(),
+        plugin_settings.clone(),
+        tokio::runtime::Handle::current(),
+        resources,
+    );
     let state_host = vosu_surface::state::install_state_host(plugin_host.surface_host())
         .map_err(io::Error::other)?;
     // Discovery/foreground poller start in `compose()`, not here (P3: only after `App::run`'s guards).
@@ -286,6 +304,7 @@ async fn run_daemon(
         catalog: AsyncMutex::new(None),
         dev_tools,
         dev_plugins: dev_plugin_dirs,
+        pre_validated_manifests,
         api_v1: api_v1::ApiV1Service::new(&plugin_host, &current),
         plugins: plugin_host,
         state_host: AsyncMutex::new(Some(state_host)),

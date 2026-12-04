@@ -185,9 +185,18 @@ impl Logger {
         console: Arc<dyn ConsoleSink>,
     ) -> io::Result<Self> {
         let logs_dir = logs_dir.as_ref();
-        fs::create_dir_all(logs_dir)?;
-        rotate_latest(logs_dir)?;
-        cleanup_logs(logs_dir)?;
+        let created_fresh = match fs::create_dir(logs_dir) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+            Err(_) => {
+                fs::create_dir_all(logs_dir)?;
+                false
+            }
+        };
+        if !created_fresh {
+            rotate_latest(logs_dir)?;
+            cleanup_logs(logs_dir)?;
+        }
 
         let latest = logs_dir.join("latest.log");
         let file = OpenOptions::new().create(true).append(true).open(&latest)?;

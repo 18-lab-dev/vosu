@@ -83,6 +83,25 @@ pub fn reconcile(enabled: bool) -> io::Result<()> {
     reconcile_with(enabled, &SystemPathResolver, &SystemCommandRunner)
 }
 
+/// Fast check for the common Linux startup case (`START_AT_LOGIN = false` with
+/// no installed user unit): avoids spawning a blocking task just to confirm
+/// `ENOENT`. Returns `false` if the unit path cannot be resolved or anything
+/// exists at the path so callers fall back to full [`reconcile`].
+#[cfg(target_os = "linux")]
+pub(crate) fn is_noop_disabled() -> bool {
+    is_noop_disabled_with(&SystemPathResolver)
+}
+
+#[cfg(target_os = "linux")]
+fn is_noop_disabled_with(resolver: &impl PathResolver) -> bool {
+    unit_path(resolver).ok().is_some_and(|path| {
+        matches!(
+            std::fs::symlink_metadata(&path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+        )
+    })
+}
+
 /// Injected path and command boundaries; no process-global environment mutation.
 #[cfg(target_os = "linux")]
 pub fn reconcile_with(
@@ -333,7 +352,10 @@ mod tests {
             directory.path().join(".config/systemd/user/vosu.service")
         );
         let runner = Runner::default();
+        assert!(is_noop_disabled_with(&resolver));
         reconcile_with(false, &resolver, &runner).unwrap();
         assert!(runner.calls.borrow().is_empty());
+        reconcile_with(true, &resolver, &runner).unwrap();
+        assert!(!is_noop_disabled_with(&resolver));
     }
 }

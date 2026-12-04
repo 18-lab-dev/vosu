@@ -83,6 +83,7 @@ async fn owner(root: &Path, bundle: &'static Bundle) -> (ProductionRuntime, Arc<
             catalog: AsyncMutex::new(None),
             dev_tools: vec![],
             dev_plugins: dev_plugins::StartupPlugins::default(),
+            pre_validated_manifests: None,
             api_v1: api_v1::ApiV1Service::new(&plugins, &current),
             plugins,
             state_host: AsyncMutex::new(None),

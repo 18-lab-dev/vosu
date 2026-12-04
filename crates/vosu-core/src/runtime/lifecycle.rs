@@ -37,6 +37,7 @@ pub struct ProductionRuntime {
     pub(super) catalog: AsyncMutex<Option<super::CatalogComposition>>,
     pub(super) dev_tools: Vec<PathBuf>,
     pub(super) dev_plugins: dev_plugins::StartupPlugins,
+    pub(super) pre_validated_manifests: Option<Vec<vosu_plugin_api::manifest::PackageManifest>>,
     pub(super) plugins: Arc<PluginHost>,
     pub(super) api_v1: api_v1::ApiV1Service,
     pub(super) state_host: AsyncMutex<Option<vosu_surface::state::StateHostInstalled>>,
@@ -155,18 +156,36 @@ impl ProductionRuntime {
 
     async fn compose(&mut self) -> io::Result<()> {
         let broker_path = self.paths.broker_path().map(Some);
-        self.compose_with_discovery(broker_path, |host, logger| {
-            discovery::start_discovery(host, Handle::current(), logger)
+        self.compose_with_discovery_inner(broker_path, true, |host, logger, prepared| {
+            let source = prepared.unwrap_or_else(discovery::prepare_source);
+            discovery::start_discovery_with_source(host, source, Handle::current(), logger)
         })
         .await
     }
 
+    #[cfg(feature = "bench-harness")]
     async fn compose_with_discovery(
         &mut self,
         broker_path: io::Result<Option<PathBuf>>,
         start_discovery: impl FnOnce(
             &Arc<PluginHost>,
             &Logger,
+        ) -> Option<crate::plugin::DiscoveryService>,
+    ) -> io::Result<()> {
+        self.compose_with_discovery_inner(broker_path, false, |host, logger, _prepared| {
+            start_discovery(host, logger)
+        })
+        .await
+    }
+
+    async fn compose_with_discovery_inner(
+        &mut self,
+        broker_path: io::Result<Option<PathBuf>>,
+        prepare_production_discovery: bool,
+        start_discovery: impl FnOnce(
+            &Arc<PluginHost>,
+            &Logger,
+            Option<Arc<dyn crate::plugin::ProcessSource>>,
         ) -> Option<crate::plugin::DiscoveryService>,
     ) -> io::Result<()> {
         if self.listener.get_mut().is_some() {
@@ -177,18 +196,24 @@ impl ProductionRuntime {
         let paths = self.paths.clone();
         let logger = self.logger.clone();
         let dev_dirs = std::mem::take(&mut self.dev_plugins);
+        let pre_validated = self.pre_validated_manifests.take();
         let dashboard = self.dashboard;
-        let (mut management, bundled_manifests) = tokio::task::spawn_blocking(move || {
-            dev_plugins::load_all_with_manifests(
-                bundle, &host, dev_dirs, &paths, &logger, dashboard,
-            )
-        })
-        .await
-        .map_err(io::Error::other)
-        .and_then(|result| result)
-        .inspect_err(|error| self.logger.error(format!("Plugin startup failed: {error}")))?;
         let config = self.config.current();
-        self.config.validate_network(&config).await?;
+        let (plugins_result, network_result) = tokio::join!(
+            dev_plugins::load_all_with_manifests_async(
+                bundle,
+                host,
+                dev_dirs,
+                paths,
+                logger,
+                dashboard,
+                pre_validated,
+            ),
+            self.config.validate_network(&config),
+        );
+        let (mut management, bundled_manifests) = plugins_result
+            .inspect_err(|error| self.logger.error(format!("Plugin startup failed: {error}")))?;
+        network_result?;
         let dashboard_target = dashboard_listen_target(&config)?;
         // Resolve every fallible construction input before starting any
         // long-lived task.
@@ -202,25 +227,46 @@ impl ProductionRuntime {
             .instance(bundle.overlay_root.plugin)
             .ok_or_else(|| io::Error::other("the overlay host is not a required bundled plugin"))?;
         // K0: catalog recovery and committed-graph load precede the tool
-        // host's first scan, discovery and every route. `ApiKeys::load` reads
-        // an independent config file, so overlap its blocking I/O with catalog
-        // recovery.
+        // host's first scan, discovery and every route. `ApiKeys::load` and
+        // `bundle.hosts.overlay` read independent config/name files and bind
+        // only to the already-created overlay host instance, so overlap them
+        // with catalog recovery.
         let api_keys_path = self.paths.config().join("api-keys.toml");
         let api_keys_logger = Some(self.logger.clone());
         let api_keys_task = tokio::task::spawn_blocking(move || {
             crate::server::api_keys::ApiKeys::load(api_keys_path, api_keys_logger)
         });
-        let catalog = super::CatalogComposition::start_with_settings(
-            Arc::clone(&self.plugins),
-            super::CatalogRoots::production(&self.paths, static_root.clone()),
-            super::CatalogComposition::production_transport(),
-            bundle,
-            management.approvals(),
-            Some(Arc::clone(&self.plugin_settings)),
-            management.local_pool(),
-            Some(&bundled_manifests),
+        let overlay_inputs = OverlayInputs {
+            host: Arc::clone(&self.plugins),
+            instance: overlay_instance,
+            data_dir: self
+                .paths
+                .bundled_plugin_data_dir(bundle.overlay_root.plugin),
+            overlay_root: bundle.overlay_root,
+            static_root: static_root.clone(),
+            settings_root: self.paths.config().join("settings"),
+            cache_root: self.paths.cache().join("downloads"),
+            version: bundle.version(),
+            catalog: OverlayCatalog::Production,
+            shutdown: self.shutdown_token.clone(),
+            origins: Arc::clone(&self.origins),
+        };
+        let (catalog_result, overlay) = tokio::join!(
+            super::CatalogComposition::start_with_settings(
+                Arc::clone(&self.plugins),
+                super::CatalogRoots::production(&self.paths, static_root),
+                super::CatalogComposition::production_transport(),
+                bundle,
+                management.approvals(),
+                Some(Arc::clone(&self.plugin_settings)),
+                management.local_pool(),
+                Some(&bundled_manifests),
+            ),
+            async { bundle.hosts.overlay(overlay_inputs) },
         );
-        let catalog = catalog.await?;
+        // Owned from here on: every later failure leaves it to `shutdown`.
+        *self.overlay.get_mut() = Some(Arc::clone(&overlay));
+        let catalog = catalog_result?;
         drop(bundled_manifests);
         let installed_catalog = catalog.services().installed().cloned();
         if let Some(summary) = catalog.migration_summary() {
@@ -228,28 +274,11 @@ impl ProductionRuntime {
         }
         catalog.attach_management(&mut management);
         *self.catalog.get_mut() = Some(catalog);
-        // Owned from here on: every later failure leaves it to `shutdown`.
-        let overlay = bundle.hosts.overlay(OverlayInputs {
-            host: Arc::clone(&self.plugins),
-            instance: overlay_instance,
-            data_dir: self
-                .paths
-                .bundled_plugin_data_dir(bundle.overlay_root.plugin),
-            overlay_root: bundle.overlay_root,
-            static_root,
-            settings_root: self.paths.config().join("settings"),
-            cache_root: self.paths.cache().join("downloads"),
-            version: bundle.version(),
-            catalog: OverlayCatalog::Production,
-            shutdown: self.shutdown_token.clone(),
-            origins: Arc::clone(&self.origins),
-        });
         management.attach_overlay_root(OverlayRootHandler {
             setting: bundle.overlay_root,
             paths: self.paths.clone(),
             overlay: Arc::clone(&overlay),
         });
-        *self.overlay.get_mut() = Some(Arc::clone(&overlay));
         let api_keys = api_keys_task.await.map_err(io::Error::other)?;
         let (adapters_result, tools_result) = tokio::join!(
             adapters::Adapters::start(
@@ -424,8 +453,13 @@ impl ProductionRuntime {
             dashboard: true,
         });
         // Bind overlay (including broker publication with live CLI actions) and
-        // dashboard listeners concurrently, preserving exact rollback and log order.
-        let overlay_future = ListenerOwner::start_with_broker_and_cli_host(
+        // dashboard listeners concurrently, and open the production process
+        // event backend in parallel with `broker.json`'s fsync, preserving
+        // exact rollback and log order.
+        let prepared_discovery_task = (prepare_production_discovery
+            && self.plugins.has_enabled_matchers())
+        .then(|| tokio::task::spawn_blocking(discovery::prepare_source));
+        let overlay_future = ListenerOwner::start_with_deferred_broker(
             providers,
             target,
             broker_path,
@@ -442,9 +476,12 @@ impl ProductionRuntime {
             }
         };
         let (listener_result, dashboard_result) = tokio::join!(overlay_future, dashboard_future);
-        let listener = match listener_result {
-            Ok(listener) => listener,
+        let (listener, mut pending_broker) = match listener_result {
+            Ok(started) => started,
             Err(error) => {
+                if let Some(task) = prepared_discovery_task {
+                    let _ = task.await;
+                }
                 if let Ok(Some(dashboard)) = dashboard_result {
                     dashboard.shutdown().await;
                 }
@@ -453,6 +490,12 @@ impl ProductionRuntime {
             }
         };
         let Some(effective_listener) = listener.state().effective else {
+            if let Some(pending) = pending_broker.take() {
+                pending.wait().await;
+            }
+            if let Some(task) = prepared_discovery_task {
+                let _ = task.await;
+            }
             if let Ok(Some(dashboard)) = dashboard_result {
                 dashboard.shutdown().await;
             }
@@ -475,6 +518,12 @@ impl ProductionRuntime {
         let dashboard_listener = match dashboard_result {
             Ok(listener) => listener,
             Err(error) => {
+                if let Some(pending) = pending_broker.take() {
+                    pending.wait().await;
+                }
+                if let Some(task) = prepared_discovery_task {
+                    let _ = task.await;
+                }
                 listener.stop_accepting();
                 hubs.shutdown().await;
                 listener.join().await;
@@ -505,11 +554,21 @@ impl ProductionRuntime {
         *self.dashboard_listener.get_mut() = dashboard_listener;
         *self.listener.get_mut() = Some(listener);
         *self.hubs.get_mut() = Some(hubs);
-        let mut discovery = start_discovery(&self.plugins, &self.logger).ok_or_else(|| {
-            let message = "required osu! discovery did not start";
-            self.logger.error(message);
-            io::Error::other(message)
-        })?;
+        let prepared_source = match prepared_discovery_task {
+            Some(task) => task.await.ok(),
+            None => None,
+        };
+        let mut discovery = match start_discovery(&self.plugins, &self.logger, prepared_source) {
+            Some(discovery) => discovery,
+            None => {
+                if let Some(pending) = pending_broker.take() {
+                    pending.wait().await;
+                }
+                let message = "required osu! discovery did not start";
+                self.logger.error(message);
+                return Err(io::Error::other(message));
+            }
+        };
         let initial_scan = discovery.take_initial_scan();
         #[cfg(windows)]
         let foreground = crate::plugin::ForegroundPoller::start(&self.plugins, Handle::current());
@@ -564,6 +623,11 @@ impl ProductionRuntime {
         // `self`, so any signal/cleanup failure is followed by the normal
         // guaranteed shutdown path rather than stranding local resources.
         if let Some(readiness) = self.startup_readiness.take() {
+            if let Some(pending) = pending_broker.take()
+                && let Some(owner) = self.listener.get_mut().as_mut()
+            {
+                pending.finish(owner).await;
+            }
             // Cleanup waits for the helper to exit and retries scanner locks for
             // up to ten seconds each; keep that off the async workers.
             tokio::task::spawn_blocking(move || {
@@ -575,9 +639,17 @@ impl ProductionRuntime {
             .map_err(|error| io::Error::other(error.to_string()))?;
         }
         self.logger.info("Searching for %osu!% process...");
-        // Binding the listeners and spawning the discovery thread are not
-        // enough: wait for the thread's first reconciliation to return.
-        let initial_discovery_ok = initial_scan.await.unwrap_or(false);
+        // Wait for both the initial discovery scan and broker publication
+        // before reporting daemon startup complete.
+        let listener_slot = self.listener.get_mut();
+        let (initial_discovery_ok, ()) =
+            tokio::join!(async { initial_scan.await.unwrap_or(false) }, async {
+                if let Some(pending) = pending_broker.take()
+                    && let Some(owner) = listener_slot.as_mut()
+                {
+                    pending.finish(owner).await;
+                }
+            },);
         tracing::info!(initial_discovery_ok, "Daemon startup complete");
         Ok(())
     }
