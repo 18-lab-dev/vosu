@@ -189,6 +189,21 @@ PreviewTime:123\n\
     }
 
     #[test]
+    fn section_boundaries_ignore_brackets_in_values_and_indented_lines() {
+        let source = concat!(
+            "[General]\r\nAudioFilename: mix[alt].mp3 // discarded\r\n",
+            " [Metadata]\r\nPreviewTime:123\r\n",
+            "[Metadata] // discarded while General is current\r\n",
+            "Title:Track [alt] // preserved\r\n",
+            "[Editor]\r\nTitle:Not Metadata\r\n",
+            "[Metadata]\r\nTitle:Duplicate",
+        );
+        assert_eq!(general_value(source, "AudioFilename"), Some("mix[alt].mp3"));
+        assert_eq!(section_integer_value(source, "General", "PreviewTime"), Some(123));
+        assert_eq!(metadata_value(source, "Title"), Some("Track [alt] // preserved"));
+    }
+
+    #[test]
     fn missing_or_empty_hit_objects_are_valid_and_preserve_audio_and_bpm_fallback() {
         let missing = r#"osu file format v14
 [General]

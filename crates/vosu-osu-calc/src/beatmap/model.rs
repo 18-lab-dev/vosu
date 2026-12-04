@@ -608,7 +608,8 @@ pub(super) fn parse_map<E: BeatmapEngine>(
     beatmap
         .hit_objects
         .sort_by(|a, b| a.start_time.total_cmp(&b.start_time));
-    let counts = source_object_counts(&source);
+    let source_objects = SourceObjects::new(&source);
+    let counts = source_objects.counts;
     // osu-classes defines totalLength from the last start-sorted object, not
     // the maximum end time across every object. A zero/missing expected slider
     // distance uses the actual SliderPath geometry.
@@ -625,12 +626,12 @@ pub(super) fn parse_map<E: BeatmapEngine>(
                 }
                 _ => None,
             });
-    let actual_slider_distance = source_last_slider_geometry(&source).or(engine_slider_distance);
+    let actual_slider_distance = source_objects.last_slider_geometry().or(engine_slider_distance);
     let parsed_full_raw = beatmap
         .hit_objects
         .last_mut()
         .map_or(0.0, |object| object.end_time());
-    let source_times = source_visible_lengths(&source, actual_slider_distance);
+    let source_times = source_objects.visible_lengths(actual_slider_distance);
     let parsed_first_raw = beatmap
         .hit_objects
         .first()

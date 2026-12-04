@@ -8,81 +8,57 @@ pub(super) fn general_value<'a>(source: &'a str, key: &str) -> Option<&'a str> {
     ))
 }
 
-fn source_section_bit(section: &str) -> u8 {
-    match section {
-        "General" => 1 << 0,
-        "Metadata" => 1 << 1,
-        "Difficulty" => 1 << 5,
-        "Events" => 1 << 2,
-        "TimingPoints" => 1 << 3,
-        "HitObjects" => 1 << 4,
-        _ => 0,
-    }
+fn trim_source_line(line: &str, metadata: bool) -> &str {
+    let line = if metadata {
+        line
+    } else {
+        line.split_once("//").map_or(line, |(before, _)| before)
+    };
+    line.trim_end_matches(is_ecmascript_whitespace)
 }
 
-pub(super) struct SourceLineScanner<'a> {
-    lines: std::str::Lines<'a>,
-    current_section: Option<&'a str>,
-    current_enabled: bool,
-    consumed_sections: u8,
-}
-
-impl<'a> SourceLineScanner<'a> {
-    pub(super) fn new(source: &'a str) -> Self {
-        Self {
-            lines: source.lines(),
-            current_section: None,
-            current_enabled: false,
-            consumed_sections: 0,
+fn source_section<'a>(source: &'a str, section: &str) -> &'a str {
+    let mut metadata = false;
+    let mut start = None;
+    // Only a `[` at the start of a line can switch sections. Avoid walking
+    // every hit-object row when a small section is found near the start.
+    for (index, _) in source.match_indices('[') {
+        if index != 0 && source.as_bytes()[index - 1] != b'\n' {
+            continue;
+        }
+        let rest = &source[index..];
+        let line = rest.split_once('\n').map_or(rest, |(line, _)| line);
+        let Some(name) = trim_source_line(line, metadata)
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+        else {
+            continue;
+        };
+        if let Some(start) = start {
+            return &source[start..index];
+        }
+        // Even a duplicate Metadata section preserves inline comments until
+        // the next recognized header; whether its values are used is separate.
+        metadata = name == "Metadata";
+        if name == section {
+            start = Some((index + line.len() + 1).min(source.len()));
         }
     }
+    start.map_or("", |start| &source[start..])
 }
 
-impl<'a> Iterator for SourceLineScanner<'a> {
-    type Item = (&'a str, &'a str);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let raw_line = self.lines.next()?;
-            if raw_line.is_empty() || raw_line.starts_with("//") {
-                continue;
-            }
-            let mut line = raw_line;
-            if self.current_section != Some("Metadata")
-                && let Some(comment) = line.find("//").filter(|index| *index > 0)
-            {
-                line = &line[..comment];
-            }
-            line = line.trim_end_matches(is_ecmascript_whitespace);
-            if let Some(name) = line
-                .strip_prefix('[')
-                .and_then(|line| line.strip_suffix(']'))
-            {
-                if self.current_enabled {
-                    self.consumed_sections |= self.current_section.map_or(0, source_section_bit);
-                }
-                let bit = source_section_bit(name);
-                self.current_section = Some(name);
-                self.current_enabled = bit != 0 && self.consumed_sections & bit == 0;
-                continue;
-            }
-            return Some((
-                self.current_enabled
-                    .then_some(self.current_section)
-                    .flatten()
-                    .unwrap_or_default(),
-                line,
-            ));
-        }
-    }
+pub(super) fn source_lines<'a>(source: &'a str, section: &str) -> impl Iterator<Item = &'a str> {
+    let metadata = section == "Metadata";
+    source_section(source, section)
+        .lines()
+        .filter(move |line| !line.starts_with("//"))
+        .map(move |line| trim_source_line(line, metadata))
+        .filter(|line| !line.is_empty())
 }
 
 pub(super) fn section_value<'a>(source: &'a str, section: &str, key: &str) -> Option<&'a str> {
     let mut result = None;
-    for (current_section, line) in SourceLineScanner::new(source) {
-        if current_section != section {
-            continue;
-        }
+    for line in source_lines(source, section) {
         if let Some((name, value)) = line.split_once(':')
             && js_trim(name) == key
         {
@@ -94,10 +70,7 @@ pub(super) fn section_value<'a>(source: &'a str, section: &str, key: &str) -> Op
 
 pub(super) fn section_integer_value(source: &str, section: &str, key: &str) -> Option<i64> {
     let mut result = None;
-    for (current_section, line) in SourceLineScanner::new(source) {
-        if current_section != section {
-            continue;
-        }
+    for line in source_lines(source, section) {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
@@ -113,10 +86,7 @@ pub(super) fn section_integer_value(source: &str, section: &str, key: &str) -> O
 
 pub(super) fn background_from_events(source: &str) -> String {
     let mut background = String::new();
-    for (section, line) in SourceLineScanner::new(source) {
-        if section != "Events" || line.is_empty() {
-            continue;
-        }
+    for line in source_lines(source, "Events") {
         let mut fields = line.split(',');
         let event_type = fields.next();
         let _start_time = fields.next().map(js_trim);

@@ -1,4 +1,40 @@
     #[test]
+    fn map_load_uses_the_last_valid_row_on_a_start_time_tie() {
+        let source = concat!(
+            "osu file format v14\n[General]\nMode:0\n",
+            "[TimingPoints]\n0,500,4,2,1,80,1,0\n",
+            "[HitObjects]\n",
+            "64,192,1000,2,0,L|164:192,1,0\n",
+            "64,192,500,8,0,2000\n",
+            "64,192,1000,8,0,1300\n",
+            "64,192,1500,3,0\n",
+        );
+        let chart = BeatmapCache::new(RecordingEngine::default())
+            .load(
+                BeatmapInput::Content {
+                    content: source,
+                    identity_path: None,
+                },
+                Ruleset::Osu,
+                &mods("tie", 1.0),
+                ScoringMode::Stable,
+            )
+            .unwrap();
+        assert_eq!(
+            chart.object_counts,
+            ObjectCounts {
+                sliders: 1,
+                spinners: 2,
+                ..ObjectCounts::default()
+            }
+        );
+        assert_eq!(chart.times.first_object, 500);
+        assert_eq!(chart.times.first_visible_object, 1000.0);
+        assert_eq!(chart.times.last_visible_object, 1000.0);
+        assert_eq!(chart.times.full, 1300.0);
+    }
+
+    #[test]
     fn raw_total_length_matches_slider_clamps_multiplier_and_hit_type_priority() {
         let slider = r#"osu file format v14
 [General]

@@ -243,11 +243,7 @@ pub(super) fn source_mania_judgement_events(
     }
     let keys = keys as usize;
     let mut events = Vec::new();
-    let mut object_index = 0;
-    for (section, line) in SourceLineScanner::new(source) {
-        if section != "HitObjects" || line.is_empty() {
-            continue;
-        }
+    for (object_index, line) in source_lines(source, "HitObjects").enumerate() {
         let x = line
             .split(',')
             .next()
@@ -255,26 +251,24 @@ pub(super) fn source_mania_judgement_events(
         let (object, _) = parse_raw_hit_object(line)?;
         let lane = ((x.clamp(0, 511) as usize * keys) / 512).min(keys - 1);
         let lane = if mirror { keys - 1 - lane } else { lane } as u8;
-        let current_object_index = object_index;
-        object_index += 1;
         match object {
             RawLastObject::Instant { start } => events.push(ManiaJudgementEvent {
                 target: start as i64,
                 lane,
-                object_index: current_object_index,
+                object_index,
                 kind: ManiaJudgementKind::Press,
             }),
             RawLastObject::Hold { start, end } => {
                 events.push(ManiaJudgementEvent {
                     target: start as i64,
                     lane,
-                    object_index: current_object_index,
+                    object_index,
                     kind: ManiaJudgementKind::Press,
                 });
                 events.push(ManiaJudgementEvent {
                     target: end as i64,
                     lane,
-                    object_index: current_object_index,
+                    object_index,
                     kind: ManiaJudgementKind::Release,
                 });
             }
@@ -284,71 +278,97 @@ pub(super) fn source_mania_judgement_events(
     (!events.is_empty()).then_some(events)
 }
 
-pub(super) fn source_visible_lengths(
-    source: &str,
-    actual_slider_distance: Option<f64>,
-) -> Option<SourceObjectTimes> {
-    let mut first_start: Option<f64> = None;
-    let mut first_visible: Option<f64> = None;
-    let mut last_visible: Option<f64> = None;
-    let mut last = None;
-    for (section, line) in SourceLineScanner::new(source) {
-        if line.is_empty() {
-            continue;
-        }
-        if section != "HitObjects" {
-            continue;
-        }
-        let Some((object, kind)) = parse_raw_hit_object(line) else {
-            continue;
+pub(super) struct SourceObjects<'a> {
+    source: &'a str,
+    pub(super) counts: ObjectCounts,
+    first_start: Option<f64>,
+    first_visible: Option<f64>,
+    last_visible: Option<f64>,
+    last: Option<(&'a str, RawLastObject)>,
+}
+
+impl<'a> SourceObjects<'a> {
+    pub(super) fn new(source: &'a str) -> Self {
+        let mut summary = Self {
+            source,
+            counts: ObjectCounts::default(),
+            first_start: None,
+            first_visible: None,
+            last_visible: None,
+            last: None,
         };
-        let start = object.start();
-        if first_start.is_none_or(|first| start < first) {
-            first_start = Some(start);
-        }
-        if kind & 8 == 0 {
-            if first_visible.is_none_or(|first| start < first) {
-                first_visible = Some(start);
+        for line in source_lines(source, "HitObjects") {
+            let Some((object, kind)) = parse_raw_hit_object(line) else {
+                continue;
+            };
+            summary.counts.circles += u32::from(kind & 1 != 0);
+            summary.counts.sliders += u32::from(kind & 2 != 0);
+            summary.counts.spinners += u32::from(kind & 8 != 0);
+            summary.counts.holds += u32::from(kind & 128 != 0);
+            let start = object.start();
+            if summary.first_start.is_none_or(|first| start < first) {
+                summary.first_start = Some(start);
             }
-            if last_visible.is_none_or(|last| start >= last) {
-                last_visible = Some(start);
+            if kind & 8 == 0 {
+                if summary.first_visible.is_none_or(|first| start < first) {
+                    summary.first_visible = Some(start);
+                }
+                if summary.last_visible.is_none_or(|last| start >= last) {
+                    summary.last_visible = Some(start);
+                }
+            }
+            if summary.last.is_none_or(|(_, current)| start >= current.start()) {
+                summary.last = Some((line, object));
             }
         }
-        if last.is_none_or(|current: RawLastObject| object.start() >= current.start()) {
-            last = Some(object);
-        }
+        summary
     }
 
-    let object = last?;
-    let start = object.start();
-    let duration_end = match object {
-        RawLastObject::Instant { start } => start,
-        RawLastObject::Spinner { end, .. } | RawLastObject::Hold { end, .. } => end,
-        RawLastObject::Slider {
-            start,
-            spans,
-            distance,
-        } => {
-            let distance = distance
-                .filter(|distance| *distance != 0.0)
-                .or(actual_slider_distance)?;
-            let (beat_length, slider_velocity) = source_slider_control_points(source, start);
-            let velocity = 100.0 * slider_velocity / beat_length;
-            start + spans * distance / velocity
+    pub(super) fn visible_lengths(
+        &self,
+        actual_slider_distance: Option<f64>,
+    ) -> Option<SourceObjectTimes> {
+        let (_, object) = self.last?;
+        let start = object.start();
+        let duration_end = match object {
+            RawLastObject::Instant { start } => start,
+            RawLastObject::Spinner { end, .. } | RawLastObject::Hold { end, .. } => end,
+            RawLastObject::Slider {
+                start,
+                spans,
+                distance,
+            } => {
+                let distance = distance
+                    .filter(|distance| *distance != 0.0)
+                    .or(actual_slider_distance)?;
+                let (beat_length, slider_velocity) = source_slider_control_points(self.source, start);
+                let velocity = 100.0 * slider_velocity / beat_length;
+                start + spans * distance / velocity
+            }
+        };
+        let total = if duration_end == 0.0 || duration_end.is_nan() {
+            start
+        } else {
+            duration_end
+        };
+        Some(SourceObjectTimes {
+            total,
+            duration_end,
+            first_start: self.first_start?,
+            first_visible: self.first_visible.unwrap_or(0.0),
+            last_visible: self.last_visible.unwrap_or(0.0),
+        })
+    }
+
+    pub(super) fn last_slider_geometry(&self) -> Option<f64> {
+        let (line, RawLastObject::Slider { distance, .. }) = self.last? else {
+            return None;
+        };
+        if distance.is_some_and(|distance| distance > 0.0) {
+            return None;
         }
-    };
-    let total = if duration_end == 0.0 || duration_end.is_nan() {
-        start
-    } else {
-        duration_end
-    };
-    Some(SourceObjectTimes {
-        total,
-        duration_end,
-        first_start: first_start?,
-        first_visible: first_visible.unwrap_or(0.0),
-        last_visible: last_visible.unwrap_or(0.0),
-    })
+        slider_geometry(self.source, line)
+    }
 }
 
 pub(super) fn source_format_version(source: &str) -> i64 {
@@ -371,25 +391,7 @@ pub(super) fn source_format_version(source: &str) -> i64 {
     14
 }
 
-pub(super) fn source_last_slider_geometry(source: &str) -> Option<f64> {
-    let mut last: Option<(f64, &str, RawLastObject)> = None;
-    for (section, line) in SourceLineScanner::new(source) {
-        if section != "HitObjects" || line.is_empty() {
-            continue;
-        }
-        let Some((object, _)) = parse_raw_hit_object(line) else {
-            continue;
-        };
-        if last.is_none_or(|(start, _, _)| object.start() >= start) {
-            last = Some((object.start(), line, object));
-        }
-    }
-    let (_, line, RawLastObject::Slider { distance, .. }) = last? else {
-        return None;
-    };
-    if distance.is_some_and(|distance| distance > 0.0) {
-        return None;
-    }
+fn slider_geometry(source: &str, line: &str) -> Option<f64> {
 
     let fields: Vec<_> = line.split(',').map(js_trim).collect();
     let (x, y, start, hit_sound, path) = (
@@ -436,21 +438,4 @@ pub(super) fn source_last_slider_geometry(source: &str) -> Option<f64> {
     };
     *slider.path.expected_dist_mut() = None;
     Some(slider.path.curve().dist())
-}
-
-pub(super) fn source_object_counts(source: &str) -> ObjectCounts {
-    let mut counts = ObjectCounts::default();
-    for (section, line) in SourceLineScanner::new(source) {
-        if section != "HitObjects" || line.is_empty() {
-            continue;
-        }
-        let Some((_object, kind)) = parse_raw_hit_object(line) else {
-            continue;
-        };
-        counts.circles += u32::from(kind & 1 != 0);
-        counts.sliders += u32::from(kind & 2 != 0);
-        counts.spinners += u32::from(kind & 8 != 0);
-        counts.holds += u32::from(kind & 128 != 0);
-    }
-    counts
 }

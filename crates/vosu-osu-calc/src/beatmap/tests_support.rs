@@ -156,3 +156,18 @@ ApproachRate:9
         .unwrap()
     }
 
+
+    fn source_object_counts(source: &str) -> ObjectCounts {
+        SourceObjects::new(source).counts
+    }
+
+    fn source_visible_lengths(
+        source: &str,
+        actual_slider_distance: Option<f64>,
+    ) -> Option<SourceObjectTimes> {
+        SourceObjects::new(source).visible_lengths(actual_slider_distance)
+    }
+
+    fn source_last_slider_geometry(source: &str) -> Option<f64> {
+        SourceObjects::new(source).last_slider_geometry()
+    }

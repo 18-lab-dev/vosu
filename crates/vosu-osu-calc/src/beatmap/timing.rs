@@ -11,10 +11,7 @@ struct SourceTimingRow {
 
 fn source_timing_rows(source: &str) -> Vec<SourceTimingRow> {
     let mut rows = Vec::new();
-    for (section, line) in SourceLineScanner::new(source) {
-        if section != "TimingPoints" || line.is_empty() {
-            continue;
-        }
+    for line in source_lines(source, "TimingPoints") {
         let fields = line.split(',');
         let length = fields.clone().count();
         if length < 2 {
@@ -209,10 +206,7 @@ fn event_is_break(value: &str) -> bool {
 
 pub(super) fn source_breaks(source: &str) -> Vec<BreakRange> {
     let mut breaks = Vec::new();
-    for (section, line) in SourceLineScanner::new(source) {
-        if section != "Events" || line.is_empty() {
-            continue;
-        }
+    for line in source_lines(source, "Events") {
         let mut fields = line.split(',');
         let Some(kind) = fields.next() else {
             continue;
