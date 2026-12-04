@@ -2,7 +2,7 @@
 use super::document::ConfigDocument;
 use super::io::{AtomicReplace, atomic_write, config_parent, reject_target_symlink};
 use super::migration::{
-    InitialConfig, initialize_file, legacy_table, parse_env, read_authoritative,
+    InitialConfig, initialize_file_with_toml, legacy_table, parse_env, read_authoritative,
 };
 use super::parser::parse_toml;
 use std::{fs, io, path::Path};
@@ -18,12 +18,12 @@ pub(super) fn initialize(
     // invalid existing alpha config must not silently fall back to 1.x.
     // The target may be inside Windows' bounded replacement-name gap.
     // Use the published-file reader before deciding this is a first start.
-    if read_authoritative(path)?.is_some() {
-        return initialize_file(path, replacer);
+    if let Some(existing_toml) = read_authoritative(path)? {
+        return initialize_file_with_toml(path, replacer, Some(existing_toml));
     }
     for local in [parent.join("vosu.env"), parent.join("tosu.env")] {
         match fs::symlink_metadata(local) {
-            Ok(_) => return initialize_file(path, replacer),
+            Ok(_) => return initialize_file_with_toml(path, replacer, None),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
@@ -58,6 +58,7 @@ pub(super) fn initialize(
         config: document.into_config(),
         bytes,
         warnings,
+        first_run: true,
     })
 }
 

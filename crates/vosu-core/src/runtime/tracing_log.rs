@@ -78,6 +78,9 @@ pub(super) fn install(logger: Logger) {
         tokio::spawn(async move {
             let mut summaries = Vec::new();
             loop {
+                let Some(limiter) = weak.upgrade() else { break };
+                limiter.wait_for_suppression().await;
+                drop(limiter);
                 tokio::time::sleep(WINDOW).await;
                 let Some(limiter) = weak.upgrade() else { break };
                 // Flush even when a noisy callsite stops emitting completely.

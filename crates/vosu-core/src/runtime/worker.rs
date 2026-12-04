@@ -79,6 +79,16 @@ impl ListenerOwner {
         path: io::Result<Option<PathBuf>>,
         logger: Option<crate::logging::Logger>,
     ) -> io::Result<Self> {
+        Self::start_with_broker_and_cli_host(providers, target, path, logger, None).await
+    }
+
+    pub(crate) async fn start_with_broker_and_cli_host(
+        providers: RouteProviders,
+        target: ListenTarget,
+        path: io::Result<Option<PathBuf>>,
+        logger: Option<crate::logging::Logger>,
+        cli_host: Option<&Arc<crate::plugin::PluginHost>>,
+    ) -> io::Result<Self> {
         let broker = match path.and_then(|path| {
             path.map(crate::server::broker::BrokerToken::new)
                 .transpose()
@@ -90,6 +100,13 @@ impl ListenerOwner {
                 }
                 None
             }
+        };
+        let cli_updates = if let (Some(broker), Some(host)) = (&broker, cli_host) {
+            let updates = host.subscribe_cli_actions();
+            broker.set_cli_host(Arc::downgrade(host));
+            Some(updates)
+        } else {
+            None
         };
         let factory = AxumListenerFactory::new(providers).with_broker(broker.clone());
         let (runtime, state) =
@@ -110,17 +127,21 @@ impl ListenerOwner {
             owner.shutdown().await;
             return Err(error);
         }
+        if let Some(updates) = cli_updates {
+            owner.spawn_cli_action_watcher(updates);
+        }
         Ok(owner)
     }
 
     /// Refreshes private metadata on plugin lifecycle changes, never by polling.
+    #[cfg(test)]
     pub(crate) async fn watch_cli_actions(&mut self, host: &Arc<crate::plugin::PluginHost>) {
         let Some(broker) = &self.broker else { return };
         // Composition attaches this owner to its one production plugin host.
         if self.cli_task.is_some() {
             return;
         }
-        let mut updates = host.subscribe_cli_actions();
+        let updates = host.subscribe_cli_actions();
         broker.set_cli_host(Arc::downgrade(host));
         let initial = broker.clone();
         if !matches!(
@@ -130,6 +151,11 @@ impl ListenerOwner {
         {
             logger.warn("Native broker action metadata publication failed");
         }
+        self.spawn_cli_action_watcher(updates);
+    }
+
+    fn spawn_cli_action_watcher(&mut self, mut updates: watch::Receiver<()>) {
+        let Some(broker) = &self.broker else { return };
         let weak = Arc::downgrade(broker);
         let cancel = self.cancel.clone();
         let logger = self.broker_logger.clone();
@@ -185,20 +211,25 @@ impl ListenerOwner {
                 .as_ref()
                 .is_some_and(|effective| &effective.target == target)
             {
-                if let Some(broker) = &self.broker
-                    && let Err(error) = broker.publish(
-                        state
-                            .effective
-                            .as_ref()
-                            .expect("effective listener")
-                            .address,
-                    )
-                {
-                    broker.disable();
-                    if let Some(logger) = &self.broker_logger {
-                        logger.warn(format!(
-                            "Native broker disabled: credential publication failed: {error}"
-                        ));
+                if let Some(broker) = &self.broker {
+                    let address = state
+                        .effective
+                        .as_ref()
+                        .expect("effective listener")
+                        .address;
+                    let broker_clone = Arc::clone(broker);
+                    let publish =
+                        tokio::task::spawn_blocking(move || broker_clone.publish(address))
+                            .await
+                            .map_err(io::Error::other)
+                            .and_then(|result| result);
+                    if let Err(error) = publish {
+                        broker.disable();
+                        if let Some(logger) = &self.broker_logger {
+                            logger.warn(format!(
+                                "Native broker disabled: credential publication failed: {error}"
+                            ));
+                        }
                     }
                 }
                 return Ok(());

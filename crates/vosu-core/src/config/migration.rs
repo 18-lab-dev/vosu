@@ -14,6 +14,7 @@ pub(super) struct InitialConfig {
     pub(super) config: Config,
     pub(super) bytes: Vec<u8>,
     pub(super) warnings: Vec<String>,
+    pub(super) first_run: bool,
 }
 
 pub(super) fn initialize_file(
@@ -21,12 +22,21 @@ pub(super) fn initialize_file(
     replacer: &dyn AtomicReplace,
 ) -> io::Result<InitialConfig> {
     reject_target_symlink(path)?;
+    let toml_content = read_authoritative(path)?;
+    initialize_file_with_toml(path, replacer, toml_content)
+}
+
+pub(super) fn initialize_file_with_toml(
+    path: &Path,
+    replacer: &dyn AtomicReplace,
+    toml_content: Option<String>,
+) -> io::Result<InitialConfig> {
+    reject_target_symlink(path)?;
     let parent = config_parent(path);
     fs::create_dir_all(parent)?;
 
     let vosu_env_path = parent.join("vosu.env");
     let tosu_env_path = parent.join(PRE_RENAME_ENV_FILENAME);
-    let toml_content = read_authoritative(path)?;
     let vosu_env_content = fs::read_to_string(&vosu_env_path).ok();
     let tosu_env_content = fs::read_to_string(&tosu_env_path).ok();
 
@@ -97,8 +107,11 @@ pub(super) fn initialize_file(
         .is_some_and(|content| content.as_bytes() == bytes.as_slice());
 
     // Canonical TOML must be durable before any readable migration input is
-    // removed. AtomicReplace guarantees the target is untouched on failure.
-    atomic_write(path, &bytes, replacer)?;
+    // removed. Skip rewriting when the file already holds the exact canonical
+    // bytes and no legacy `.env` sources remain.
+    if !(canonical_was_current && vosu_env_content.is_none() && tosu_env_content.is_none()) {
+        atomic_write(path, &bytes, replacer)?;
+    }
     remove_readable_legacy(
         path,
         parent,
@@ -135,6 +148,7 @@ pub(super) fn initialize_file(
         config: document.into_config(),
         bytes,
         warnings,
+        first_run: false,
     })
 }
 

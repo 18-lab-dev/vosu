@@ -178,8 +178,10 @@ impl ProductionRuntime {
         let logger = self.logger.clone();
         let dev_dirs = std::mem::take(&mut self.dev_plugins);
         let dashboard = self.dashboard;
-        let mut management = tokio::task::spawn_blocking(move || {
-            dev_plugins::load_all(bundle, &host, dev_dirs, &paths, &logger, dashboard)
+        let (mut management, bundled_manifests) = tokio::task::spawn_blocking(move || {
+            dev_plugins::load_all_with_manifests(
+                bundle, &host, dev_dirs, &paths, &logger, dashboard,
+            )
         })
         .await
         .map_err(io::Error::other)
@@ -200,7 +202,14 @@ impl ProductionRuntime {
             .instance(bundle.overlay_root.plugin)
             .ok_or_else(|| io::Error::other("the overlay host is not a required bundled plugin"))?;
         // K0: catalog recovery and committed-graph load precede the tool
-        // host's first scan, discovery and every route.
+        // host's first scan, discovery and every route. `ApiKeys::load` reads
+        // an independent config file, so overlap its blocking I/O with catalog
+        // recovery.
+        let api_keys_path = self.paths.config().join("api-keys.toml");
+        let api_keys_logger = Some(self.logger.clone());
+        let api_keys_task = tokio::task::spawn_blocking(move || {
+            crate::server::api_keys::ApiKeys::load(api_keys_path, api_keys_logger)
+        });
         let catalog = super::CatalogComposition::start_with_settings(
             Arc::clone(&self.plugins),
             super::CatalogRoots::production(&self.paths, static_root.clone()),
@@ -208,8 +217,11 @@ impl ProductionRuntime {
             bundle,
             management.approvals(),
             Some(Arc::clone(&self.plugin_settings)),
+            management.local_pool(),
+            Some(&bundled_manifests),
         );
         let catalog = catalog.await?;
+        drop(bundled_manifests);
         let installed_catalog = catalog.services().installed().cloned();
         if let Some(summary) = catalog.migration_summary() {
             self.migration_summary = summary;
@@ -238,39 +250,38 @@ impl ProductionRuntime {
             overlay: Arc::clone(&overlay),
         });
         *self.overlay.get_mut() = Some(Arc::clone(&overlay));
-        let api_keys_path = self.paths.config().join("api-keys.toml");
-        let logger = Some(self.logger.clone());
-        // `ApiKeys::load` now retries a transient missing read of
-        // `api-keys.toml` (Windows, bounded ~50ms) through
-        // `vosu_sys::platform::read_published`; run it in
-        // `spawn_blocking` rather than on this async worker.
-        let api_keys = tokio::task::spawn_blocking(move || {
-            crate::server::api_keys::ApiKeys::load(api_keys_path, logger)
-        })
-        .await
-        .map_err(io::Error::other)?;
-        let (adapters, hubs) = adapters::Adapters::start(
-            bundle,
-            &self.plugins,
-            Arc::clone(&self.plugin_settings),
-            self.dashboard,
-        )
-        .await?;
+        let api_keys = api_keys_task.await.map_err(io::Error::other)?;
+        let (adapters_result, tools_result) = tokio::join!(
+            adapters::Adapters::start(
+                bundle,
+                &self.plugins,
+                Arc::clone(&self.plugin_settings),
+                self.dashboard,
+            ),
+            crate::tools::ToolRegistry::new(
+                self.paths.config().join("tools"),
+                self.paths.data().join("tools"),
+                self.paths.cache().join("tools"),
+                crate::tools::ExtraRoots {
+                    dev: self.dev_tools.clone(),
+                    catalog: installed_catalog,
+                },
+                self.origins.overlay(),
+                self.dashboard.then(|| self.origins.dashboard()),
+                bundle.version(),
+            ),
+        );
+        let (adapters, hubs) = match adapters_result {
+            Ok(started) => started,
+            Err(error) => {
+                if let Ok(tools) = tools_result {
+                    tools.shutdown().await;
+                }
+                return Err(error);
+            }
+        };
         *self.adapters.get_mut() = Some(adapters.clone());
-        let tools = crate::tools::ToolRegistry::new(
-            self.paths.config().join("tools"),
-            self.paths.data().join("tools"),
-            self.paths.cache().join("tools"),
-            crate::tools::ExtraRoots {
-                dev: self.dev_tools.clone(),
-                catalog: installed_catalog,
-            },
-            self.origins.overlay(),
-            self.dashboard.then(|| self.origins.dashboard()),
-            bundle.version(),
-        )
-        .await;
-        let tools = match tools {
+        let tools = match tools_result {
             Ok(tools) => tools,
             Err(error) => {
                 hubs.shutdown().await;
@@ -412,22 +423,39 @@ impl ProductionRuntime {
             origins: Arc::clone(&self.origins),
             dashboard: true,
         });
-        let mut listener = match ListenerOwner::start_with_broker(
+        // Bind overlay (including broker publication with live CLI actions) and
+        // dashboard listeners concurrently, preserving exact rollback and log order.
+        let overlay_future = ListenerOwner::start_with_broker_and_cli_host(
             providers,
             target,
             broker_path,
             Some(self.logger.clone()),
-        )
-        .await
-        {
+            Some(&self.plugins),
+        );
+        let dashboard_future = async {
+            if self.dashboard {
+                ListenerOwner::start(dashboard_providers, dashboard_target)
+                    .await
+                    .map(Some)
+            } else {
+                Ok(None)
+            }
+        };
+        let (listener_result, dashboard_result) = tokio::join!(overlay_future, dashboard_future);
+        let listener = match listener_result {
             Ok(listener) => listener,
             Err(error) => {
+                if let Ok(Some(dashboard)) = dashboard_result {
+                    dashboard.shutdown().await;
+                }
                 hubs.shutdown().await;
                 return Err(error);
             }
         };
-        listener.watch_cli_actions(&self.plugins).await;
         let Some(effective_listener) = listener.state().effective else {
+            if let Ok(Some(dashboard)) = dashboard_result {
+                dashboard.shutdown().await;
+            }
             listener.stop_accepting();
             hubs.shutdown().await;
             listener.join().await;
@@ -444,18 +472,14 @@ impl ProductionRuntime {
         ));
         // A7.3: off binds no dashboard listener, and the origins observe an
         // empty dashboard state.
-        let dashboard_listener = if self.dashboard {
-            match ListenerOwner::start(dashboard_providers, dashboard_target).await {
-                Ok(listener) => Some(listener),
-                Err(error) => {
-                    listener.stop_accepting();
-                    hubs.shutdown().await;
-                    listener.join().await;
-                    return Err(error);
-                }
+        let dashboard_listener = match dashboard_result {
+            Ok(listener) => listener,
+            Err(error) => {
+                listener.stop_accepting();
+                hubs.shutdown().await;
+                listener.join().await;
+                return Err(error);
             }
-        } else {
-            None
         };
         self.origins.observe_listeners(
             listener.state.clone(),

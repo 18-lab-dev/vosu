@@ -64,7 +64,9 @@ impl ConfigStore {
         path: impl Into<PathBuf>,
         options: ConfigStoreOptions,
     ) -> io::Result<Self> {
-        Self::initialize_inner(path.into(), options, None).await
+        Self::initialize_inner(path.into(), options, None)
+            .await
+            .map(|(store, _)| store)
     }
 
     /// Initializes alpha settings, importing normal settings read-only only
@@ -73,6 +75,15 @@ impl ConfigStore {
         path: impl Into<PathBuf>,
         source: impl Into<PathBuf>,
     ) -> io::Result<Self> {
+        Self::initialize_prerelease_with_first_run(path, source)
+            .await
+            .map(|(store, _)| store)
+    }
+
+    pub(crate) async fn initialize_prerelease_with_first_run(
+        path: impl Into<PathBuf>,
+        source: impl Into<PathBuf>,
+    ) -> io::Result<(Self, bool)> {
         Self::initialize_inner(
             path.into(),
             ConfigStoreOptions::default(),
@@ -85,7 +96,7 @@ impl ConfigStore {
         path: PathBuf,
         options: ConfigStoreOptions,
         source: Option<PathBuf>,
-    ) -> io::Result<Self> {
+    ) -> io::Result<(Self, bool)> {
         let path = absolute_config_path(path)?;
         let initialize_path = path.clone();
         let initialize_replace = options.atomic_replace.clone();
@@ -141,39 +152,40 @@ impl ConfigStore {
         let worker_before_publish = Arc::clone(&before_publish);
         let worker_publish_lock = Arc::clone(&publish_lock);
         let atomic_replace = options.atomic_replace.clone();
-        // The single store owner preserves persistence/publication ordering, but
-        // filesystem and synchronous reload hooks must not occupy a Tokio worker.
-        let runtime = tokio::runtime::Handle::current();
-        let worker = tokio::task::spawn_blocking(move || {
-            runtime.block_on(run_store(super::reload::RunStoreArgs {
-                path: worker_path,
-                current: worker_current,
-                changed: worker_changed,
-                snapshots: worker_snapshots,
-                commands: command_rx,
-                watch_events: watch_rx,
-                watcher,
-                before_publish: worker_before_publish,
-                publish_lock: worker_publish_lock,
-                options,
-                current_hash: hash_bytes(&initial.bytes),
-            }))
-        });
+        // The single async task owns persistence/publication ordering and only
+        // dispatches filesystem work and synchronous hooks onto `spawn_blocking`
+        // when a save or external modification actually occurs.
+        let worker = tokio::spawn(run_store(super::reload::RunStoreArgs {
+            path: worker_path,
+            current: worker_current,
+            changed: worker_changed,
+            snapshots: worker_snapshots,
+            commands: command_rx,
+            watch_events: watch_rx,
+            watcher,
+            before_publish: worker_before_publish,
+            publish_lock: worker_publish_lock,
+            options,
+            current_hash: hash_bytes(&initial.bytes),
+        }));
 
-        Ok(Self {
-            path,
-            atomic_replace,
-            network_lock: tokio::sync::Mutex::new(()),
-            network_owner: std::sync::atomic::AtomicBool::new(false),
-            current,
-            changed,
-            snapshots,
-            commands,
-            worker: Mutex::new(Some(worker)),
-            before_publish,
-            warnings: initial.warnings,
-            publish_lock,
-        })
+        Ok((
+            Self {
+                path,
+                atomic_replace,
+                network_lock: tokio::sync::Mutex::new(()),
+                network_owner: std::sync::atomic::AtomicBool::new(false),
+                current,
+                changed,
+                snapshots,
+                commands,
+                worker: Mutex::new(Some(worker)),
+                before_publish,
+                warnings: initial.warnings,
+                publish_lock,
+            },
+            initial.first_run,
+        ))
     }
 
     pub fn path(&self) -> &Path {

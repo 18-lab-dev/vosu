@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -190,7 +190,8 @@ impl Logger {
         cleanup_logs(logs_dir)?;
 
         let latest = logs_dir.join("latest.log");
-        OpenOptions::new().create(true).append(true).open(&latest)?;
+        let file = OpenOptions::new().create(true).append(true).open(&latest)?;
+        let file = tokio::fs::File::from_std(file);
 
         let (tx, rx) = mpsc::channel(options.queue_capacity.max(1));
         let writer_console = console.clone();
@@ -216,7 +217,7 @@ impl Logger {
         // never finishing `flush()` on native Windows, where the
         // handoff is slow enough to make that starvation practically
         // permanent instead of just rare.
-        let writer = tokio::task::spawn(writer_task(latest, rx, writer_console, writer_progress));
+        let writer = tokio::task::spawn(writer_task(file, rx, writer_console, writer_progress));
         Ok(Self {
             inner: Arc::new(Inner {
                 version: Arc::from(options.version),
@@ -498,54 +499,51 @@ impl Logger {
 }
 
 async fn writer_task(
-    path: PathBuf,
+    mut file: tokio::fs::File,
     mut rx: mpsc::Receiver<WriterCommand>,
     console: Arc<dyn ConsoleSink>,
     progress: Arc<Mutex<ProgressData>>,
 ) {
-    let opened = tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .await;
-    let mut file = match opened {
-        Ok(file) => file,
-        Err(error) => {
-            while let Some(command) = rx.recv().await {
-                match command {
-                    WriterCommand::Line {
-                        console: Some(output),
-                        ..
-                    } => {
-                        let _ = write_console(console.as_ref(), output, &progress);
-                    }
-                    WriterCommand::Line { console: None, .. } => {}
-                    WriterCommand::Flush(ack) => {
-                        let _ = ack.send(Err(io::Error::new(error.kind(), error.to_string())));
-                    }
-                    WriterCommand::Shutdown(ack) => {
-                        let _ = ack.send(Err(io::Error::new(error.kind(), error.to_string())));
-                        break;
-                    }
-                }
-            }
-            return;
-        }
-    };
     let mut first_error: Option<(io::ErrorKind, String)> = None;
+    let mut file_batch = String::new();
+    let mut console_batch = Vec::new();
     while let Some(command) = rx.recv().await {
-        match command {
+        let control = match command {
             WriterCommand::Line {
                 file_line,
                 console: output,
             } => {
-                if !file_line.is_empty()
-                    && let Err(error) = file.write_all(file_line.as_bytes()).await
+                file_batch.clear();
+                console_batch.clear();
+                file_batch.push_str(&file_line);
+                if let Some(output) = output {
+                    console_batch.push(output);
+                }
+                let mut pending_control = None;
+                while let Ok(next) = rx.try_recv() {
+                    match next {
+                        WriterCommand::Line {
+                            file_line,
+                            console: output,
+                        } => {
+                            file_batch.push_str(&file_line);
+                            if let Some(output) = output {
+                                console_batch.push(output);
+                            }
+                        }
+                        control => {
+                            pending_control = Some(control);
+                            break;
+                        }
+                    }
+                }
+                if !file_batch.is_empty()
+                    && let Err(error) = file.write_all(file_batch.as_bytes()).await
                     && first_error.is_none()
                 {
                     first_error = Some((error.kind(), error.to_string()));
                 }
-                if let Some(output) = output {
+                for output in console_batch.drain(..) {
                     let result = write_console(console.as_ref(), output, &progress);
                     if let Err(error) = result
                         && first_error.is_none()
@@ -553,16 +551,21 @@ async fn writer_task(
                         first_error = Some((error.kind(), error.to_string()));
                     }
                 }
+                pending_control
             }
-            WriterCommand::Flush(ack) => {
+            control => Some(control),
+        };
+        match control {
+            Some(WriterCommand::Flush(ack)) => {
                 let result = flush_result(&mut file, &mut first_error).await;
                 let _ = ack.send(result);
             }
-            WriterCommand::Shutdown(ack) => {
+            Some(WriterCommand::Shutdown(ack)) => {
                 let result = flush_result(&mut file, &mut first_error).await;
                 let _ = ack.send(result);
                 break;
             }
+            Some(WriterCommand::Line { .. }) | None => {}
         }
     }
 }

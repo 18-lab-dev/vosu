@@ -35,6 +35,9 @@ pub async fn existing_overlay_instance(host: &str, port: u16) -> bool {
 }
 
 async fn probe_vosu_http(host: &str, port: u16, path: &str) -> bool {
+    if port == 0 {
+        return false;
+    }
     let probe = async {
         let mut stream = tokio::time::timeout(
             Duration::from_millis(400),
@@ -188,6 +191,11 @@ mod tests {
         assert!(!vosu_proptest::bounded!(existing_overlay_instance(
             "127.0.0.1",
             closed_port
+        )));
+        assert!(vosu_proptest::bounded!(existing_dashboard("127.0.0.1", 0)).is_none());
+        assert!(!vosu_proptest::bounded!(existing_overlay_instance(
+            "127.0.0.1",
+            0
         )));
     }
 }

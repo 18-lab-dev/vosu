@@ -39,11 +39,11 @@ use std::{
     path::Path,
     sync::{OnceLock, atomic::AtomicU64},
 };
-use vosu_plugin_api::manifest::{HostSupport, PackageKind, Runtime};
+use vosu_plugin_api::manifest::{HostSupport, PackageKind, PackageManifest, Runtime};
 
 /// Catalog-loaded instance ids start far above bundled and `--plugin` ones.
 const FIRST_CATALOG_INSTANCE: u64 = 1 << 32;
-const CATALOG_CONCURRENT_WORKERS: usize = 4;
+const CATALOG_CONCURRENT_WORKERS: usize = 2;
 
 /// The `[targets.<triple>]` key this executable loads (catalog-v2 targets).
 pub fn catalog_target() -> &'static str {
@@ -364,9 +364,13 @@ impl CatalogComposition {
         bundle: &Bundle,
         approvals: &ApprovalStore,
     ) -> io::Result<Self> {
-        Self::start_with_settings(host, roots, transport, bundle, approvals, None).await
+        Self::start_with_settings(host, roots, transport, bundle, approvals, None, None, None).await
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "startup composition injects shared plugin worker pool and already-parsed bundled manifests"
+    )]
     pub(super) async fn start_with_settings(
         host: Arc<PluginHost>,
         roots: CatalogRoots,
@@ -374,6 +378,8 @@ impl CatalogComposition {
         bundle: &Bundle,
         approvals: &ApprovalStore,
         settings: Option<Arc<PluginSettingsService>>,
+        shared_pool: Option<Arc<WorkerPool>>,
+        bundled_manifests: Option<&[PackageManifest]>,
     ) -> io::Result<Self> {
         let overlays = roots
             .layout
@@ -382,16 +388,20 @@ impl CatalogComposition {
             .map(|layout| layout.overlays.clone());
         let handle = Handle::current();
         let application = bundle.version();
+        let host_for_builtins = Arc::clone(&host);
         let (runtime, handoff) = tokio::task::spawn_blocking(move || {
             let migration = application
                 .pre
                 .is_empty()
                 .then(|| MigrationRuntime::open(&roots.config, settings));
+            let pool = shared_pool.unwrap_or_else(|| {
+                WorkerPool::new(CATALOG_CONCURRENT_WORKERS, DEFAULT_QUEUE_CAPACITY)
+            });
             let handoff = Arc::new(RootHandoff {
                 host: Arc::clone(&host),
                 plugin_data: roots.plugin_data,
                 overlays,
-                pool: WorkerPool::new(CATALOG_CONCURRENT_WORKERS, DEFAULT_QUEUE_CAPACITY),
+                pool,
                 next_instance: AtomicU64::new(FIRST_CATALOG_INSTANCE),
                 version: application.clone(),
                 processes: parking_lot::RwLock::default(),
@@ -430,7 +440,11 @@ impl CatalogComposition {
                 );
             }
         }
-        let builtins = Arc::new(builtin_providers(bundle)?);
+        let builtins = Arc::new(builtin_providers(
+            &host_for_builtins,
+            bundle,
+            bundled_manifests,
+        )?);
         let restart = Arc::new(removal::RestartRequired::default());
         let removal = Arc::new(removal::RootRemoval {
             handoff: Arc::clone(&handoff),
@@ -543,15 +557,26 @@ impl CatalogComposition {
     }
 }
 
-/// R0/U0 built-ins: the actual core schemas plus every compiled bundled
-/// manifest's `provides`, never a catalog copy.
-fn builtin_providers(bundle: &Bundle) -> io::Result<BuiltinProviders> {
-    let registry = crate::state::schema::SchemaRegistry::with_core()
-        .map_err(|error| io::Error::other(error.to_string()))?;
+/// R0/U0 built-ins: the actual core schemas (reused from the live host's
+/// already-compiled registry) plus every compiled bundled manifest's `provides`,
+/// never a catalog copy.
+fn builtin_providers(
+    host: &PluginHost,
+    bundle: &Bundle,
+    pre_parsed: Option<&[PackageManifest]>,
+) -> io::Result<BuiltinProviders> {
+    let registry = host
+        .state()
+        .registry
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(bundled) = pre_parsed {
+        return Ok(BuiltinProviders::from_registry(&registry, bundled));
+    }
     let bundled = bundle
         .plugins
         .iter()
-        .map(|plugin| vosu_plugin_api::manifest::PackageManifest::parse(plugin.manifest))
+        .map(|plugin| PackageManifest::parse(plugin.manifest))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| io::Error::other(error.to_string()))?;
     Ok(BuiltinProviders::from_registry(&registry, &bundled))

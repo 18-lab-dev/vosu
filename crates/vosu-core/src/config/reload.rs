@@ -1,11 +1,11 @@
 use super::document::ConfigDocument;
-use super::io::{ConfigStoreOptions, hash_bytes, persist_current};
+use super::io::{AtomicReplace, ConfigStoreOptions, hash_bytes, persist_current};
 use super::schema::Config;
 use super::store::{BeforePublishHook, ConfigChanged, StoreCommand};
 use arc_swap::ArcSwap;
 use notify::RecommendedWatcher;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -48,12 +48,14 @@ pub(super) async fn run_store(args: RunStoreArgs) -> io::Result<()> {
                         save_deadline = Some(tokio::time::Instant::now() + options.debounce);
                     }
                     Some(StoreCommand::Flush(reply)) => {
-                        let result = persist_current(
-                            &path,
-                            &current,
-                            options.atomic_replace.as_ref(),
-                            &mut current_hash,
-                        );
+                        let (result, updated_hash) = persist_current_async(
+                            path.clone(),
+                            Arc::clone(&current),
+                            Arc::clone(&options.atomic_replace),
+                            current_hash,
+                        )
+                        .await;
+                        current_hash = updated_hash;
                         save_deadline = if result.is_err() {
                             Some(tokio::time::Instant::now() + options.debounce)
                         } else {
@@ -63,12 +65,14 @@ pub(super) async fn run_store(args: RunStoreArgs) -> io::Result<()> {
                     }
                     Some(StoreCommand::Shutdown(reply)) => {
                         let result = if save_deadline.take().is_some() {
-                            persist_current(
-                                &path,
-                                &current,
-                                options.atomic_replace.as_ref(),
-                                &mut current_hash,
+                            let (result, _) = persist_current_async(
+                                path.clone(),
+                                Arc::clone(&current),
+                                Arc::clone(&options.atomic_replace),
+                                current_hash,
                             )
+                            .await;
+                            result
                         } else {
                             Ok(())
                         };
@@ -86,50 +90,38 @@ pub(super) async fn run_store(args: RunStoreArgs) -> io::Result<()> {
                 if event.is_none() {
                     continue;
                 }
-                // Retries a transient missing-name window (see
-                // `vosu_sys::platform::atomic_replace` docs) briefly rather than
-                // silently dropping this reload on a load-dependent Windows race.
-                // Blocking (not `read_published_async`): this runs inside
-                // `spawn_blocking` (see `ConfigStore::initialize_with_options`).
-                // Read before taking `publish_lock`: reading under the lock
-                // would order nothing that reading outside it does not, and
-                // would otherwise hold the lock across the full retry window,
-                // stalling an async `ConfigStore::update()` caller
-                // (`store.rs`) that takes the same lock.
-                let Ok(bytes) = vosu_sys::platform::read_published(&path) else {
-                    continue;
-                };
-                let _publication = publish_lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let hash = hash_bytes(&bytes);
-                if hash == current_hash {
-                    continue;
-                }
-                let Ok(content) = std::str::from_utf8(&bytes) else {
-                    continue;
-                };
-                let old = current.load_full();
-                let mut document = ConfigDocument::new((*old).clone());
-                if document.refresh(content).is_err() {
-                    continue;
-                }
-                let new = Arc::new(document.into_config());
-                current_hash = hash;
-                if *old != *new {
-                    run_before_publish(&before_publish, &new);
-                    current.store(new.clone());
-                    snapshots.send_replace(new.clone());
-                    let _ = changed.send(ConfigChanged { old, new });
+                let reload_path = path.clone();
+                let reload_current = Arc::clone(&current);
+                let reload_changed = changed.clone();
+                let reload_snapshots = snapshots.clone();
+                let reload_before_publish = Arc::clone(&before_publish);
+                let reload_publish_lock = Arc::clone(&publish_lock);
+                let prior_hash = current_hash;
+                if let Ok(updated_hash) = tokio::task::spawn_blocking(move || {
+                    reload_from_disk(
+                        &reload_path,
+                        &reload_current,
+                        &reload_changed,
+                        &reload_snapshots,
+                        &reload_before_publish,
+                        &reload_publish_lock,
+                        prior_hash,
+                    )
+                })
+                .await
+                {
+                    current_hash = updated_hash;
                 }
             }
             () = wait_for_deadline(save_deadline), if save_deadline.is_some() => {
-                let result = persist_current(
-                    &path,
-                    &current,
-                    options.atomic_replace.as_ref(),
-                    &mut current_hash,
-                );
+                let (result, updated_hash) = persist_current_async(
+                    path.clone(),
+                    Arc::clone(&current),
+                    Arc::clone(&options.atomic_replace),
+                    current_hash,
+                )
+                .await;
+                current_hash = updated_hash;
                 save_deadline = if result.is_err() {
                     Some(tokio::time::Instant::now() + options.debounce)
                 } else {
@@ -138,6 +130,67 @@ pub(super) async fn run_store(args: RunStoreArgs) -> io::Result<()> {
             }
         }
     }
+}
+
+async fn persist_current_async(
+    path: PathBuf,
+    current: Arc<ArcSwap<Config>>,
+    atomic_replace: Arc<dyn AtomicReplace>,
+    mut current_hash: [u8; 32],
+) -> (io::Result<()>, [u8; 32]) {
+    match tokio::task::spawn_blocking(move || {
+        let result = persist_current(&path, &current, atomic_replace.as_ref(), &mut current_hash);
+        (result, current_hash)
+    })
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(error) => (Err(io::Error::other(error)), current_hash),
+    }
+}
+
+fn reload_from_disk(
+    path: &Path,
+    current: &ArcSwap<Config>,
+    changed: &broadcast::Sender<ConfigChanged>,
+    snapshots: &watch::Sender<Arc<Config>>,
+    before_publish: &RwLock<Vec<BeforePublishHook>>,
+    publish_lock: &Mutex<()>,
+    current_hash: [u8; 32],
+) -> [u8; 32] {
+    // Retries a transient missing-name window (see
+    // `vosu_sys::platform::atomic_replace` docs) briefly rather than
+    // silently dropping this reload on a load-dependent Windows race.
+    // Read before taking `publish_lock`: reading under the lock would order
+    // nothing that reading outside it does not, and would otherwise hold the
+    // lock across the full retry window, stalling an async
+    // `ConfigStore::update()` caller (`store.rs`) that takes the same lock.
+    let Ok(bytes) = vosu_sys::platform::read_published(path) else {
+        return current_hash;
+    };
+    let _publication = publish_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let hash = hash_bytes(&bytes);
+    if hash == current_hash {
+        return current_hash;
+    }
+    let Ok(content) = std::str::from_utf8(&bytes) else {
+        return current_hash;
+    };
+    let old = current.load_full();
+    let mut document = ConfigDocument::new((*old).clone());
+    if document.refresh(content).is_err() {
+        return current_hash;
+    }
+    let new = Arc::new(document.into_config());
+    if *old != *new {
+        run_before_publish(before_publish, &new);
+        current.store(new.clone());
+        snapshots.send_replace(new.clone());
+        let _ = changed.send(ConfigChanged { old, new });
+    }
+    hash
 }
 
 pub(super) fn run_before_publish(hooks: &RwLock<Vec<BeforePublishHook>>, next: &Config) {

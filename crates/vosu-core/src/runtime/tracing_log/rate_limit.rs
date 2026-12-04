@@ -5,6 +5,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
+use tokio::sync::Notify;
 use tracing::{Level, Metadata, callsite::Identifier};
 
 pub(super) const WINDOW: Duration = Duration::from_secs(1);
@@ -21,6 +22,7 @@ pub(super) struct RateLimiter {
     pub(super) logger: Logger,
     window: Duration,
     budgets: Mutex<HashMap<Identifier, Budget>>,
+    wake: Notify,
 }
 impl RateLimiter {
     pub(super) fn new(logger: Logger, window: Duration) -> Self {
@@ -28,10 +30,29 @@ impl RateLimiter {
             logger,
             window,
             budgets: Mutex::default(),
+            wake: Notify::new(),
+        }
+    }
+    pub(super) fn has_suppressed(&self) -> bool {
+        self.budgets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .any(|budget| budget.suppressed != 0)
+    }
+    pub(super) async fn wait_for_suppression(&self) {
+        loop {
+            let notified = self.wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.has_suppressed() {
+                return;
+            }
+            notified.await;
         }
     }
     pub(super) fn permit(&self, metadata: &'static Metadata<'static>, now: Instant) -> bool {
-        let (allowed, summary) = {
+        let (allowed, summary, notify_flush) = {
             let mut budgets = self
                 .budgets
                 .lock()
@@ -55,13 +76,18 @@ impl RateLimiter {
                 0
             };
             let allowed = budget.sent < LINES_PER_WINDOW;
+            let mut notify_flush = false;
             if allowed {
                 budget.sent += 1;
             } else {
                 budget.suppressed = budget.suppressed.saturating_add(1);
+                notify_flush = budget.suppressed == 1;
             }
-            (allowed, summary)
+            (allowed, summary, notify_flush)
         };
+        if notify_flush {
+            self.wake.notify_one();
+        }
         self.report(metadata, summary);
         allowed
     }

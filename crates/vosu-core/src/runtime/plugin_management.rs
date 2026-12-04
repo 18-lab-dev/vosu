@@ -389,6 +389,10 @@ impl PluginManagement {
         self
     }
 
+    pub(super) fn local_pool(&self) -> Option<Arc<crate::plugin::WorkerPool>> {
+        self.local_pool.clone()
+    }
+
     fn managed_plugin(&self, id: &str) -> Option<Arc<ManagedPlugin>> {
         self.find(id).or_else(|| {
             self.catalog

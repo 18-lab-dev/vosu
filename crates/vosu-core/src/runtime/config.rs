@@ -79,15 +79,9 @@ pub(super) async fn initialize_startup_storage(
                     io::Error::other("prerelease configuration root has no normal parent")
                 })?
                 .to_path_buf();
-            let target_check = target.clone();
-            let first_run =
-                tokio::task::spawn_blocking(move || is_prerelease_first_run(&target_check))
-                    .await
-                    .map_err(|error| {
-                        io::Error::other(format!("prerelease probe task failed: {error}"))
-                    })??;
-            let config =
-                ConfigStore::initialize_prerelease(target, normal.join("vosu.toml")).await?;
+            let (config, first_run) =
+                ConfigStore::initialize_prerelease_with_first_run(target, normal.join("vosu.toml"))
+                    .await?;
             if first_run {
                 let osu_schema = migration_schemas(bundle)?.osu;
                 let store = Arc::clone(&settings_store);
@@ -102,26 +96,6 @@ pub(super) async fn initialize_startup_storage(
             Ok((config, settings_store))
         }
     }
-}
-
-fn is_prerelease_first_run(target: &std::path::Path) -> io::Result<bool> {
-    match vosu_sys::platform::read_published(target) {
-        Ok(_) => return Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let parent = target.parent().unwrap_or_else(|| std::path::Path::new("."));
-    for local in [
-        parent.join("vosu.env"),
-        parent.join(crate::config::PRE_RENAME_ENV_FILENAME),
-    ] {
-        match std::fs::symlink_metadata(local) {
-            Ok(_) => return Ok(false),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(true)
 }
 
 /// Read-only import of the 5 `vosu.osu` keys from the normal root into
