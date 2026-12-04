@@ -1,3 +1,4 @@
+use super::version_req::FastVersionReq;
 use super::*;
 use crate::catalog::sources::SourceIdentity;
 use semver::Version;
@@ -625,7 +626,7 @@ fn fast_version_req_matches_sdk_requirement_across_semver_and_prereleases() {
     ];
     for raw in raw_reqs {
         let req = Requirement::parse("field:acme.provider", raw).unwrap();
-        let fast = super::solve::FastVersionReq::for_requirement(&req).unwrap();
+        let fast = FastVersionReq::for_requirement(&req).unwrap();
         for version in versions {
             assert_eq!(
                 fast.satisfied_by(&req, "field:acme.provider", version),
@@ -640,7 +641,7 @@ fn fast_version_req_matches_sdk_requirement_across_semver_and_prereleases() {
         }
     }
     let game_req = Requirement::parse("game:osu", "*").unwrap();
-    let game_fast = super::solve::FastVersionReq::for_requirement(&game_req).unwrap();
+    let game_fast = FastVersionReq::for_requirement(&game_req).unwrap();
     for version in ["*", "1.0.0", ""] {
         assert_eq!(
             game_fast.satisfied_by(&game_req, "game:osu", version),
@@ -648,5 +649,59 @@ fn fast_version_req_matches_sdk_requirement_across_semver_and_prereleases() {
             "game version={version}"
         );
     }
-    assert!(super::solve::FastVersionReq::parse_non_game("^01").is_err());
+    assert!(FastVersionReq::parse_non_game("^01").is_err());
+}
+
+fn semver_component() -> impl proptest::strategy::Strategy<Value = u64> {
+    proptest::prop_oneof![
+        0..4u64,
+        proptest::strategy::Just(u64::MAX),
+        proptest::arbitrary::any::<u64>(),
+    ]
+}
+
+proptest::proptest! {
+    #![proptest_config(vosu_proptest::vosu_proptest_config())]
+
+    #[test]
+    fn prop_fast_version_req_matches_semver(
+        major in semver_component(),
+        minor in semver_component(),
+        patch in semver_component(),
+        prerelease in "[a-z]{1,8}\\.[0-9]",
+        build in "[a-zA-Z0-9-]{1,8}\\.001",
+    ) {
+        let base = format!("{major}.{minor}.{patch}");
+        let prerelease_version = format!("{base}-{prerelease}");
+        let versions = [
+            base.clone(),
+            format!("{base}+{build}"),
+            prerelease_version.clone(),
+            format!("{prerelease_version}+{build}"),
+        ];
+        let requirements = [
+            "*".to_owned(),
+            format!("^{major}"),
+            format!("^{}", major ^ 1),
+            format!("^{major}.{minor}"),
+            format!("{major}.*"),
+            format!("={base}"),
+            format!("={prerelease_version}+other.002"),
+            format!(">={prerelease_version}, <={base}"),
+        ];
+        for raw_req in requirements {
+            let fast = FastVersionReq::parse_non_game(&raw_req).unwrap();
+            let reference = semver::VersionReq::parse(&raw_req).unwrap();
+            for raw_version in &versions {
+                let version = Version::parse(raw_version).unwrap();
+                proptest::prop_assert_eq!(
+                    fast.matches_version(raw_version),
+                    reference.matches(&version),
+                    "requirement={}, version={}",
+                    raw_req,
+                    raw_version,
+                );
+            }
+        }
+    }
 }

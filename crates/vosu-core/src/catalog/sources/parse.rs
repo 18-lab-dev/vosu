@@ -26,8 +26,7 @@ impl SourceIdentity {
 
     /// Production allowlist only; the fixture switch never changes disk settings.
     pub(crate) fn is_allowlisted(&self) -> bool {
-        let s = self.as_str();
-        s.as_bytes().first() == Some(&b'1') && OFFICIAL_SOURCES.contains(&s)
+        OFFICIAL_SOURCES.contains(&self.as_str())
     }
 
     pub(crate) fn is_official_fixture(&self) -> bool {

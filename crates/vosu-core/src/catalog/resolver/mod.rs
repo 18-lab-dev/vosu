@@ -8,6 +8,7 @@ mod optional;
 mod solve;
 #[cfg(test)]
 mod tests;
+mod version_req;
 
 pub use builtins::BuiltinProviders;
 pub use candidates::{Candidate, Installed, Request, Snapshot};

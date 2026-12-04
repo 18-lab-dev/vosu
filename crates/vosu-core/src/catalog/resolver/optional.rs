@@ -1,7 +1,4 @@
-use super::{
-    Edge, Failure, Node,
-    solve::{FastVersionReq, Search},
-};
+use super::{Edge, Failure, Node, solve::Search, version_req::FastVersionReq};
 use vosu_plugin_api::manifest::Requirement;
 
 impl Search<'_, '_> {
