@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 
 use tokio_util::sync::CancellationToken;
@@ -10,11 +10,11 @@ use super::{NetworkError, PartialDirectory, ZipLimits};
 
 /// Opens a preflighted archive and refuses it unless the decoder read the
 /// central directory that the archive's own end record describes.
-pub fn open_preflighted_zip(
-    file: std::fs::File,
+pub fn open_preflighted_zip<R: Read + Seek>(
+    reader: R,
     entries: u64,
-) -> Result<zip::ZipArchive<std::fs::File>, NetworkError> {
-    let archive = zip::ZipArchive::new(file)?;
+) -> Result<zip::ZipArchive<R>, NetworkError> {
+    let archive = zip::ZipArchive::new(reader)?;
     if archive.len() as u64 != entries {
         return Err(NetworkError::UnsafeZip(
             "ZIP central directory does not match its end record".into(),
@@ -315,12 +315,7 @@ fn extract_entries(
     if cancel.is_cancelled() {
         return Err(NetworkError::Cancelled);
     }
-    let mut archive = zip::ZipArchive::new(io::BufReader::with_capacity(64 * 1024, file))?;
-    if archive.len() as u64 != entries {
-        return Err(NetworkError::UnsafeZip(
-            "ZIP central directory does not match its end record".into(),
-        ));
-    }
+    let mut archive = open_preflighted_zip(io::BufReader::with_capacity(64 * 1024, file), entries)?;
     if archive.len() > limits.max_entries {
         return Err(NetworkError::UnsafeZip("entry limit exceeded".into()));
     }

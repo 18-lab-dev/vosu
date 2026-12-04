@@ -866,6 +866,7 @@ fn zip_install_is_atomic_and_preserves_old_on_cancellation() {
 
 #[test]
 fn preflight_handles_chunk_boundaries_decoys_and_nonzero_cursor() {
+    use super::zip_preflight::SCAN_CHUNK;
     use std::io::Seek;
 
     let empty = stored_zip(&[("blob.bin", &[])], b"ok");
@@ -873,8 +874,14 @@ fn preflight_handles_chunk_boundaries_decoys_and_nonzero_cursor() {
     let overhead = empty_bytes.len() - 24;
 
     // Place decoy 0x05 0x06 bytes near the real EOCD, and land the real EOCD
-    // across every 64 KiB scan-chunk boundary alignment.
-    for target_eocd_offset in [65_536 - 3, 65_536 - 2, 65_536 - 1, 65_536 - 10, 65_536 + 5] {
+    // across the platform's scan-chunk boundary and just before and after it.
+    for target_eocd_offset in [
+        SCAN_CHUNK - 3,
+        SCAN_CHUNK - 2,
+        SCAN_CHUNK - 1,
+        SCAN_CHUNK - 10,
+        SCAN_CHUNK + 5,
+    ] {
         let body_len = target_eocd_offset - overhead;
         let mut body = vec![0xaa; body_len];
         body[body_len - 20..body_len - 16].copy_from_slice(b"XX\x05\x06");
@@ -895,8 +902,8 @@ fn preflight_handles_chunk_boundaries_decoys_and_nonzero_cursor() {
         assert_eq!(file.stream_position().unwrap(), 0);
     }
 
-    // ZIP64 record straddling the 64 KiB boundary must still be read and capped.
-    let mut payload = vec![0u8; 65_536 - 12];
+    // A ZIP64 record straddling the chunk boundary must still be read and capped.
+    let mut payload = vec![0u8; SCAN_CHUNK - 12];
     let rec_offset = payload.len() as u64;
     let mut z64 = vec![0u8; 56];
     z64[..4].copy_from_slice(b"PK\x06\x06");
@@ -917,19 +924,9 @@ fn preflight_handles_chunk_boundaries_decoys_and_nonzero_cursor() {
         Err(NetworkError::UnsafeZip(message)) if message == "entry limit exceeded"
     ));
 
-    // Also verify 128 KiB and 256 KiB scan-chunk boundary alignments.
-    for target_eocd_offset in [
-        131_072 - 3,
-        131_072 - 2,
-        131_072 - 1,
-        131_072 - 10,
-        131_072 + 5,
-        262_144 - 3,
-        262_144 - 2,
-        262_144 - 1,
-        262_144 - 10,
-        262_144 + 5,
-    ] {
+    // Also cover these alignments within a single chunk.
+    let inner = SCAN_CHUNK / 2;
+    for target_eocd_offset in [inner - 3, inner - 2, inner - 1, inner - 10, inner + 5] {
         let body_len = target_eocd_offset - overhead;
         let mut body = vec![0xaa; body_len];
         body[body_len - 20..body_len - 16].copy_from_slice(b"XX\x05\x06");

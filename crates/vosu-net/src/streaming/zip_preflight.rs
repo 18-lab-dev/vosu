@@ -5,19 +5,66 @@ use tokio_util::sync::CancellationToken;
 use super::NetworkError;
 
 #[cfg(target_os = "linux")]
-const SCAN_CHUNK: usize = 256 * 1024;
+use std::os::unix::fs::FileExt;
+
+#[cfg(target_os = "linux")]
+pub(super) const SCAN_CHUNK: usize = 256 * 1024;
 #[cfg(not(target_os = "linux"))]
-const SCAN_CHUNK: usize = 128 * 1024;
+pub(super) const SCAN_CHUNK: usize = 128 * 1024;
 const SCAN_PAD: usize = 64;
 const MAX_EOCD_CANDIDATES: usize = 100_000;
 
-type EocdScanner = fn(&[u8]) -> Option<usize>;
+mod scanner {
+    use super::find_eocd_fallback;
+    #[cfg(target_arch = "x86_64")]
+    use super::{find_eocd_avx2, find_eocd_avx512bw};
 
-#[cfg(target_os = "linux")]
-#[repr(C, align(64))]
-struct AlignedUninitScanBuf([std::mem::MaybeUninit<u8>; SCAN_PAD + SCAN_CHUNK]);
+    #[derive(Clone, Copy)]
+    pub(super) struct EocdScanner(unsafe fn(&[u8]) -> Option<usize>);
 
-#[cfg(not(target_os = "linux"))]
+    impl EocdScanner {
+        pub(super) fn select() -> Self {
+            #[cfg(target_arch = "x86_64")]
+            {
+                if let Some(scanner) = Self::avx512bw().or_else(Self::avx2) {
+                    return scanner;
+                }
+            }
+            Self::fallback()
+        }
+
+        pub(super) fn fallback() -> Self {
+            Self(find_eocd_fallback)
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        pub(super) fn avx2() -> Option<Self> {
+            if !std::arch::is_x86_feature_detected!("avx2") {
+                return None;
+            }
+            Some(Self(find_eocd_avx2))
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        pub(super) fn avx512bw() -> Option<Self> {
+            if !std::arch::is_x86_feature_detected!("avx512f")
+                || !std::arch::is_x86_feature_detected!("avx512bw")
+            {
+                return None;
+            }
+            Some(Self(find_eocd_avx512bw))
+        }
+
+        pub(super) fn find(self, haystack: &[u8]) -> Option<usize> {
+            // SAFETY: Only the constructors above can set the pointer, and
+            // each SIMD constructor checks all features required by its target.
+            unsafe { (self.0)(haystack) }
+        }
+    }
+}
+
+use scanner::EocdScanner;
+
 #[repr(C, align(64))]
 struct AlignedScanBuf([u8; SCAN_PAD + SCAN_CHUNK]);
 
@@ -189,13 +236,6 @@ fn find_eocd_fallback(haystack: &[u8]) -> Option<usize> {
     find_eocd_tail(haystack, i)
 }
 
-#[cfg(target_arch = "x86_64")]
-fn find_eocd_avx512bw_wrapper(haystack: &[u8]) -> Option<usize> {
-    // SAFETY: `select_eocd_scanner` only returns this wrapper when both
-    // `avx512f` and `avx512bw` are detected on the current CPU.
-    unsafe { find_eocd_avx512bw(haystack) }
-}
-
 /// # Safety
 /// The current CPU must support the `avx512f` and `avx512bw` target features.
 #[cfg(target_arch = "x86_64")]
@@ -274,12 +314,6 @@ unsafe fn find_eocd_avx512bw(haystack: &[u8]) -> Option<usize> {
     }
 
     find_eocd_tail(haystack, i - 3)
-}
-
-#[cfg(target_arch = "x86_64")]
-fn find_eocd_avx2_wrapper(haystack: &[u8]) -> Option<usize> {
-    // SAFETY: `select_eocd_scanner` only returns this wrapper when `is_x86_feature_detected!("avx2")` is true.
-    unsafe { find_eocd_avx2(haystack) }
 }
 
 /// # Safety
@@ -364,41 +398,12 @@ unsafe fn find_eocd_avx2(haystack: &[u8]) -> Option<usize> {
     find_eocd_tail(haystack, i - 3)
 }
 
-fn select_eocd_scanner() -> EocdScanner {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx512f")
-            && std::arch::is_x86_feature_detected!("avx512bw")
-        {
-            return find_eocd_avx512bw_wrapper;
-        }
-        if std::arch::is_x86_feature_detected!("avx2") {
-            return find_eocd_avx2_wrapper;
-        }
-    }
-    find_eocd_fallback
-}
-
 #[cfg(target_os = "linux")]
-fn pread_into_uninit(
-    file: &std::fs::File,
-    offset: u64,
-    dst: &mut [std::mem::MaybeUninit<u8>],
-) -> io::Result<usize> {
-    use std::os::fd::AsRawFd;
-    let fd = file.as_raw_fd();
-    let off = libc::off_t::try_from(offset)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "ZIP offset overflow"))?;
+fn read_scan_chunk(file: &std::fs::File, offset: u64, dst: &mut [u8]) -> io::Result<usize> {
     loop {
-        // SAFETY: `fd` is a valid open descriptor borrowed from `file`, and
-        // `dst.as_mut_ptr()` points to `dst.len()` writable bytes.
-        let n = unsafe { libc::pread(fd, dst.as_mut_ptr().cast(), dst.len(), off) };
-        if n >= 0 {
-            return Ok(n as usize);
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() != io::ErrorKind::Interrupted {
-            return Err(err);
+        match file.read_at(dst, offset) {
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
         }
     }
 }
@@ -434,7 +439,7 @@ pub fn preflight_zip_entries(
         return Err(NetworkError::NotZip);
     }
 
-    let find_eocd = select_eocd_scanner();
+    let scanner = EocdScanner::select();
     let mut offset = 0u64;
     #[cfg(target_os = "linux")]
     let mut file_pos = u64::MAX;
@@ -443,10 +448,6 @@ pub fn preflight_zip_entries(
         file.seek(SeekFrom::Start(0))?;
         0u64
     };
-    #[cfg(target_os = "linux")]
-    let mut buf =
-        AlignedUninitScanBuf([const { std::mem::MaybeUninit::uninit() }; SCAN_PAD + SCAN_CHUNK]);
-    #[cfg(not(target_os = "linux"))]
     let mut buf = AlignedScanBuf([0u8; SCAN_PAD + SCAN_CHUNK]);
     let mut overlap = 0usize;
     let mut last_candidate = None;
@@ -457,40 +458,25 @@ pub fn preflight_zip_entries(
             return Err(NetworkError::Cancelled);
         }
         #[cfg(target_os = "linux")]
-        let (read, scan) = {
-            let read =
-                pread_into_uninit(file, offset, &mut buf.0[SCAN_PAD..SCAN_PAD + SCAN_CHUNK])?;
-            if read == 0 {
-                break;
-            }
-            let start = SCAN_PAD - overlap;
-            let end = SCAN_PAD + read;
-            // SAFETY: `buf.0[start..SCAN_PAD]` was initialized by `copy_within`
-            // from the previous chunk's initialized bytes (empty when `overlap == 0`),
-            // and `buf.0[SCAN_PAD..end]` was just initialized by `pread_into_uninit`.
-            let scan = unsafe {
-                std::slice::from_raw_parts(buf.0[start..end].as_ptr().cast::<u8>(), end - start)
-            };
-            (read, scan)
-        };
+        let read = read_scan_chunk(file, offset, &mut buf.0[SCAN_PAD..])?;
         #[cfg(not(target_os = "linux"))]
-        let (read, scan) = {
+        let read = {
             if file_pos != offset {
                 file.seek(SeekFrom::Start(offset))?;
                 file_pos = offset;
             }
-            let read = file.read(&mut buf.0[SCAN_PAD..SCAN_PAD + SCAN_CHUNK])?;
-            if read == 0 {
-                break;
-            }
+            let read = file.read(&mut buf.0[SCAN_PAD..])?;
             file_pos += read as u64;
-            let start = SCAN_PAD - overlap;
-            let end = SCAN_PAD + read;
-            (read, &buf.0[start..end])
+            read
         };
+        if read == 0 {
+            break;
+        }
+        let end = SCAN_PAD + read;
+        let scan = &buf.0[SCAN_PAD - overlap..end];
         let base = offset.saturating_sub(overlap as u64);
         let mut cursor = 0usize;
-        while let Some(rel) = find_eocd(&scan[cursor..]) {
+        while let Some(rel) = scanner.find(&scan[cursor..]) {
             let index = cursor + rel;
             cursor = index + 4;
             if cancel.is_cancelled() {
@@ -517,7 +503,6 @@ pub fn preflight_zip_entries(
         }
         let total = scan.len();
         let next_overlap = total.min(3);
-        let end = SCAN_PAD + read;
         buf.0
             .copy_within(end - next_overlap..end, SCAN_PAD - next_overlap);
         overlap = next_overlap;
@@ -549,30 +534,28 @@ mod tests {
 
     #[test]
     fn zip64_and_eocd_scanners_agree_across_offsets_and_decoys() {
-        let mut scanners: Vec<(&str, EocdScanner)> = vec![
-            ("fallback", find_eocd_fallback),
-            ("selected", select_eocd_scanner()),
+        let tiers = [
+            ("fallback", Some(EocdScanner::fallback())),
+            ("selected", Some(EocdScanner::select())),
+            #[cfg(target_arch = "x86_64")]
+            ("avx2", EocdScanner::avx2()),
+            #[cfg(target_arch = "x86_64")]
+            ("avx512bw", EocdScanner::avx512bw()),
         ];
-        #[cfg(target_arch = "x86_64")]
-        {
-            if std::arch::is_x86_feature_detected!("avx2") {
-                scanners.push(("avx2", find_eocd_avx2_wrapper));
-            }
-            if std::arch::is_x86_feature_detected!("avx512f")
-                && std::arch::is_x86_feature_detected!("avx512bw")
-            {
-                scanners.push(("avx512bw", find_eocd_avx512bw_wrapper));
-            }
-        }
+        let scanners = || {
+            tiers
+                .into_iter()
+                .filter_map(|(name, scanner)| Some((name, scanner?)))
+        };
         for short_len in 0..4 {
             let short = vec![b'P'; short_len];
-            for &(name, scanner) in &scanners {
-                assert_eq!(scanner(&short), None, "{name} short len {short_len}");
+            for (name, scanner) in scanners() {
+                assert_eq!(scanner.find(&short), None, "{name} short len {short_len}");
             }
         }
         let mut buf = vec![0xaa; 300];
-        for &(name, scanner) in &scanners {
-            assert_eq!(scanner(&buf), None, "{name} empty");
+        for (name, scanner) in scanners() {
+            assert_eq!(scanner.find(&buf), None, "{name} empty");
         }
 
         // Place false-positive (0x05, 0x06) pairs across 32/64/128-byte boundaries
@@ -584,16 +567,16 @@ mod tests {
         for pos in 0..=buf.len() - 4 {
             let mut copy = buf.clone();
             copy[pos..pos + 4].copy_from_slice(b"PK\x05\x06");
-            for &(name, scanner) in &scanners {
-                assert_eq!(scanner(&copy), Some(pos), "{name} at {pos}");
+            for (name, scanner) in scanners() {
+                assert_eq!(scanner.find(&copy), Some(pos), "{name} at {pos}");
             }
         }
         // Multiple real signatures inside the same 128-byte block must report the earliest.
         let mut multi = buf.clone();
         multi[17..21].copy_from_slice(b"PK\x05\x06");
         multi[80..84].copy_from_slice(b"PK\x05\x06");
-        for &(name, scanner) in &scanners {
-            assert_eq!(scanner(&multi), Some(17), "{name} multi");
+        for (name, scanner) in scanners() {
+            assert_eq!(scanner.find(&multi), Some(17), "{name} multi");
         }
     }
 
