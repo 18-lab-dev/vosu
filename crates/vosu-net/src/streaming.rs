@@ -527,6 +527,7 @@ pub fn is_global_unicast(address: IpAddr) -> bool {
 }
 
 mod archive;
+mod zip_preflight;
 
 pub use archive::{
     StagedTree, extract_zip_atomic, extract_zip_atomic_validated, extract_zip_staged,

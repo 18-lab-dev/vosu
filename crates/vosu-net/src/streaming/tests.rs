@@ -916,6 +916,32 @@ fn preflight_handles_chunk_boundaries_decoys_and_nonzero_cursor() {
         preflight_zip_entries(&mut file.reopen().unwrap(), 100_000, &CancellationToken::new()),
         Err(NetworkError::UnsafeZip(message)) if message == "entry limit exceeded"
     ));
+
+    // Also verify 128 KiB scan-chunk boundary alignments.
+    for target_eocd_offset in [
+        131_072 - 3,
+        131_072 - 2,
+        131_072 - 1,
+        131_072 - 10,
+        131_072 + 5,
+    ] {
+        let body_len = target_eocd_offset - overhead;
+        let mut body = vec![0xaa; body_len];
+        body[body_len - 20..body_len - 16].copy_from_slice(b"XX\x05\x06");
+        let zip = stored_zip(&[("blob.bin", &body)], b"ok");
+        let bytes = std::fs::read(zip.path()).unwrap();
+        assert_eq!(
+            &bytes[target_eocd_offset..target_eocd_offset + 4],
+            b"PK\x05\x06",
+            "expected EOCD at {target_eocd_offset}"
+        );
+        assert_eq!(
+            preflight_zip_entries(&mut zip.reopen().unwrap(), 10, &CancellationToken::new())
+                .unwrap(),
+            1,
+            "target offset {target_eocd_offset}"
+        );
+    }
 }
 
 #[cfg(unix)]
