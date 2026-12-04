@@ -64,9 +64,12 @@ pub(super) fn initialize_file_with_toml(
     let bytes = document.serialize().into_bytes();
 
     let mut deprecated = Vec::new();
-    for content in [pre_rename_env_content.as_deref(), vosu_env_content.as_deref()]
-        .into_iter()
-        .flatten()
+    for content in [
+        pre_rename_env_content.as_deref(),
+        vosu_env_content.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
     {
         for binding in env_binding_order(content) {
             if super::document::RETIRED_BINDINGS.contains(&binding.as_str())
