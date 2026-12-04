@@ -158,8 +158,9 @@ def daemon_accounting(pid):
     if stat[0] in {"Z", "X"}:
         raise RuntimeError("daemon exited before accounting sample")
     # PID and comm are omitted, so fields 14--17 and 24 have indices 11--14 and 21.
-    ticks = sum(int(value) for value in stat[11:15])
-    return ticks, int(stat[21]) * os.sysconf("SC_PAGE_SIZE")
+    reaped_ticks = sum(int(value) for value in stat[13:15])
+    total_ticks = sum(int(value) for value in stat[11:13]) + reaped_ticks
+    return total_ticks, reaped_ticks, int(stat[21]) * os.sysconf("SC_PAGE_SIZE")
 
 
 def process_caps(pid):
@@ -269,7 +270,11 @@ def launch(binary, args, *, prime):
             finally:
                 signal.setitimer(signal.ITIMER_REAL, 0)
             ready = time.monotonic_ns()
-            ready_ticks, _ = daemon_accounting(child.pid)
+            # Ready can arrive before the first /proc accounting tick. Linux's
+            # process-wide CPUCLOCK_SCHED (2) uses the complemented PID above
+            # the three clock bits and counts all threads at ns precision.
+            ready_cpu_ns = time.clock_gettime_ns((~child.pid << 3) | 2)
+            ready_ticks, ready_reaped_ticks, _ = daemon_accounting(child.pid)
             affinity = sorted(os.sched_getaffinity(child.pid))
             if affinity != sorted(os.sched_getaffinity(0)):
                 raise RuntimeError("daemon CPU affinity differs from the measurement process")
@@ -287,13 +292,13 @@ def launch(binary, args, *, prime):
             if not prime:
                 until = ready / 1e9 + args.idle_seconds
                 time.sleep(max(0, until - time.monotonic()))
-                idle_ticks, rss = daemon_accounting(child.pid)
+                idle_ticks, _, rss = daemon_accounting(child.pid)
                 if time.monotonic() > until + 0.05:
                     raise RuntimeError("idle sample missed the fixed accounting window")
                 hz = identity["cpu_ticks_per_second"]
                 sample = {
                     "startup_ready_ns": ready - start,
-                    "startup_cpu_ns": ready_ticks * 10**9 // hz,
+                    "startup_cpu_ns": ready_cpu_ns + ready_reaped_ticks * 10**9 // hz,
                     "idle_cpu_ns": (idle_ticks - ready_ticks) * 10**9 // hz,
                     "idle_rss_bytes": rss,
                 }
