@@ -105,6 +105,8 @@ pub(super) struct ManagedPlugin {
     directory: Option<PathBuf>,
     installed_provenance: Option<Provenance>,
     package: parking_lot::RwLock<Option<Arc<Package>>>,
+    /// For display only. Refused packages are never management targets.
+    refused_package: Option<Arc<Package>>,
     /// Why it never became a supervised instance: a load refusal, or an
     /// in-process `create` failure.
     failure: Option<String>,
@@ -176,6 +178,7 @@ impl Roster {
             directory,
             installed_provenance: None,
             package: parking_lot::RwLock::new(Some(Arc::new(package))),
+            refused_package: None,
             failure,
             inactive: None,
         }));
@@ -195,6 +198,7 @@ impl Roster {
             directory: None,
             installed_provenance: None,
             package: parking_lot::RwLock::new(Some(Arc::new(Package::of(plugin)))),
+            refused_package: None,
             failure: None,
             inactive: Some(reason),
         }));
@@ -208,12 +212,18 @@ impl Roster {
         directory: Option<PathBuf>,
         error: String,
     ) {
+        let refused_package = directory
+            .as_deref()
+            .and_then(Package::read_refused)
+            .filter(|package| !self.contains(&package.id))
+            .map(Arc::new);
         self.0.push(Arc::new(ManagedPlugin {
             instance,
             trust,
             directory,
             installed_provenance: None,
             package: parking_lot::RwLock::new(None),
+            refused_package,
             failure: Some(error),
             inactive: None,
         }));
@@ -245,6 +255,7 @@ pub(super) struct PluginManagement {
     local_plugins_dir: Option<PathBuf>,
     local_pool: Option<Arc<crate::plugin::WorkerPool>>,
     opener: Arc<dyn crate::server::overlay_folders::FolderOpener>,
+    tools: std::sync::Weak<crate::tools::ToolRegistry>,
 }
 
 /// A listing hash is scoped to this package and generation. Approval and
@@ -371,6 +382,7 @@ impl PluginManagement {
             local_plugins_dir: None,
             local_pool: None,
             opener: Arc::new(crate::server::overlay_folders::SystemOpener),
+            tools: std::sync::Weak::new(),
         }
     }
 
@@ -518,11 +530,18 @@ impl PluginManagement {
             "approved": false,
             "approval": null,
             "has_settings": false,
+            "dependencies": [],
+            "used_by": [],
         });
         if plugin.trust == Trust::Installed {
             view["source"] = json!("catalog");
         }
         let Some(package) = reviewed.as_ref().or(current_package.as_deref()) else {
+            if let Some(package) = &plugin.refused_package {
+                view["id"] = json!(package.id);
+                view["name"] = json!(package.name);
+                view["version"] = json!(package.version);
+            }
             view["reason"] = json!("load");
             view["detail"] = json!(plugin.failure);
             return view;
@@ -627,18 +646,11 @@ impl PluginManagement {
         view
     }
 
-    fn listed(&self) -> Vec<(PluginInstanceId, Value)> {
-        let view = |plugin: &ManagedPlugin| (plugin.instance, self.view(plugin, None));
-        let roster = self.roster.read().0.clone();
-        let mut plugins: Vec<_> = roster.iter().map(|plugin| view(plugin)).collect();
+    fn roster_snapshot(&self) -> Vec<Arc<ManagedPlugin>> {
+        let mut plugins = self.roster.read().0.clone();
         if let Some((_, handoff)) = &self.catalog {
-            plugins.extend(
-                handoff
-                    .processes()
-                    .iter()
-                    .chain(handoff.in_process_plugins().iter())
-                    .map(|plugin| view(plugin)),
-            );
+            plugins.extend(handoff.processes());
+            plugins.extend(handoff.in_process_plugins());
         }
         plugins
     }
@@ -953,6 +965,8 @@ impl PluginManagementRoutes for PluginManagement {
 
 #[path = "plugin_management_catalog.rs"]
 mod catalog;
+#[path = "plugin_management_dependencies.rs"]
+mod dependencies;
 #[path = "plugin_management_dev.rs"]
 mod dev;
 #[path = "plugin_management_lifecycle.rs"]

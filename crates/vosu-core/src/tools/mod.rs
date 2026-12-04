@@ -22,6 +22,7 @@ mod tests;
 mod view;
 
 use crate::catalog::install::InstalledStore;
+use crate::catalog::resolver::{DependencyIndex, DependencySource};
 use manifest::ToolPackage;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -133,6 +134,7 @@ pub struct ToolRegistry {
     /// `ToolView.update_available` for a catalog-installed tool (M7 D1);
     /// unset (no update) until the catalog composition attaches it.
     updates: std::sync::OnceLock<UpdateSource>,
+    dependencies: std::sync::OnceLock<DependencySource>,
     /// Catalog source trust check, used to treat tools installed from a
     /// source the user already marked `trusted: true` as trusted automatically.
     trusted_sources: std::sync::OnceLock<TrustedSourceCheck>,
@@ -366,6 +368,7 @@ impl ToolRegistry {
             cancel: CancellationToken::new(),
             watcher: Mutex::new(None),
             updates: std::sync::OnceLock::new(),
+            dependencies: std::sync::OnceLock::new(),
             trusted_sources: std::sync::OnceLock::new(),
             opener: Mutex::new(Arc::new(crate::server::overlay_folders::SystemOpener)),
         });

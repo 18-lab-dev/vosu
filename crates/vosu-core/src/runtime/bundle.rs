@@ -119,6 +119,7 @@ pub struct OverlayInputs {
     pub catalog: OverlayCatalog,
     pub shutdown: CancellationToken,
     pub origins: Arc<crate::server::origins::Origins>,
+    pub dependency_source: Arc<std::sync::OnceLock<crate::catalog::resolver::DependencySource>>,
 }
 
 /// Everything core's runtime would otherwise name a bundled crate for.

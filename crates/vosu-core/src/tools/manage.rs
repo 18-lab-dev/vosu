@@ -77,15 +77,16 @@ impl ToolRegistry {
             .trim_start_matches('/');
         if path.is_empty() && request.method() == Method::GET {
             let entries = self.entries.lock().values().cloned().collect::<Vec<_>>();
-            return Ok(
-                json!({"tools": entries.iter().map(|e| self.tool_view(e)).collect::<Vec<_>>()}),
-            );
+            let index = self.dependency_index().await?;
+            return Ok(json!({
+                "tools": entries.iter().map(|entry| self.dashboard_view(entry, &index)).collect::<Vec<_>>()
+            }));
         }
         let (id, action) = path.split_once('/').unwrap_or((path, ""));
         let entry = self.entry(id)?;
         if request.method() == Method::GET {
             return match action {
-                "" => Ok(self.tool_view(&entry)),
+                "" => Ok(self.dashboard_view(&entry, &self.dependency_index().await?)),
                 "settings" => {
                     let values = self.settings(&entry)?;
                     Ok(match &entry.settings {

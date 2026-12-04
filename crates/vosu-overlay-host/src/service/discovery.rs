@@ -6,9 +6,20 @@ use std::time::SystemTime;
 const MAX_DISCOVERY_FILES: usize = 4096;
 
 impl CounterService {
+    pub(super) fn dependency_manifests(&self) -> Vec<PackageManifest> {
+        recursive_named_files(&self.static_root, "manifest.toml", true)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|path| manifest::read(&path).ok())
+            .collect()
+    }
+
     /// The overlay catalog scan behind [`Self::discover`]: readable entries
     /// and, separately, the folders whose files could not be read.
-    pub(super) fn scan(&self) -> Result<(Vec<Counter>, Vec<BrokenOverlay>), CounterError> {
+    pub(super) fn scan(
+        &self,
+        dependencies: Option<&mut OverlayDependencies>,
+    ) -> Result<(Vec<Counter>, Vec<BrokenOverlay>), CounterError> {
         let manifests = recursive_named_files(&self.static_root, "manifest.toml", true)?;
         let metadata = recursive_named_files(&self.static_root, "metadata.txt", true)?;
         let indexes = recursive_named_files(&self.static_root, "index.html", true)?;
@@ -20,6 +31,24 @@ impl CounterService {
             })
             .collect();
         let installed = Arc::clone(&self.installed.read().unwrap_or_else(|p| p.into_inner()));
+        if let Some(dependencies) = dependencies {
+            let entries: Vec<_> = manifests
+                .iter()
+                .filter_map(|(path, package)| {
+                    let folder = relative_folder(&self.static_root, path.parent()?).ok()?;
+                    Some((folder, package.as_ref().ok()?))
+                })
+                .collect();
+            let packages: Vec<_> = entries.iter().map(|(_, package)| *package).collect();
+            dependencies.extend(
+                entries
+                    .into_iter()
+                    .zip(installed.dependency_views(&packages))
+                    .map(|((folder, package), resolved)| {
+                        (folder, (package.fields().id.to_owned(), resolved))
+                    }),
+            );
+        }
         let supports = {
             let parsed: Vec<_> = manifests
                 .iter()

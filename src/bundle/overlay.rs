@@ -56,6 +56,7 @@ impl Overlay {
         counters.set_installed_packages(Arc::new(InstalledOverlayValidation {
             host: Arc::downgrade(&inputs.host),
             version: inputs.version,
+            dependency_source: inputs.dependency_source,
         }));
         let catalog = match inputs.catalog {
             OverlayCatalog::Production => CatalogService::production(&version),
@@ -151,6 +152,10 @@ impl OverlayComposition for Overlay {
                 (counter.folder_name, name)
             })
             .collect()
+    }
+
+    fn dependency_manifests(&self) -> Vec<PackageManifest> {
+        self.root.counters.dependency_manifests()
     }
 
     fn discover_import(&self, id: &str) -> Result<(), String> {
@@ -282,9 +287,28 @@ impl SettingsProvider for RuntimeCounterFacade {
 struct InstalledOverlayValidation {
     host: Weak<PluginHost>,
     version: semver::Version,
+    dependency_source: Arc<std::sync::OnceLock<vosu_core::catalog::resolver::DependencySource>>,
 }
 
 impl vosu_overlay_host::InstalledPackages for InstalledOverlayValidation {
+    fn dependency_views(
+        &self,
+        discovered: &[&PackageManifest],
+    ) -> Vec<Vec<vosu_surface::dependencies::PluginDependency>> {
+        let index = self
+            .dependency_source
+            .get()
+            .map(|source| source())
+            .unwrap_or_default();
+        discovered
+            .iter()
+            .map(|package| {
+                let fields = package.fields();
+                index.resolve(None, fields.requires, fields.optional)
+            })
+            .collect()
+    }
+
     fn validate_all(
         &self,
         discovered: &[&PackageManifest],

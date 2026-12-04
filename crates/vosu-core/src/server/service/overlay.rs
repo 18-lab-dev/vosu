@@ -23,6 +23,11 @@ pub trait OverlayComposition: Send + Sync {
     /// Folder → display name of every overlay installed now; a failed scan
     /// identifies nothing.
     fn installed_names(&self) -> HashMap<String, String>;
+    /// Parsed v2 manifests from the current overlay root for dashboard
+    /// dependency usage, including overlays blocked by a missing provider.
+    fn dependency_manifests(&self) -> Vec<vosu_plugin_api::manifest::PackageManifest> {
+        Vec::new()
+    }
     /// Runs current-root discovery and returns the imported folder's scan result.
     fn discover_import(&self, id: &str) -> Result<(), String>;
     /// The installed overlays the diagnostics report lists.

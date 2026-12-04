@@ -1705,6 +1705,33 @@ digest is unchanged.
 | `POST /api/plugins/<id>/stop` `{"generation"}` | Controlled teardown of exactly that generation. The plugin becomes `stopped` and is not restarted until a manual restart. |
 | `POST /api/plugins/<id>/runtime/{start,stop,restart}` | Invokes the exact eligible in-process plugin's lifecycle action with `{}` and no session. Returns `runtime_state` and `runtime_failure`; it never stops or restarts the vosu plugin instance. |
 
+### Dashboard dependencies
+
+`GET /api/plugins` and `GET /api/tools[/<id>]` include a `dependencies`
+array on each installed package. The dashboard overlay details response
+(`GET /api/counters/details/<folder>`) includes the same array. Installed
+overlay search cards carry it as JSON in `data-dependencies`; their
+`data-overlay-package` is the manifest id, not the folder name.
+
+Each entry is `{plugin_id, name, optional, satisfied, capabilities}`.
+`capabilities` contains the declared capability ids grouped by supplying
+plugin. A plugin is optional only if none of the grouped capabilities is
+required. The dashboard uses the install resolver's capability coverage
+and version rules: it chooses a running bundled provider first, then the
+first other running installed provider. If none is running, it shows a
+matching installed provider as disabled (`satisfied: false`). With no
+matching plugin, `plugin_id` is `null`, `name` is the capability id, and
+`satisfied` is `false`. Satisfied core-only capabilities are not plugin
+dependencies. Legacy or unreadable manifests have no declared dependencies.
+
+Each plugin also has `used_by: [{kind, id, name, optional}]`, where `kind`
+is `tool`, `overlay`, or `plugin`, and `id` and `name` are the consumer's
+manifest identity. These are direct references, including when the supplying
+plugin is currently disabled; tools and overlays need not be active to be
+listed. This display never installs packages or grants capabilities.
+
+### Plugin controls
+
 A `generation` that is not the plugin's current generation is 409
 `generation_changed`. A stale button therefore never acts on a different
 generation or a similarly named plugin. The generation is the supervisor's

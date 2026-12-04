@@ -49,11 +49,14 @@ with neither identity nor Referer also cannot be counted. No zero or estimated
 count is shown for those cases.
 
 `GET /api/counters/details/<folder>` reports the absolute folder path, summed file
-lengths in bytes, scan entry count, and `complete`. The metadata-only scan skips
-symlinks and Windows reparse points, uses no-follow anchored directory descriptors
-on Linux, and stops at 10,000 entries, 32 levels, or a 100 ms work deadline. A
-truncated scan is labelled “at least” in the delete dialog. It never reads file
-contents. Filesystem calls themselves may take longer than the work deadline.
+lengths in bytes, scan entry count, `complete`, and
+[`dependencies`](v2/catalog-v2.md#dashboard-dependencies). The metadata-only
+size scan skips symlinks and Windows reparse points, uses no-follow anchored
+directory descriptors on Linux, and stops at 10,000 entries, 32 levels, or a
+100 ms work deadline. A truncated scan is labelled “at least” in the delete
+dialog. The size scan never reads file contents; the dependency view reads the
+bounded manifest if present. Filesystem calls themselves may take longer than
+the work deadline.
 Both UX read endpoints are dashboard-origin-only GET routes; the overlay listener
 returns 404 for them. Same-origin dashboard fetches include `X-Vosu-CSRF`, including
 these reads. The public cross-origin `/api/dashboard` discovery probe deliberately

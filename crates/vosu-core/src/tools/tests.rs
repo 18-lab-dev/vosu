@@ -184,6 +184,7 @@ async fn tool_view_has_exactly_the_2_0_fields() {
         [
             "author",
             "banner_url",
+            "dependencies",
             "description",
             "enabled",
             "has_settings",
@@ -202,6 +203,7 @@ async fn tool_view_has_exactly_the_2_0_fields() {
             "version",
         ]
     );
+    assert_eq!(view["dependencies"], json!([]));
     assert_eq!(view["status"], "running");
     assert_eq!(view["ui_url"], "http://127.0.0.1:25150/tools/demo/");
     assert_eq!(view["icon_url"], "http://127.0.0.1:25150/tools/demo/_icon");

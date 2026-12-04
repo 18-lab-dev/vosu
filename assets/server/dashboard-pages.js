@@ -5,9 +5,11 @@
 // spliced into markup.
 
 import { deferPreviews } from './dashboard-overlays.js';
+import { dependencyLine, focusPackage } from './dashboard-list.js';
 
 const copiedTimers = new WeakMap();
 const copiedIdleLabels = new WeakMap();
+const followedOverlayLists = new WeakSet();
 
 export async function copyText(value) {
   const text = String(value ?? '');
@@ -151,9 +153,19 @@ export async function loadOverlayList({ results, source, csrf, overlayOrigin, em
     template.innerHTML = html;
     const count = [...template.content.children].filter((element) => element.matches('.counter-card')).length;
     absolutizeOverlayUrls(template.content, overlayOrigin);
-    if (source !== 'available') deferPreviews(template.content);
+    if (source !== 'available') {
+      deferPreviews(template.content);
+      for (const card of template.content.querySelectorAll('[data-dependencies]')) {
+        const line = dependencyLine(JSON.parse(card.dataset.dependencies));
+        if (line) card.querySelector('.counter-card__identity')?.append(line);
+      }
+    }
     if (count > 0) {
       place(template.content);
+      if (source !== 'available' && !followedOverlayLists.has(results)
+          && focusPackage(results, 'data-overlay-package')) {
+        followedOverlayLists.add(results);
+      }
     } else if (source === 'available') {
       const hasCatalog = results.querySelectorAll(':scope > .catalog-card--source').length > 0;
       if (hasCatalog) {

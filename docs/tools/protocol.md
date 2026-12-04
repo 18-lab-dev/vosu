@@ -176,6 +176,7 @@ This does not grant authority to a bookmarked or directly opened tool page.
   "ui_url": "http://127.0.0.1:24050/tools/hello-web/",
   "requires": [{"id": "field:vosu.play", "version": "^1.0.0", "satisfied": true, "provider": null}],
   "optional": [{"id": "action:vosu.osu.beatmap.import", "version": "^1.0.0", "satisfied": true, "provider": "vosu.osu"}],
+  "dependencies": [{"plugin_id": "vosu.osu", "name": "osu!", "optional": true, "satisfied": true, "capabilities": ["action:vosu.osu.beatmap.import"]}],
   "has_settings": true
 }
 ```
@@ -185,6 +186,9 @@ This does not grant authority to a bookmarked or directly opened tool page.
 `invalid`; `status_detail` explains `invalid` and carries `needs-2.0-update`
 for a legacy package. `provider` is the resolved plugin id, or `null` for a
 built-in capability or an unresolved one.
+`dependencies` groups capabilities by their supplying plugin for display. It
+does not replace `requires` or `optional` for capability-level information.
+See [dashboard dependencies](../v2/catalog-v2.md#dashboard-dependencies).
 
 ### Deleted (404)
 

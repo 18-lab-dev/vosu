@@ -138,8 +138,18 @@ async fn invoke(
 
 impl PluginManagement {
     pub(super) async fn list_response(self: Arc<Self>) -> Response {
+        static LISTINGS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let permit = LISTINGS
+            .acquire()
+            .await
+            .expect("listing semaphore is never closed");
         let owner = Arc::clone(&self);
-        let Ok(mut plugins) = tokio::task::spawn_blocking(move || owner.listed()).await else {
+        let Ok(mut plugins) = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            owner.listed()
+        })
+        .await
+        else {
             return refusal(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",

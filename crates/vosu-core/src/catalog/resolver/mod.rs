@@ -3,6 +3,7 @@
 //! edges, and 100000 work units (candidate probes and graph traversal).
 mod builtins;
 mod candidates;
+mod dependencies;
 mod diagnostics;
 mod optional;
 mod solve;
@@ -12,6 +13,8 @@ mod version_req;
 
 pub use builtins::BuiltinProviders;
 pub use candidates::{Candidate, Installed, Request, Snapshot};
+pub(crate) use dependencies::add_usage;
+pub use dependencies::{DependencyIndex, DependencySource};
 pub use diagnostics::{Failure, RequirementSite};
 pub use solve::{Edge, Node, Resolution, resolve};
 

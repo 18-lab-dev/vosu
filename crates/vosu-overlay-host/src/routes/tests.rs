@@ -216,6 +216,7 @@ async fn details_report_safe_folder_facts_and_reject_traversal() {
     assert_eq!(status, 200);
     assert_eq!(details["bytes"], 5);
     assert_eq!(details["complete"], true);
+    assert_eq!(details["dependencies"], json!([]));
     // Compare canonical forms: the reported path is canonical, while `folder` may
     // contain an 8.3 short name (hosted Windows TEMP is `C:\Users\RUNNER~1\...`).
     let reported = details["path"].as_str().unwrap();

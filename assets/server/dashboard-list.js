@@ -16,6 +16,61 @@ export function el(tag, { className, text, attrs } = {}, ...children) {
   return node;
 }
 
+const PACKAGE_PAGE = { plugin: '/plugins', tool: '/tools', overlay: '/' };
+
+export function packageLink(kind, id) {
+  return `${PACKAGE_PAGE[kind]}?focus=${encodeURIComponent(id)}`;
+}
+
+// List contents arrive after the shell loads, so a native hash jump would
+// run before its destination exists. Focus the rendered item once instead.
+export function focusPackage(root, attribute) {
+  const id = new URLSearchParams(location.search).get('focus');
+  if (!id) return false;
+  const target = root.querySelector(`[${attribute}="${CSS.escape(id)}"]`);
+  if (!target || target.hidden) return false;
+  const group = target.closest('details.plugins-bundled');
+  if (group) group.open = true;
+  if (!target.hasAttribute('tabindex')) target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'nearest' });
+  return true;
+}
+
+export function dependencyLine(dependencies) {
+  if (!Array.isArray(dependencies) || !dependencies.length) return null;
+  const line = el('p', { className: 'package-dependencies' });
+  for (const [optional, label] of [[false, 'Requires'], [true, 'Optional']]) {
+    const items = dependencies.filter((dependency) => dependency.optional === optional);
+    if (!items.length) continue;
+    if (line.childNodes.length) line.append(' · ');
+    line.append(el('strong', { text: `${label}: ` }));
+    items.forEach((item, index) => {
+      if (index) line.append(', ');
+      const status = item.satisfied ? 'running' : item.plugin_id ? 'disabled' : 'missing';
+      const title = item.capabilities?.join(', ');
+      line.append(item.plugin_id
+        ? el('a', { text: item.name, attrs: { href: packageLink('plugin', item.plugin_id), title } })
+        : el('span', { text: item.name, attrs: { title } }),
+      el('span', { className: 'package-dependencies__state', text: ` (${status})`, attrs: { 'data-state': status } }));
+    });
+  }
+  return line;
+}
+
+export function usageLine(usedBy) {
+  if (!Array.isArray(usedBy)) return null;
+  const line = el('p', { className: 'package-dependencies package-used-by' }, el('strong', { text: 'Used by: ' }));
+  if (!usedBy.length) line.append('None');
+  usedBy.forEach((user, index) => {
+    if (index) line.append(', ');
+    line.append(el('a', { text: user.name, attrs: {
+      href: packageLink(user.kind, user.id), 'data-row-control': `usage:${user.kind}:${user.id}`,
+    } }), ` (${user.kind}${user.optional ? ', optional' : ''})`);
+  });
+  return line;
+}
+
 function stored(key) {
   try { return window.localStorage.getItem(key); } catch (_error) { return null; }
 }

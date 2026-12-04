@@ -245,6 +245,7 @@ impl ProductionRuntime {
         catalog.attach_management(&mut management);
         *self.catalog.get_mut() = Some(catalog);
         // Owned from here on: every later failure leaves it to `shutdown`.
+        let dependency_source = Arc::new(std::sync::OnceLock::new());
         let overlay = bundle.hosts.overlay(OverlayInputs {
             host: Arc::clone(&self.plugins),
             instance: overlay_instance,
@@ -259,6 +260,7 @@ impl ProductionRuntime {
             catalog: OverlayCatalog::Production,
             shutdown: self.shutdown_token.clone(),
             origins: Arc::clone(&self.origins),
+            dependency_source: Arc::clone(&dependency_source),
         });
         management.attach_overlay_root(OverlayRootHandler {
             setting: bundle.overlay_root,
@@ -395,7 +397,11 @@ impl ProductionRuntime {
                 commands: hubs.v1.clone(),
             },
         );
+        management.attach_tools(&tools);
         let management = Arc::new(management);
+        let source = management.dependency_source();
+        tools.set_dependency_source(Arc::clone(&source));
+        let _ = dependency_source.set(source);
         let imports = super::imports::Imports {
             overlay: Arc::clone(&overlay),
             tools: tools.clone(),

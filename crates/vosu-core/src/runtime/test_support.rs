@@ -263,6 +263,7 @@ pub async fn start_test_production_composition(
             catalog,
             shutdown: CancellationToken::new(),
             origins: origins.clone(),
+            dependency_source: Arc::default(),
         });
         owner.overlay = Some(overlay.clone());
         let (adapters, hubs) =

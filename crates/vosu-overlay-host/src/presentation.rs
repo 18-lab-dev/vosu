@@ -14,6 +14,7 @@ use crate::cards::{
     render_catalog_counters, render_local_counters,
 };
 use crate::catalog::{CatalogOverlay, CatalogService};
+use crate::model::OverlayDependencies;
 use crate::preview_scheme::{PreviewScheme, overlay_preview_scheme};
 use crate::{BrokenOverlay, Counter, ReloadableCounterService};
 
@@ -22,6 +23,7 @@ use crate::{BrokenOverlay, Counter, ReloadableCounterService};
 struct LocalScan {
     counters: Vec<Counter>,
     broken: Vec<BrokenOverlay>,
+    dependencies: OverlayDependencies,
 }
 
 #[derive(Clone)]
@@ -46,7 +48,7 @@ impl OverlayPresenter {
 
     /// `Err` only when the overlays folder itself cannot be walked; a broken
     /// overlay is reported in [`LocalScan::broken`] instead.
-    async fn local_scan(&self) -> Result<LocalScan, String> {
+    async fn local_scan(&self, include_dependencies: bool) -> Result<LocalScan, String> {
         // Acquire before spawning so concurrent requests cannot grow the blocking
         // pool without bound. A cancelled request leaves its worker holding its slot.
         static DISCOVERY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -55,14 +57,23 @@ impl OverlayPresenter {
             .await
             .expect("discovery semaphore is never closed");
         let counters = Arc::clone(&self.counters);
-        let (counters, broken) = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            counters.discover_all()
+            let (counters, broken, dependencies) = if include_dependencies {
+                counters.discover_dashboard()?
+            } else {
+                let (local, broken) = counters.discover_all()?;
+                (local, broken, OverlayDependencies::new())
+            };
+            Ok::<_, crate::CounterError>(LocalScan {
+                counters,
+                broken,
+                dependencies,
+            })
         })
         .await
         .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
-        Ok(LocalScan { counters, broken })
+        .map_err(|error| error.to_string())
     }
 
     /// Declared preview colour scheme of each local overlay, read from its
@@ -98,8 +109,13 @@ impl OverlayPresenter {
         self.annotate_cached_updates(&mut local);
         let schemes = self.preview_schemes(&local).await;
         let names = self.counters.names().snapshot();
-        let mut html = render_local_counters(&local, &schemes, &names, query);
-        html.push_str(&render_broken_overlays(&scan.broken, &names, query));
+        let mut html = render_local_counters(&local, &schemes, &names, query, &scan.dependencies);
+        html.push_str(&render_broken_overlays(
+            &scan.broken,
+            &names,
+            query,
+            &scan.dependencies,
+        ));
         html
     }
 
@@ -108,7 +124,7 @@ impl OverlayPresenter {
         let query = normalize_catalog_query(query);
         let html = if external {
             let installed = self
-                .local_scan()
+                .local_scan(false)
                 .await
                 .map(|scan| scan.counters.iter().map(local_overlay).collect::<Vec<_>>())
                 .unwrap_or_default();
@@ -119,7 +135,7 @@ impl OverlayPresenter {
                 .map_err(|error| error.to_string())?;
             render_catalog_counters(&remote, Some(&query))
         } else {
-            let scan = self.local_scan().await?;
+            let scan = self.local_scan(true).await?;
             self.installed_html(scan, Some(&query)).await
         };
         Ok(Bytes::from(if html.is_empty() {
@@ -131,7 +147,7 @@ impl OverlayPresenter {
 
     /// `GET /api/counters/updates`.
     pub async fn updates(&self) -> Result<serde_json::Value, String> {
-        let mut local = self.local_scan().await?.counters;
+        let mut local = self.local_scan(false).await?.counters;
         let installed = local.iter().map(local_overlay).collect::<Vec<_>>();
         let remote = self
             .catalog

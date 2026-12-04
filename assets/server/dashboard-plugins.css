@@ -97,9 +97,16 @@
   align-self: center;
 }
 
+.plugin-row .package-dependencies,
 .plugin-row .plugin-row__reason,
 .plugin-row .plugin-row__details {
   margin-left: calc(var(--status-column) + var(--space-3));
+}
+
+@media (max-width: 48rem) {
+  .plugin-row .package-dependencies {
+    margin-left: 0;
+  }
 }
 
 .plugin-row__reason {

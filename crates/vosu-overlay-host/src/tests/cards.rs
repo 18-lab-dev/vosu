@@ -64,7 +64,7 @@ fn installed_updates_use_catalog_metadata_and_actual_folder_target() {
     let installed = local.iter().map(local_overlay).collect::<Vec<_>>();
     let remote = crate::catalog::merge_local(remote, &installed);
     annotate_installed_updates(&mut local, &remote);
-    let html = render_local_counters(&local, &[], &Default::default(), None);
+    let html = render_local_counters(&local, &[], &Default::default(), None, &Default::default());
     // A real Update button, not a badge-styled one, and no badge repeating it.
     assert!(!html.contains("badge-warning"));
     assert!(
@@ -171,6 +171,7 @@ fn duplicate_installed_titles_show_their_folder() {
         &[preview_scheme::PreviewScheme::Dark],
         &Default::default(),
         None,
+        &Default::default(),
     );
     assert_eq!(html.matches(r#"class="counter-card__folder""#).count(), 2);
     assert!(
@@ -197,7 +198,13 @@ fn nicknames_and_aliases_rename_cards_but_keep_the_folder_frame() {
             alias: Some("acc".into()),
         },
     )]);
-    let html = render_local_counters(std::slice::from_ref(&counter), &[], &names, None);
+    let html = render_local_counters(
+        std::slice::from_ref(&counter),
+        &[],
+        &names,
+        None,
+        &Default::default(),
+    );
     assert!(html.contains(r#"title="Acc &lt;main&gt;">Acc &lt;main&gt;</h2>"#));
     assert!(html.contains(r#"data-counter-name="accuracy" data-counter-title="Acc &lt;main&gt;""#));
     assert!(html.contains(r#"data-counter-alias="acc""#));
@@ -209,8 +216,14 @@ fn nicknames_and_aliases_rename_cards_but_keep_the_folder_frame() {
     // The nickname is searchable alongside the original name.
     for query in ["acc main", "accuracy"] {
         assert!(
-            !render_local_counters(std::slice::from_ref(&counter), &[], &names, Some(query))
-                .is_empty(),
+            !render_local_counters(
+                std::slice::from_ref(&counter),
+                &[],
+                &names,
+                Some(query),
+                &Default::default()
+            )
+            .is_empty(),
             "{query}"
         );
     }

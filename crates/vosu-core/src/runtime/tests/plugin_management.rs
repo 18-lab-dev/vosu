@@ -238,6 +238,8 @@ async fn approval_lifecycle_through_the_management_routes() {
         assert_eq!(broken["id"], Value::Null);
         assert_eq!(broken["state"], "failed");
         assert_eq!(broken["reason"], "load");
+        assert_eq!(broken["dependencies"], json!([]));
+        assert_eq!(broken["used_by"], json!([]));
         let local = fixture.plugin(LOCAL_ID).await;
         assert_eq!(local["state"], "running");
         assert_eq!(local["trust"], "bundled");

@@ -96,6 +96,12 @@ pub trait InstalledPackages: Send + Sync {
         &self,
         discovered: &[&PackageManifest],
     ) -> Vec<Result<HostSupport, ValidationError>>;
+
+    /// Dashboard-only provider projection, in manifest order. It neither
+    /// validates nor grants the declared capabilities.
+    fn dependency_views(&self, discovered: &[&PackageManifest]) -> Vec<Vec<PluginDependency>> {
+        vec![Vec::new(); discovered.len()]
+    }
 }
 
 /// Validation with no installed provider: only the scan's own overlays are

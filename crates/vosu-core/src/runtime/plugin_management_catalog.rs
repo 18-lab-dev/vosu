@@ -40,6 +40,7 @@ impl ManagedPlugin {
             directory: None,
             installed_provenance: None,
             package: parking_lot::RwLock::new(Some(Arc::new(Package::of(plugin)))),
+            refused_package: None,
             failure: None,
             inactive: None,
         }
@@ -57,6 +58,7 @@ impl ManagedPlugin {
             directory: None,
             installed_provenance: provenance,
             package: parking_lot::RwLock::new(Some(Arc::new(Package::of(plugin)))),
+            refused_package: None,
             failure,
             inactive: None,
         }
@@ -85,6 +87,7 @@ impl ManagedPlugin {
                 library_digest: Mutex::new(None),
                 settings_schema: None,
             }))),
+            refused_package: None,
             failure: Some(failure),
             inactive: None,
         }

@@ -612,6 +612,11 @@ The dashboard at `/` discovers counters recursively below the static root. A cou
 
 On **Overlays**, **Tools**, or **Plugins**, choose **Import .zip** or drop an archive onto the page. vosu accepts package ZIPs and GitHub-style source ZIPs with a single enclosing folder. The manifest `id` names the package; a legacy overlay with just `index.html` uses the ZIP filename without `.zip`. Imported packages appear without restarting. You can replace a local copy after confirmation, but not a catalog-managed copy. A native plugin ZIP must already include its library for your platform and use the process runtime. Approve imported native plugins on **Plugins** or trust imported web tools on **Tools**, even when replacing a previously trusted copy.
 
+Installed **Overlays**, **Tools**, and **Plugins** show the plugins they
+require or can use optionally, including whether those plugins are running,
+missing, or disabled. On **Plugins**, **Used by** links back to the packages
+that need or optionally use that plugin. Bundled plugins are included.
+
 **Settings → General → Start at login** opts in to starting vosu at the next sign-in; it does not start or stop a daemon now. On Linux, vosu manages its own marked user unit at `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/vosu.service`, following `graphical-session.target`; it will not overwrite an unrelated unit. On Windows the setting uses the current user's `HKCU` Run entry for vosu. Disabling it removes the entry only if it points at this copy. Failed dashboard changes leave the saved setting unchanged and report an error.
 
 Discovery accepts at most 4096 named metadata/index files; each `metadata.txt` must be a regular file no larger than 64 KiB. Counter installation admits four concurrent jobs across static-root reloads; additional requests receive HTTP 429. Shutdown cancels and joins admitted jobs even when their initiating HTTP client disconnects.
@@ -800,6 +805,7 @@ local skin path.
 - `POST /api/runUpdates` returns an HTTP 200 JSON `error` for externally managed installs instead of attempting replacement. A release whose major version exceeds the running build's returns `{"status":"majorAvailable","version":"...","releaseUrl":"..."}` and installs nothing unless the request body is `{"consent":true}`.
 - `POST /api/generateReport`
 - `GET /api/counters/search/{query}[?source=installed|available]` returns card HTML for installed counters by default or for the catalog with `source=available`; any other `source` returns 400. The query keeps letters, digits, and whitespace, and a card matches when any word matches its name, author, or compatible clients. Lookup failures return 502 with an escaped `Error:` body.
+- `GET /api/counters/details/{name}` returns folder size, completeness, and its [plugin dependencies](docs/v2/catalog-v2.md#dashboard-dependencies). Installed cards from the search route carry the same dependency data.
 - `POST /api/counters/download/{url}?name=<counter>&update=<value>`
 - `POST /api/counters/open/{name}`
 - `POST /api/counters/open-root` opens the configured counter/static root.

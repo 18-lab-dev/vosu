@@ -9,22 +9,31 @@ pub struct BuiltinProviders {
 }
 impl BuiltinProviders {
     pub fn from_registry(registry: &SchemaRegistry, bundled: &[PackageManifest]) -> Self {
-        let mut capabilities = Vec::new();
-        for namespace in CORE_NAMESPACES {
-            if let Some(schema) = registry.get(namespace) {
-                let version = schema.version.to_string();
-                capabilities.push((format!("field:{namespace}"), version.clone()));
-                for (resource, _) in CORE_RESOURCE_KINDS
-                    .iter()
-                    .filter(|(_, owner)| *owner == namespace)
-                {
-                    capabilities.push((format!("resource:{resource}"), version.clone()));
-                }
-            }
-        }
+        let mut core = Self::from_core(CORE_NAMESPACES.into_iter().filter_map(|namespace| {
+            registry
+                .get(namespace)
+                .map(|schema| (namespace, &schema.version))
+        }));
         for manifest in bundled {
             for Capability { id, version, .. } in manifest.fields().provides {
-                capabilities.push((id.clone(), version.clone()));
+                core.capabilities.push((id.clone(), version.clone()));
+            }
+        }
+        core
+    }
+
+    pub(super) fn from_core<'a>(
+        revisions: impl IntoIterator<Item = (&'a str, &'a semver::Version)>,
+    ) -> Self {
+        let mut capabilities = Vec::new();
+        for (namespace, version) in revisions {
+            let version = version.to_string();
+            capabilities.push((format!("field:{namespace}"), version.clone()));
+            for (resource, _) in CORE_RESOURCE_KINDS
+                .iter()
+                .filter(|(_, owner)| *owner == namespace)
+            {
+                capabilities.push((format!("resource:{resource}"), version.clone()));
             }
         }
         Self { capabilities }

@@ -2,6 +2,38 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[tokio::test]
+async fn refused_plugin_keeps_unmet_manifest_dependency_in_dashboard_listing() {
+    vosu_proptest::bounded!(async {
+        let fixture = fixture().await;
+        let package = tempfile::tempdir().unwrap();
+        std::fs::write(
+            package.path().join("manifest.toml"),
+            "\
+            manifest_version=1\nkind='plugin'\nid='test.refused'\nname='Refused'\n\
+            version='1.0.0'\nhost='*'\nabi_version=1\nruntime='process'\n\
+            [[requires]]\nid='action:test.missing.run'\nversion='^1'\n",
+        )
+        .unwrap();
+        fixture.management.roster.write().refused(
+            PluginInstanceId::new(3),
+            Trust::User,
+            Some(package.path().into()),
+            "load error".into(),
+        );
+        let view = fixture.plugin("test.refused").await;
+        assert_eq!(view["state"], "failed");
+        assert_eq!(
+            view["dependencies"],
+            json!([{
+                "plugin_id": null, "name": "action:test.missing.run", "satisfied": false,
+                "optional": false, "capabilities": ["action:test.missing.run"],
+            }])
+        );
+        fixture.shutdown().await;
+    });
+}
+
+#[tokio::test]
 async fn dev_plugin_folder_approval_survives_rebuild_and_can_be_revoked() {
     vosu_proptest::bounded!(async {
         let fixture = fixture().await;

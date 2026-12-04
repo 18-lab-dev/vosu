@@ -4,8 +4,20 @@
 //! context, so this host never learns or embeds a listener origin.
 
 use crate::catalog::{CatalogOverlay, LocalOverlay};
+use crate::model::OverlayDependencies;
 use crate::preview_scheme::PreviewScheme;
 use crate::{BrokenOverlay, Counter, OverlayName};
+use vosu_surface::dependencies::PluginDependency;
+
+fn dependency_attributes(id: &str, dependencies: &[PluginDependency]) -> String {
+    let data =
+        serde_json::to_string(dependencies).expect("dependency DTO contains only JSON primitives");
+    format!(
+        r#" data-overlay-package="{}" data-dependencies="{}""#,
+        escape_html(id),
+        escape_html(&data),
+    )
+}
 
 /// The query an overlay preview frame carries; core excludes such frames'
 /// sockets from connected-browser-source counts.
@@ -22,10 +34,11 @@ pub fn local_overlay(counter: &Counter) -> LocalOverlay {
 
 /// Overlay folders whose files failed to parse, as error cards beside the
 /// readable overlays: the folder, the parse error, Open folder and Delete.
-pub fn render_broken_overlays(
+pub(crate) fn render_broken_overlays(
     broken: &[BrokenOverlay],
     names: &std::collections::BTreeMap<String, OverlayName>,
     query: Option<&str>,
+    dependencies: &OverlayDependencies,
 ) -> String {
     broken
         .iter()
@@ -51,7 +64,7 @@ pub fn render_broken_overlays(
             };
             format!(
                 concat!(
-                    r#"<article class="counter-card is-broken" data-overlay-id="{folder}" data-counter-name="{name}" data-counter-title="{title}" data-counter-nickname="" data-counter-alias="" data-counter-author="" data-counter-version="" data-counter-compatible="" aria-labelledby="{id}-title">"#,
+                    r#"<article class="counter-card is-broken" data-overlay-id="{folder}" data-counter-name="{name}" data-counter-title="{title}" data-counter-nickname="" data-counter-alias="" data-counter-author="" data-counter-version="" data-counter-compatible=""{dependencies} aria-labelledby="{id}-title">"#,
                     r#"<div class="counter-card__broken" role="alert" id="{id}-error"><strong>Couldn't read this overlay</strong><code>{error}</code></div>"#,
                     r#"<div class="counter-card__body"><div class="counter-card__identity"><h2 id="{id}-title" title="{title}">{title}</h2>{folder_line}</div>"#,
                     r#"<div class="counter-actions"><button class="button" type="button" data-action="open-counter" data-folder="{folder}">Open folder</button>"#,
@@ -63,6 +76,8 @@ pub fn render_broken_overlays(
                 id = id,
                 error = escape_html(&overlay.error),
                 folder_line = folder_line,
+                dependencies = dependencies.get(&overlay.folder_name)
+                    .map_or_else(String::new, |(id, deps)| dependency_attributes(id, deps)),
             )
         })
         .collect()
@@ -121,11 +136,12 @@ pub fn matches_catalog_query(name: &str, author: &str, compatible: &[String], qu
 /// `schemes[i]` is the declared preview colour scheme of `counters[i]`; a
 /// missing entry keeps the light default. `names` holds dashboard nicknames
 /// and URL aliases keyed by folder.
-pub fn render_local_counters(
+pub(crate) fn render_local_counters(
     counters: &[Counter],
     schemes: &[PreviewScheme],
     names: &std::collections::BTreeMap<String, OverlayName>,
     query: Option<&str>,
+    dependencies: &OverlayDependencies,
 ) -> String {
     counters
         .iter()
@@ -169,6 +185,7 @@ pub fn render_local_counters(
                 preview_scheme: schemes.get(index).copied().unwrap_or_default(),
                 nickname: name.and_then(|name| name.nickname.as_deref()),
                 alias: name.and_then(|name| name.alias.as_deref()),
+                dependencies: dependencies.get(&counter.folder_name),
                 ..CounterCard::default()
             })
         })
@@ -227,6 +244,7 @@ pub fn render_catalog_counters(counters: &[CatalogOverlay], query: Option<&str>)
                 preview_scheme: PreviewScheme::Light,
                 nickname: None,
                 alias: None,
+                dependencies: None,
             })
         })
         .collect()
@@ -276,6 +294,7 @@ pub struct CounterCard<'a> {
     pub nickname: Option<&'a str>,
     /// Short URL path (`/acc/`) that redirects to the folder.
     pub alias: Option<&'a str>,
+    pub dependencies: Option<&'a (String, Vec<PluginDependency>)>,
 }
 
 const PIN_ICON: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 3h6l-1 6 3 3v2h-4v6l-1 1-1-1v-6H7v-2l3-3z"/></svg>"#;
@@ -617,7 +636,7 @@ fn render_installed_card(card: &CounterCard<'_>, status: &str, identity: &str) -
     };
     format!(
         concat!(
-            r#"<article class="counter-card{status}" data-overlay-id="{folder}"{identity} aria-labelledby="{title_id}">"#,
+            r#"<article class="counter-card{status}" data-overlay-id="{folder}"{identity}{dependencies} aria-labelledby="{title_id}">"#,
             r#"<div class="counter-card__preview"><div {stage}><iframe src="{src}"{scheme} loading="lazy" width="{width}" height="{height}" scrolling="no" tabindex="-1" title="{name} overlay preview"></iframe></div><button class="preview-expand" type="button" data-action="expand-preview" tabindex="-1" aria-label="Enlarge {name} preview"><span aria-hidden="true">Enlarge</span></button></div>"#,
             r#"<div class="counter-card__body"><div class="counter-card__identity"><h2 id="{title_id}" title="{name}">{name}</h2>"#,
             r#"<p class="counter-card__meta">{version}{author}<span class="counter-card__size">{resolution}</span></p>"#,
@@ -629,6 +648,9 @@ fn render_installed_card(card: &CounterCard<'_>, status: &str, identity: &str) -
         status = status,
         folder = folder,
         identity = identity,
+        dependencies = card
+            .dependencies
+            .map_or_else(String::new, |(id, deps)| dependency_attributes(id, deps)),
         stage = stage,
         src = &preview_url,
         scheme = match card.preview_scheme {

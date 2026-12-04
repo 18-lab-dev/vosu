@@ -6,7 +6,7 @@
 import { cardBanner, cardIcon, mountPackageImport } from './dashboard-catalog.js';
 import { mountCatalogBrowser } from './dashboard-catalog-browse.js';
 import { toolAttention } from './dashboard-attention.js';
-import { arrange, byName, createListToolbar, el, rowMenu, syncRows, tokensOf } from './dashboard-list.js';
+import { arrange, byName, createListToolbar, dependencyLine, el, focusPackage, rowMenu, syncRows, tokensOf } from './dashboard-list.js';
 
 // `running` means servable: valid, enabled, trusted and every `requires`
 // entry resolved.
@@ -316,6 +316,8 @@ export function mountTools({
         card.append(el('p', { className: 'tool-card__error', text: reason, attrs: { title: reason } }));
       }
     }
+    const dependencies = dependencyLine(view.dependencies);
+    if (dependencies) card.append(dependencies);
 
     const actions = el('div', { className: 'tool-card__actions' });
     // At most one of these holds: a 1.x package can only be updated to 2.0
@@ -525,11 +527,13 @@ export function mountTools({
   async function refresh() {
     window.clearTimeout(state.timer);
     try {
+      const firstLoad = !state.loaded;
       const payload = await requestJson('/api/tools');
       state.tools = list(payload.tools).filter((view) => view && typeof view.id === 'string');
       state.loaded = true;
       setCount(state.tools.length);
       render();
+      if (firstLoad) focusPackage(root, 'data-tool-id');
       window.dispatchEvent(new CustomEvent('vosu:tools-changed', { detail: state.tools }));
     } catch (error) {
       if (!state.loaded) {

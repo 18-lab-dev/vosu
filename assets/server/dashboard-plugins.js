@@ -17,7 +17,7 @@
 import { LINUX_USER_NAMESPACES, promote, uninstallFlow } from './dashboard-catalog-flow.js';
 import { mountCatalogBrowser } from './dashboard-catalog-browse.js';
 import { copyText, flashCopied } from './dashboard-pages.js';
-import { arrange, byName, createListToolbar, el, rowMenu, syncRows, tokensOf } from './dashboard-list.js';
+import { arrange, byName, createListToolbar, dependencyLine, el, focusPackage, rowMenu, syncRows, tokensOf, usageLine } from './dashboard-list.js';
 
 const POLL_MS = 3000;
 
@@ -139,6 +139,7 @@ export function mountPlugins({
     // Keyed rows (dashboard-list.js syncRows) and the rows whose details are open.
     rows: new Map(), expanded: new Set(), lastPayload: '',
   };
+  let followedPackage = false;
   const status = el('p', { className: 'tools-loading', text: 'Reading plugins…', attrs: { role: 'status' } });
   const rows = el('ul', { className: 'plugin-list', attrs: { 'aria-labelledby': 'plugins-title' } });
   const bundledList = el('ul', { className: 'plugin-list' });
@@ -460,7 +461,7 @@ export function mountPlugins({
   // One line: status, name, id, version and source; a one-line reason when
   // something is wrong; the primary action, ⋯ and a Details disclosure for
   // runtime, trust, provenance and the full state text.
-  function assemble({ key, attrs, name, rawId, version, source, stateKey, shown, reason, details, plan, searchText }) {
+  function assemble({ key, attrs, name, rawId, version, source, stateKey, shown, reason, details, plan, searchText, plugin }) {
     const detailsId = `plugin-details-${key.replace(/[^A-Za-z0-9_-]/g, '-')}`;
     const open = state.expanded.has(key);
     const panel = el('div', { className: 'plugin-row__details', attrs: { id: detailsId, hidden: !open } }, ...details);
@@ -482,8 +483,12 @@ export function mountPlugins({
           el('span', { className: 'plugin-row__name', text: name }),
           rawId ? el('code', { className: 'plugin-row__id', text: rawId }) : null,
           version ? el('span', { className: 'tool-card__version', text: `v${version}` }) : null,
-          source ? el('span', { className: 'badge plugin-row__source', text: source }) : null),
+          source ? el('span', { className: 'badge plugin-row__source', text: source }) : null,
+          plugin?.used_by?.length && plugin.used_by.every((user) => user.kind === 'tool')
+            ? el('span', { className: 'badge plugin-row__source', text: 'Serves tools' }) : null),
         reason,
+        dependencyLine(plugin?.dependencies),
+        usageLine(plugin?.used_by),
         panel),
       el('div', { className: 'plugin-row__actions' }, primaryButton(plan.primary), menu, expand));
   }
@@ -503,6 +508,7 @@ export function mountPlugins({
     const reasonText = !attention ? null : stateKey === 'approval_required' ? line || detail : detail || line;
     return assemble({
       key,
+      plugin,
       attrs: { 'data-plugin-id': plugin.id ?? '' },
       name: nameOf(plugin),
       version: plugin.version,
@@ -536,25 +542,27 @@ export function mountPlugins({
     const showRawId = displayName !== record.id;
     const runtime = process?.runtime ?? record.runtime;
     const version = process?.version || record.version;
-    const processState = process && shownState(process);
-    const stateKey = pending ? 'pending_restart' : (processState ?? load?.status ?? 'installed');
+    // A manifest-only record has dependency metadata but no loaded runtime.
+    const managed = process?.runtime !== undefined;
+    const processState = managed && shownState(process);
+    const stateKey = pending ? 'pending_restart' : (processState || load?.status || 'installed');
     const shown = pending
       ? { label: 'Revocation pending restart', dot: 'warn' }
       : (STATES[processState] ?? LOADS[load?.status] ?? { label: 'Installed', dot: 'idle' });
     const trust = record.fixture ? 'Official fixture' : record.official ? 'Official source'
       : !source ? 'Source removed'
         : source.trusted ? 'Trusted source' : 'Untrusted source';
-    const approval = !process && runtime === 'process' ? (record.approved ? 'Approved' : 'Not approved') : null;
+    const approval = !managed && runtime === 'process' ? (record.approved ? 'Approved' : 'Not approved') : null;
     const meta = [showRawId ? null : record.id, RUNTIME[runtime], trust, approval,
       record.installed_for === 'dependency' ? 'Dependency' : null].filter(Boolean).join(' · ');
-    const plan = process ? actions(process, { catalog: true }) : { primary: null, items: [] };
+    const plan = managed ? actions(process, { catalog: true }) : { primary: null, items: [] };
     // When `/api/plugins` omits a loaded in-process catalog plugin (pre-v2
     // handoff), fall back only when `load_reports` confirms it loaded and
     // `has_settings` was not explicitly false.
-    if (!process && load?.status === 'loaded' && runtime === 'in-process' && record.has_settings !== false && openPluginSettings) {
+    if (!managed && load?.status === 'loaded' && runtime === 'in-process' && record.has_settings !== false && openPluginSettings) {
       plan.primary = { label: 'Settings', describe: `Settings for ${displayName}`, attrs: { 'data-plugin-action': 'settings' }, run: () => openPluginSettings(record.id, displayName) };
     }
-    if (!process && runtime === 'process') {
+    if (!managed && runtime === 'process') {
       plan.items.push({ label: 'Logs', describe: `Logs for ${displayName}`, attrs: { 'data-plugin-action': 'logs' }, run: () => openPluginLogs(record.id, displayName) });
     }
     if (record.installed_for === 'dependency') {
@@ -566,6 +574,7 @@ export function mountPlugins({
     const line = process && stateLine(process);
     return assemble({
       key,
+      plugin: process,
       attrs: { 'data-plugin-id': record.id, 'data-catalog-plugin': record.id },
       name: displayName,
       rawId: showRawId ? record.id : null,
@@ -675,6 +684,10 @@ export function mountPlugins({
     const failing = builtIn.filter((plugin) => shownState(plugin) !== 'running');
     bundledSummary.textContent = `${builtIn.length} bundled plugin${builtIn.length === 1 ? '' : 's'} · ${failing.length ? `${failing.length} not running` : 'all running'}`;
     applyFilter();
+    if (!followedPackage) {
+      followedPackage = focusPackage(section, 'data-plugin-id');
+      if (followedPackage && bundled.open) state.bundledOpen = true;
+    }
   }
 
   async function refresh() {

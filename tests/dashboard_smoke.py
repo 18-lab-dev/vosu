@@ -195,6 +195,12 @@ def main():
         packages.mkdir()
         port = contexts.enter_context(package_server(SimpleHTTPRequestHandler, packages))
         host_range, triple = facts(binary)
+        (static / 'overlay-0/manifest.toml').write_text(
+            f"manifest_version = 1\nkind = 'overlay'\nid = 'fixture-overlay'\nname = 'Overlay 0'\n"
+            f"version = '1.0.0'\nhost = '{host_range}'\nauthor = '18-LAB'\nresolution = [400, 100]\n"
+            "[[requires]]\nid = 'field:vosu.osu'\nversion = '^1'\n"
+            "[[optional]]\nid = 'field:test.api.fixture'\nversion = '^1'\n"
+        )
         catalog = Catalog(packages, port, host_range, triple)
         imports = import_fixtures(root / 'imports', host_range, triple)
         catalog.publish('keyboard',
@@ -209,6 +215,19 @@ def main():
         with daemon.run(args.evidence / 'daemon.log', *tools):
             headers = dashboard_headers()
             set_sources(headers, [catalog.source('keyboard')])
+            status, body = curl('/api/counters/details/overlay-0', dashboard=True, headers=headers)
+            assert status == 200, body
+            assert sorted(json.loads(body)['dependencies'], key=lambda dependency: dependency['optional']) == [
+                {'plugin_id': 'vosu.osu', 'name': 'osu!', 'optional': False, 'satisfied': True, 'capabilities': ['field:vosu.osu']},
+                {'plugin_id': 'test.api.fixture', 'name': 'API v1 fixture', 'optional': True, 'satisfied': True,
+                 'capabilities': ['field:test.api.fixture']},
+            ], body
+            status, body = curl('/api/tools/fixture-v2', dashboard=True, headers=headers)
+            assert status == 200, body
+            assert json.loads(body)['dependencies'] == [
+                {'plugin_id': 'test.api.fixture', 'name': 'API v1 fixture', 'optional': False, 'satisfied': True,
+                 'capabilities': ['action:test.api.fixture.run', 'field:test.api.fixture']},
+            ], body
             assert api('refresh', headers, 'POST')['sources'][0]['status'] == 'ok'
             # Unknown routes: styled for a person, plain for scripts.
             for dashboard in [False, True]:

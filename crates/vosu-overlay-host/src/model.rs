@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use vosu_surface::dependencies::PluginDependency;
+
+pub(crate) type OverlayDependencies =
+    std::collections::BTreeMap<String, (String, Vec<PluginDependency>)>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -1,7 +1,7 @@
 //! The two presentations core derives from the registry: the 2.0 `ToolView`
 //! JSON of `GET /api/tools[/<id>]` and the `ToolHostView` pushed to the
 //! bundled tool host (A7.1). Neither carries a path, session, code or secret.
-use super::{Entry, ToolRegistry};
+use super::{DependencyIndex, DependencySource, Entry, ToolRegistry};
 use bytes::Bytes;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -43,6 +43,45 @@ impl Publisher {
 }
 
 impl ToolRegistry {
+    pub(crate) fn set_dependency_source(&self, source: DependencySource) {
+        let _ = self.dependencies.set(source);
+    }
+
+    pub(super) async fn dependency_index(&self) -> Result<DependencyIndex, String> {
+        let Some(source) = self.dependencies.get().cloned() else {
+            return Ok(DependencyIndex::default());
+        };
+        tokio::task::spawn_blocking(move || source())
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn visit_dashboard_packages(
+        &self,
+        mut visit: impl FnMut(&vosu_plugin_api::manifest::SharedManifest),
+    ) {
+        let entries = self.entries.lock().values().cloned().collect::<Vec<_>>();
+        for entry in entries {
+            if let Some(manifest) = entry.manifest.as_ref() {
+                visit(&manifest.tool.shared);
+            }
+        }
+    }
+
+    pub(super) fn dashboard_view(&self, entry: &Entry, index: &DependencyIndex) -> Value {
+        let mut view = self.tool_view(entry);
+        let dependencies = entry
+            .manifest
+            .as_ref()
+            .map(|manifest| {
+                let tool = &manifest.tool.shared;
+                index.resolve(None, &tool.requires, &tool.optional)
+            })
+            .unwrap_or_default();
+        view["dependencies"] = json!(dependencies);
+        view
+    }
+
     /// The latest-only view channel `vosu.toolhost` follows.
     pub fn tool_host_views(&self) -> ToolHostViews {
         self.view.sender.subscribe()

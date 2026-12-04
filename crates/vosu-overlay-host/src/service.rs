@@ -12,13 +12,17 @@ use serde_json::Value;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use super::model::{BrokenOverlay, Counter, CounterSetting, DownloadRequest, SettingInput};
+use super::model::{
+    BrokenOverlay, Counter, CounterSetting, DownloadRequest, OverlayDependencies, SettingInput,
+};
 use super::settings::{SettingsError, SettingsStore, validate_component};
 
 mod discovery;
 mod manifest;
 pub use discovery::parse_metadata;
 pub use manifest::InstalledPackages;
+use vosu_plugin_api::manifest::PackageManifest;
+use vosu_surface::dependencies::PluginDependency;
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
@@ -288,6 +292,24 @@ impl ReloadableCounterService {
     /// broken folders are kept: fixing the file restores the overlay as it was.
     pub fn discover_all(&self) -> Result<(Vec<Counter>, Vec<BrokenOverlay>), CounterError> {
         let (counters, broken) = self.current.load_full().discover_all()?;
+        self.retain_names(&counters, &broken);
+        Ok((counters, broken))
+    }
+
+    pub(crate) fn discover_dashboard(
+        &self,
+    ) -> Result<(Vec<Counter>, Vec<BrokenOverlay>, OverlayDependencies), CounterError> {
+        let mut dependencies = OverlayDependencies::new();
+        let (counters, broken) = self.current.load_full().scan(Some(&mut dependencies))?;
+        self.retain_names(&counters, &broken);
+        Ok((counters, broken, dependencies))
+    }
+
+    pub fn dependency_manifests(&self) -> Vec<PackageManifest> {
+        self.current.load_full().dependency_manifests()
+    }
+
+    fn retain_names(&self, counters: &[Counter], broken: &[BrokenOverlay]) {
         if let Err(error) = self.names.retain_folders(
             counters
                 .iter()
@@ -296,7 +318,6 @@ impl ReloadableCounterService {
         ) {
             tracing::warn!(%error, "Could not prune overlay names");
         }
-        Ok((counters, broken))
     }
 
     pub async fn download(&self, request: &DownloadRequest) -> Result<(), CounterError> {
@@ -437,14 +458,14 @@ impl CounterService {
     /// Readable overlays only; [`Self::discover_all`] also reports the
     /// folders whose files could not be read.
     pub fn discover(&self) -> Result<Vec<Counter>, CounterError> {
-        Ok(self.scan()?.0)
+        Ok(self.scan(None)?.0)
     }
 
     /// Readable overlays and, separately, overlay folders whose metadata or
     /// settings failed to parse. One broken folder never hides the others;
     /// only a failure to walk the overlays folder itself is an error.
     pub fn discover_all(&self) -> Result<(Vec<Counter>, Vec<BrokenOverlay>), CounterError> {
-        self.scan()
+        self.scan(None)
     }
 
     pub fn parse_download_request(
@@ -522,9 +543,19 @@ impl CounterService {
         let path = fs::canonicalize(&self.static_root)?.join(name);
         let metadata = fs::symlink_metadata(&path)?;
         let mut scan = FolderSize::new(10_000, 32);
+        let mut dependencies = Vec::new();
         if metadata.is_dir() && !metadata_is_link(&metadata) {
             if scan.directory(&path, 0).is_err() {
                 scan.complete = false;
+            }
+            if let Ok(package) = manifest::read(&path.join("manifest.toml")) {
+                dependencies = self
+                    .installed
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .dependency_views(&[&package])
+                    .pop()
+                    .unwrap_or_default();
             }
         } else {
             scan.bytes = metadata.len();
@@ -534,6 +565,7 @@ impl CounterService {
             "bytes": scan.bytes,
             "complete": scan.complete,
             "entries": scan.entries,
+            "dependencies": dependencies,
         }))
     }
 

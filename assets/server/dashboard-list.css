@@ -352,6 +352,27 @@
   text-overflow: ellipsis;
 }
 
+.package-dependencies {
+  margin: 0;
+  color: var(--fg-dim);
+  font-size: var(--step--1);
+  overflow-wrap: anywhere;
+}
+
+.package-dependencies a {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.package-dependencies__state[data-state="missing"] {
+  color: var(--caution);
+}
+
+.tools-root[data-view="list"] .tool-card > .package-dependencies {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
 .tools-root[data-view="list"] .tool-card__actions {
   grid-row: 1;
   grid-column: 3;
@@ -476,6 +497,10 @@
   .tools-root[data-view="list"] :is(.tool-card__blocker, .tool-card__error, .tool-card__description, .tool-card__actions) {
     grid-row: auto;
     grid-column: 1;
+  }
+
+  .tools-root[data-view="list"] .tool-card > .package-dependencies {
+    grid-row: auto;
   }
 
   .tools-root[data-view="list"] .tool-card__actions {

@@ -236,6 +236,7 @@ impl Mounted {
                     catalog: OverlayCatalog::Production,
                     shutdown: CancellationToken::new(),
                     origins: Arc::new(Origins::new(String::new(), String::new()).unwrap()),
+                    dependency_source: Arc::default(),
                 });
                 let unused = Arc::new(Unused);
                 let services = ProductionServices::with_native_report_probe(
