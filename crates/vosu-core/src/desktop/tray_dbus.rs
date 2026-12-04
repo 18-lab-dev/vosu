@@ -114,6 +114,8 @@ pub(super) trait StatusNotifierBackend: Send {
     fn activate_menu_item(&mut self, index: usize);
 }
 
+#[cold]
+#[inline(never)]
 pub(super) async fn run<B: StatusNotifierBackend>(
     address: BusAddress,
     mut backend: B,

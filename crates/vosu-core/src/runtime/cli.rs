@@ -209,6 +209,8 @@ fn malformed_backend_probe(argument: &str) -> bool {
         || argument.starts_with("--vosu-internal-probe-backend=")
 }
 
+#[cold]
+#[inline(never)]
 pub(super) async fn run_command(command: CliCommand, bundle: &Bundle) -> io::Result<()> {
     match command {
         CliCommand::Help => {

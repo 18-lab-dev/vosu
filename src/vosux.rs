@@ -131,6 +131,8 @@ impl Connection {
         Ok(value)
     }
 }
+#[cold]
+#[inline(never)]
 pub fn run(args: Vec<OsString>) -> i32 {
     let result = (|| {
         let invocation = parse(args).map_err(|e| (2, e))?;

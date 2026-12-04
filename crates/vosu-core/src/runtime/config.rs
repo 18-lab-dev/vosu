@@ -102,6 +102,8 @@ pub(super) async fn initialize_startup_storage(
 /// prerelease `plugins/settings.json` on first-run prerelease bootstrap.
 /// Never touches the normal root and leaves `vosu.overlayhost`'s
 /// `static_folder_path` defaulted.
+#[cold]
+#[inline(never)]
 fn import_prerelease_osu_settings(
     normal_config: &std::path::Path,
     osu_schema: &vosu_plugin_api::manifest::settings::SettingsSchema,

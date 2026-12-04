@@ -177,6 +177,8 @@ pub enum MigrationError {
 ///   records `local_conversion_complete: true`.
 /// - Performs zero network calls.
 /// - Holds no locks across filesystem operations.
+#[cold]
+#[inline(never)]
 pub fn run_local_migration(
     config_root: &Path,
     data_root: &Path,

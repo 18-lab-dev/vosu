@@ -12,6 +12,8 @@ use super::*;
 /// while that owner lives; truncated JSON and Windows sharing/delete-pending
 /// errors get a bounded two-second retry window, reset only by a
 /// successfully loaded record.
+#[cold]
+#[inline(never)]
 pub fn run_helper<P: UpdatePlatform>(
     record_path: &Path,
     token: &str,
@@ -201,6 +203,8 @@ impl Drop for PendingReadiness {
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn launch_and_wait_ready<P: UpdatePlatform>(
     record: &InstallRecord,
     record_path: &Path,

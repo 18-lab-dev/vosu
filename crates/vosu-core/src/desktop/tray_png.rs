@@ -31,6 +31,8 @@ pub(super) struct DecodedRgba {
     pub(super) rgba: Vec<u8>,
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn decode_rgba_png(png: &[u8]) -> Result<DecodedRgba, &'static str> {
     if png.len() < PNG_SIGNATURE.len() || png[..8] != PNG_SIGNATURE {
         return Err("invalid PNG signature");

@@ -4,6 +4,8 @@ pub(super) use vosu_net::streaming::{open_preflighted_zip, preflight_zip_entries
 /// Download, verify and extract the one expected root executable. The caller
 /// may then spawn `helper_path`, wait for its exact identity, and call
 /// `TransactionGuard::hand_off` before shutting down the daemon.
+#[cold]
+#[inline(never)]
 pub async fn prepare_update<'a, P: UpdatePlatform>(
     mut guard: TransactionGuard<'a, P>,
     release: ValidatedRelease,

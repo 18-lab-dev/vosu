@@ -92,6 +92,8 @@ fn unavailable_adapter(reason: &str) -> GraphicsAdapter {
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn native_machine_base() -> MachineData {
     #[cfg(target_os = "linux")]
     let (cpu, os) = (linux_cpu_brand(), linux_os_name());

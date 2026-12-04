@@ -311,56 +311,9 @@ fn manifest_publishes_capabilities(manifest: &PackageManifest) -> bool {
     }
 }
 
-/// Partitions bundled indices into `(ordered, independent)` where `independent`
-/// plugins declare no `[match]` table, no capability requirements, no state
-/// schemas/resource kinds, and no capability referenced by any other bundled
-/// plugin, so they can load and create concurrently with the primary/dependent
-/// chain without affecting matcher install order or capability validation.
-fn partition_bundled_indices(manifests: &[PackageManifest]) -> (Vec<usize>, Vec<usize>) {
-    let required_ids: std::collections::HashSet<&str> = manifests
-        .iter()
-        .filter_map(|manifest| match manifest {
-            PackageManifest::Plugin(plugin) => Some(plugin),
-            PackageManifest::Tool(_) | PackageManifest::Overlay(_) => None,
-        })
-        .flat_map(|plugin| {
-            plugin
-                .requires
-                .iter()
-                .chain(plugin.optional.iter())
-                .map(|cap| cap.id.as_str())
-        })
-        .collect();
-
-    let mut ordered = Vec::with_capacity(manifests.len());
-    let mut independent = Vec::with_capacity(manifests.len());
-    for (index, manifest) in manifests.iter().enumerate() {
-        let is_independent = match manifest {
-            PackageManifest::Plugin(plugin) => {
-                plugin.matcher.is_none()
-                    && plugin.requires.is_empty()
-                    && plugin.optional.is_empty()
-                    && plugin.covers.is_empty()
-                    && plugin.resource_kinds.is_empty()
-                    && !plugin
-                        .provides
-                        .iter()
-                        .any(|cap| cap.schema.is_some() || required_ids.contains(cap.id.as_str()))
-            }
-            PackageManifest::Tool(_) | PackageManifest::Overlay(_) => false,
-        };
-        if is_independent {
-            independent.push(index);
-        } else {
-            ordered.push(index);
-        }
-    }
-    (ordered, independent)
-}
-
 #[expect(
     clippy::too_many_arguments,
-    reason = "explicit inputs for loading one partitioned subset of bundled plugins"
+    reason = "explicit inputs for loading bundled plugins while reusing validation snapshots"
 )]
 fn load_bundled_subset(
     bundle: &Bundle,
@@ -456,6 +409,8 @@ struct LazyProcessHostLauncher {
 
 #[cfg(not(windows))]
 impl ApprovedLaunch for LazyProcessHostLauncher {
+    #[cold]
+    #[inline(never)]
     fn launch_approved(
         &self,
         launch: ProcessLaunch<'_>,
@@ -557,6 +512,8 @@ pub(super) fn discover_local_plugins(root: &std::path::Path) -> Vec<PathBuf> {
 /// (past whatever [`load_bundled`] already assigned) so the two groups' ids
 /// never collide. A directory that fails to load or start is logged and listed,
 /// never fatal: a local plugin must not take the daemon down.
+#[cold]
+#[inline(never)]
 #[expect(
     clippy::too_many_arguments,
     reason = "explicit startup composition inputs for CLI, local-plugins, and fixture packages"
@@ -751,10 +708,10 @@ pub(super) fn load_all(
         .with_local_plugins_dir(local_root))
 }
 
-/// Async startup loader used by production composition: runs independent
-/// non-matcher bundled plugins concurrently with the primary/dependent chain
-/// across two blocking workers while preserving exact instance IDs, matcher
-/// order, roster order, and lowest-index error precedence.
+/// Async startup loader used by production composition: reuses pre-validated
+/// bundled manifests and cached validation snapshots on one blocking worker so
+/// bundled plugin allocations stay in a single allocator arena without
+/// concurrent arena splits.
 pub(super) async fn load_all_with_manifests_async(
     bundle: &'static Bundle,
     host: Arc<PluginHost>,
@@ -764,100 +721,59 @@ pub(super) async fn load_all_with_manifests_async(
     dashboard: bool,
     pre_validated: Option<Vec<PackageManifest>>,
 ) -> std::io::Result<(PluginManagement, Vec<PackageManifest>)> {
-    let manifests = match pre_validated {
-        Some(manifests) if manifests.len() == bundle.plugins.len() => manifests,
-        _ => validate_bundled_ids(bundle, bundle.plugins)?,
-    };
-    let (ordered, independent) = partition_bundled_indices(&manifests);
-    let pool = WorkerPool::new(PLUGIN_CONCURRENT_WORKERS, DEFAULT_QUEUE_CAPACITY);
-    let (local_root, local_dirs, dev_providers) = discover_dev_inputs(&paths, &inputs.development);
-    let static_providers = Arc::new(build_static_providers(&manifests, &dev_providers));
-    let manifests = Arc::new(manifests);
-
-    let spawn_subset = |indices: Vec<usize>| {
-        let host = Arc::clone(&host);
-        let paths = paths.clone();
-        let pool = Arc::clone(&pool);
-        let manifests = Arc::clone(&manifests);
-        let static_providers = Arc::clone(&static_providers);
-        tokio::task::spawn_blocking(move || {
-            load_bundled_subset(
-                bundle,
-                &host,
-                &paths,
-                &pool,
-                bundle.plugins,
-                &manifests,
-                &static_providers,
-                &indices,
-                dashboard,
-            )
-        })
-    };
-
-    let outcomes = if ordered.is_empty() || independent.is_empty() {
-        spawn_subset((0..bundle.plugins.len()).collect())
-            .await
-            .map_err(std::io::Error::other)?
-            .map_err(|(_, error)| error)?
-    } else {
-        let (res_a, res_b) = tokio::join!(spawn_subset(ordered), spawn_subset(independent));
-        let res_a = res_a.map_err(std::io::Error::other)?;
-        let res_b = res_b.map_err(std::io::Error::other)?;
-        match (res_a, res_b) {
-            (Ok(mut a), Ok(b)) => {
-                a.extend(b);
-                a
-            }
-            (Err((idx_a, err_a)), Err((idx_b, err_b))) => {
-                return Err(if idx_a <= idx_b { err_a } else { err_b });
-            }
-            (Err((_, err)), Ok(_)) | (Ok(_), Err((_, err))) => return Err(err),
-        }
-    };
-
-    let mut roster = Roster::default();
-    record_bundled_outcomes(bundle, &logger, &mut roster, outcomes);
-    let offset = bundle.plugins.len() as u64;
-    let store = Arc::new(ApprovalStore::open(paths.config()));
-    install_gate(&host, &store, &logger, bundle.plugin_host_identity);
-    let has_dev = !inputs.development.is_empty()
-        || !local_dirs.is_empty()
-        || !inputs.official_fixtures.is_empty();
-    let roster = if has_dev {
-        let (h, p, l, wp) = (
-            Arc::clone(&host),
-            paths.clone(),
-            logger.clone(),
-            Arc::clone(&pool),
-        );
-        tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
+        let manifests = match pre_validated {
+            Some(manifests) if manifests.len() == bundle.plugins.len() => manifests,
+            _ => validate_bundled_ids(bundle, bundle.plugins)?,
+        };
+        let pool = WorkerPool::new(PLUGIN_CONCURRENT_WORKERS, DEFAULT_QUEUE_CAPACITY);
+        let (local_root, local_dirs, dev_providers) =
+            discover_dev_inputs(&paths, &inputs.development);
+        let static_providers = build_static_providers(&manifests, &dev_providers);
+        let all_indices: Vec<usize> = (0..bundle.plugins.len()).collect();
+        let outcomes = load_bundled_subset(
+            bundle,
+            &host,
+            &paths,
+            &pool,
+            bundle.plugins,
+            &manifests,
+            &static_providers,
+            &all_indices,
+            dashboard,
+        )
+        .map_err(|(_, error)| error)?;
+        let mut roster = Roster::default();
+        record_bundled_outcomes(bundle, &logger, &mut roster, outcomes);
+        let offset = bundle.plugins.len() as u64;
+        let store = Arc::new(ApprovalStore::open(paths.config()));
+        install_gate(&host, &store, &logger, bundle.plugin_host_identity);
+        if !inputs.development.is_empty()
+            || !local_dirs.is_empty()
+            || !inputs.official_fixtures.is_empty()
+        {
             load_development(
                 bundle,
-                &h,
+                &host,
                 inputs,
                 local_dirs,
-                &p,
+                &paths,
                 offset,
-                &l,
-                &wp,
+                &logger,
+                &pool,
                 &mut roster,
             );
-            roster
-        })
-        .await
-        .map_err(std::io::Error::other)?
-    } else {
-        roster
-    };
-    let manifests = Arc::try_unwrap(manifests).unwrap_or_else(|shared| (*shared).clone());
-    Ok((
-        PluginManagement::new(host, store, roster)
-            .with_version(bundle.version())
-            .with_local_pool(pool)
-            .with_local_plugins_dir(local_root),
-        manifests,
-    ))
+        }
+        Ok((
+            PluginManagement::new(host, store, roster)
+                .with_version(bundle.version())
+                .with_local_pool(pool)
+                .with_local_plugins_dir(local_root),
+            manifests,
+        ))
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 /// Rebuild registered source identities directly from the currently enabled

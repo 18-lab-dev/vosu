@@ -546,12 +546,6 @@ async fn writer_task(
                         }
                     }
                 }
-                if !file_batch.is_empty()
-                    && let Err(error) = file.write_all(file_batch.as_bytes()).await
-                    && first_error.is_none()
-                {
-                    first_error = Some((error.kind(), error.to_string()));
-                }
                 for output in console_batch.drain(..) {
                     let result = write_console(console.as_ref(), output, &progress);
                     if let Err(error) = result
@@ -559,6 +553,12 @@ async fn writer_task(
                     {
                         first_error = Some((error.kind(), error.to_string()));
                     }
+                }
+                if !file_batch.is_empty()
+                    && let Err(error) = file.write_all(file_batch.as_bytes()).await
+                    && first_error.is_none()
+                {
+                    first_error = Some((error.kind(), error.to_string()));
                 }
                 pending_control
             }

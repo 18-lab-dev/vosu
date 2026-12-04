@@ -108,10 +108,24 @@ async fn run_daemon(
     };
     paths.initialize().map_err(storage_error)?;
     *logs_dir_out = Some(crate::logging::logs_dir(&paths));
-    let (config, settings_store) =
-        super::config::initialize_startup_storage(bundle, &paths, channel)
-            .await
-            .map_err(storage_error)?;
+    // Overlap pure read-only startup work (process capability read, `--tool`
+    // arg validation, and bundled manifest parsing) with `vosu.toml`'s durable
+    // initialization fsyncs while preserving exact error precedence.
+    let (storage_result, (capability_warning, dev_tools_result, pre_validated_manifests)) = tokio::join!(
+        super::config::initialize_startup_storage(bundle, &paths, channel),
+        async {
+            #[cfg(target_os = "linux")]
+            let capability_warning = ordinary_role
+                .then(|| vosu_sys::platform::cap_sys_ptrace_warning(&resolver.executable))
+                .flatten();
+            #[cfg(not(target_os = "linux"))]
+            let capability_warning: Option<String> = None;
+            let dev_tools = crate::tools::development_roots(&args);
+            let pre_validated = dev_plugins::validate_bundled_ids(bundle, bundle.plugins).ok();
+            (capability_warning, dev_tools, pre_validated)
+        },
+    );
+    let (config, settings_store) = storage_result.map_err(storage_error)?;
     let config = Arc::new(config);
     // Read once: a live edit of ENABLE_DASHBOARD needs a restart.
     let dashboard = !dashboard_forced_off && config.current().enable_dashboard;
@@ -146,42 +160,15 @@ async fn run_daemon(
     if ordinary_role
         && crate::desktop::update_directory_restriction(paths.program()).is_none()
         && matches!(startup_decision, StartupDecision::Run { .. })
+        && let Some(early_exit) = run_startup_update_recovery(
+            paths.program(),
+            &config,
+            &mut recovery_warning,
+            &mut updater_warning,
+        )
+        .await?
     {
-        match recover_startup_update(paths.program(), &NativePlatform) {
-            Ok(Some(RecoveryAction::ResumeCandidate | RecoveryAction::RestoreRollback)) => {
-                config.shutdown().await?;
-                return Ok(DaemonExit::Normal);
-            }
-            Ok(_) => {
-                if crate::updater::has_quarantined_entries(paths.program()) {
-                    updater_warning = Some(
-                        "A previous update was quarantined and automatic updates are paused. Clear the quarantine in Settings to re-enable updates."
-                            .to_owned(),
-                    );
-                }
-            }
-            Err(
-                crate::updater::UpdateError::AlreadyRunning
-                | crate::updater::UpdateError::LiveOwner,
-            ) => {
-                config.shutdown().await?;
-                return Err(io::Error::new(
-                    io::ErrorKind::ResourceBusy,
-                    StartupOwnerConflict,
-                ));
-            }
-            Err(error) if recovery_error_is_nonfatal(&error) => {
-                let message = error.to_string();
-                updater_warning = Some(format!(
-                    "A previous update was quarantined and automatic updates are paused ({message}). Clear the quarantine in Settings to re-enable updates."
-                ));
-                recovery_warning = Some(message);
-            }
-            Err(error) => {
-                config.shutdown().await?;
-                return Err(io::Error::other(error.to_string()));
-            }
-        }
+        return Ok(early_exit);
     }
     let logger = Logger::new(
         crate::logging::logs_dir(&paths),
@@ -199,14 +186,6 @@ async fn run_daemon(
     if let Some(notice) = &windows_storage_notice {
         logger.info(notice.clone());
     }
-    #[cfg(target_os = "linux")]
-    let capability_warning = if ordinary_role {
-        vosu_sys::platform::cap_sys_ptrace_warning(&resolver.executable)
-    } else {
-        None
-    };
-    #[cfg(not(target_os = "linux"))]
-    let capability_warning: Option<String> = None;
     if let Some(warning) = &capability_warning {
         logger.warn(warning.clone());
     }
@@ -217,7 +196,7 @@ async fn run_daemon(
     let current = config.current();
     // Resolve development roots and listener origins before starting async
     // startup I/O so invalid CLI/config inputs fail without side effects.
-    let dev_tools = crate::tools::development_roots(&args)?;
+    let dev_tools = dev_tools_result?;
     let origins = crate::server::origins::Origins::new(
         crate::desktop::dashboard_url(&current.server_ip, listen_target(&current)?.port),
         crate::desktop::dashboard_url(
@@ -231,7 +210,7 @@ async fn run_daemon(
         origins.without_dashboard()
     });
     // Start `resource-secret` open/create (fsync I/O) early so it overlaps with
-    // login reconciliation, bundled manifest parsing, and service setup.
+    // login reconciliation and service setup.
     let resources_task = tokio::spawn(api_v1::resource_store(paths.data().to_path_buf()));
     #[cfg(any(target_os = "linux", windows))]
     if startup_allows_login_reconcile(ordinary_role, &startup_decision) {
@@ -263,7 +242,6 @@ async fn run_daemon(
             Arc::clone(&origins),
         ),
     ));
-    let pre_validated_manifests = dev_plugins::validate_bundled_ids(bundle, bundle.plugins).ok();
     let resources = resources_task.await.map_err(io::Error::other)??;
     let plugin_host = PluginHost::new_with_resources(
         logger.clone(),
@@ -342,6 +320,52 @@ async fn run_daemon(
     finish_runtime_run(run_result, app.hooks().shutdown())
         .await
         .map(|()| exit)
+}
+
+#[cold]
+#[inline(never)]
+async fn run_startup_update_recovery(
+    program: &std::path::Path,
+    config: &ConfigStore,
+    recovery_warning: &mut Option<String>,
+    updater_warning: &mut Option<String>,
+) -> io::Result<Option<DaemonExit>> {
+    match recover_startup_update(program, &NativePlatform) {
+        Ok(Some(RecoveryAction::ResumeCandidate | RecoveryAction::RestoreRollback)) => {
+            config.shutdown().await?;
+            Ok(Some(DaemonExit::Normal))
+        }
+        Ok(_) => {
+            if crate::updater::has_quarantined_entries(program) {
+                *updater_warning = Some(
+                    "A previous update was quarantined and automatic updates are paused. Clear the quarantine in Settings to re-enable updates."
+                        .to_owned(),
+                );
+            }
+            Ok(None)
+        }
+        Err(
+            crate::updater::UpdateError::AlreadyRunning | crate::updater::UpdateError::LiveOwner,
+        ) => {
+            config.shutdown().await?;
+            Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                StartupOwnerConflict,
+            ))
+        }
+        Err(error) if recovery_error_is_nonfatal(&error) => {
+            let message = error.to_string();
+            *updater_warning = Some(format!(
+                "A previous update was quarantined and automatic updates are paused ({message}). Clear the quarantine in Settings to re-enable updates."
+            ));
+            *recovery_warning = Some(message);
+            Ok(None)
+        }
+        Err(error) => {
+            config.shutdown().await?;
+            Err(io::Error::other(error.to_string()))
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", windows, test))]

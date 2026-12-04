@@ -7,6 +7,8 @@ use std::ffi::OsString;
 
 /// Runs the plugin host when `args` (the full `argv`) names it, returning
 /// its exit status; `None` for every other command line.
+#[cold]
+#[inline(never)]
 pub fn dispatch(args: &[OsString]) -> Option<i32> {
     use vosu_core::plugin::process::entry;
     entry::is_plugin_host(args).then(|| entry::run(args, vosu::BUNDLE.plugin_host_identity))

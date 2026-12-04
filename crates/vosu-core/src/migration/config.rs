@@ -270,6 +270,8 @@ pub(crate) struct ConfigSnapshotOutput {
 
 /// Reads, parses, and validates `vosu.toml`, `vosu.env`, and the pre-rename
 /// legacy `.env` file without mutating anything on disk.
+#[cold]
+#[inline(never)]
 pub(crate) fn snapshot_legacy_config(
     config_root: &Path,
     schemas: &MigrationSchemas,

@@ -128,6 +128,8 @@ where
 
 /// Recover an abandoned ordinary-startup transaction only after startup path
 /// guards have accepted the executable location.
+#[cold]
+#[inline(never)]
 pub fn recover_startup_update<P: UpdatePlatform>(
     program_dir: &Path,
     platform: &P,

@@ -3,6 +3,8 @@ use std::{io, path::Path, process::Command};
 
 /// `logs_dir` is the running daemon's resolved log root, used when no terminal
 /// can host `vosu logs --follow`.
+#[cold]
+#[inline(never)]
 pub fn show_logs(logs_dir: &Path) -> io::Result<()> {
     show_platform(logs_dir)
 }

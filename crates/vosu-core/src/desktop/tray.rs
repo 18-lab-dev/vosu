@@ -84,14 +84,16 @@ impl Actions {
 pub struct TrayHandle {
     stop: CancellationToken,
     service: Option<JoinHandle<()>>,
-    opener: JoinHandle<()>,
+    opener: Option<JoinHandle<()>>,
 }
 
 impl TrayHandle {
     /// Best-effort removal, with a hard bound even if the desktop is unresponsive.
     pub async fn shutdown(&mut self) {
         self.stop.cancel();
-        self.opener.abort();
+        if let Some(opener) = self.opener.take() {
+            opener.abort();
+        }
         if let Some(mut task) = self.service.take()
             && tokio::time::timeout(Duration::from_secs(1), &mut task)
                 .await
@@ -105,7 +107,9 @@ impl TrayHandle {
 impl Drop for TrayHandle {
     fn drop(&mut self) {
         self.stop.cancel();
-        self.opener.abort();
+        if let Some(opener) = self.opener.take() {
+            opener.abort();
+        }
         // Do not abort the service here: it owns the icon and must remove it.
         // Its cancellation path is independently bounded on Linux.
     }
@@ -117,6 +121,15 @@ impl Drop for TrayHandle {
 /// omits **Open dashboard** and keeps folder shortcuts, **Show logs**, and
 /// **Quit**.
 pub fn start(targets: TrayTargets, shutdown: CancellationToken) -> TrayHandle {
+    #[cfg(target_os = "linux")]
+    let Some(bus_address) = super::tray_dbus::session_bus_address() else {
+        tracing::debug!("Desktop tray unavailable: no D-Bus session bus");
+        return TrayHandle {
+            stop: CancellationToken::new(),
+            service: None,
+            opener: None,
+        };
+    };
     #[cfg(windows)]
     let startup_notice = targets.startup_notice;
     let TrayTargets {
@@ -193,12 +206,14 @@ pub fn start(targets: TrayTargets, shutdown: CancellationToken) -> TrayHandle {
     };
     #[cfg(windows)]
     let service = platform::start(actions, status_line, stop.clone(), startup_notice);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let service = platform::start(bus_address, actions, status_line, stop.clone());
+    #[cfg(not(any(target_os = "linux", windows)))]
     let service = platform::start(actions, status_line, stop.clone());
     TrayHandle {
         stop,
         service: Some(service),
-        opener,
+        opener: Some(opener),
     }
 }
 
@@ -371,15 +386,14 @@ mod platform {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn start(
+        address: crate::desktop::tray_dbus_wire::BusAddress,
         actions: Actions,
         status: StatusLine,
         stop: CancellationToken,
     ) -> JoinHandle<()> {
-        let Some(address) = tray_dbus::session_bus_address() else {
-            tracing::debug!("Desktop tray unavailable: no D-Bus session bus");
-            return tokio::spawn(async {});
-        };
         tokio::spawn(async move {
             let runner = TrayRunner {
                 tray: LinuxTray {
@@ -962,7 +976,7 @@ mod tests {
         let mut handle = TrayHandle {
             stop,
             service: Some(service),
-            opener,
+            opener: Some(opener),
         };
         vosu_proptest::bounded!(handle.shutdown());
         assert!(removed.load(std::sync::atomic::Ordering::Acquire));

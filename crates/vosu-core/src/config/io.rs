@@ -107,11 +107,8 @@ pub(super) fn atomic_write(
         reject_target_symlink(path)?;
         replacer.replace(&temp, path)
     })();
-    if let Err(cleanup) = fs::remove_file(&temp)
-        && cleanup.kind() != io::ErrorKind::NotFound
-        && result.is_ok()
-    {
-        return Err(cleanup);
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
     }
     result
 }

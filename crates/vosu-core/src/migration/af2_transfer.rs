@@ -128,6 +128,8 @@ pub enum Af2CrashPoint {
 ///   modifying, or deleting 1.x files.
 /// - Secrets (`secret_plugin_keys`) go ONLY into the plugin's
 ///   `PluginSettingsStore`, never into web tool settings or diagnostics.
+#[cold]
+#[inline(never)]
 pub fn execute_af2_transfer(
     config_root: &Path,
     data_root: &Path,

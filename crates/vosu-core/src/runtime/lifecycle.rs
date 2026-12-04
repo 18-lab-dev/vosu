@@ -199,21 +199,18 @@ impl ProductionRuntime {
         let pre_validated = self.pre_validated_manifests.take();
         let dashboard = self.dashboard;
         let config = self.config.current();
-        let (plugins_result, network_result) = tokio::join!(
-            dev_plugins::load_all_with_manifests_async(
-                bundle,
-                host,
-                dev_dirs,
-                paths,
-                logger,
-                dashboard,
-                pre_validated,
-            ),
-            self.config.validate_network(&config),
-        );
-        let (mut management, bundled_manifests) = plugins_result
-            .inspect_err(|error| self.logger.error(format!("Plugin startup failed: {error}")))?;
-        network_result?;
+        let (mut management, bundled_manifests) = dev_plugins::load_all_with_manifests_async(
+            bundle,
+            host,
+            dev_dirs,
+            paths,
+            logger,
+            dashboard,
+            pre_validated,
+        )
+        .await
+        .inspect_err(|error| self.logger.error(format!("Plugin startup failed: {error}")))?;
+        self.config.validate_network(&config).await?;
         let dashboard_target = dashboard_listen_target(&config)?;
         // Resolve every fallible construction input before starting any
         // long-lived task.
@@ -227,46 +224,20 @@ impl ProductionRuntime {
             .instance(bundle.overlay_root.plugin)
             .ok_or_else(|| io::Error::other("the overlay host is not a required bundled plugin"))?;
         // K0: catalog recovery and committed-graph load precede the tool
-        // host's first scan, discovery and every route. `ApiKeys::load` and
-        // `bundle.hosts.overlay` read independent config/name files and bind
-        // only to the already-created overlay host instance, so overlap them
-        // with catalog recovery.
-        let api_keys_path = self.paths.config().join("api-keys.toml");
-        let api_keys_logger = Some(self.logger.clone());
-        let api_keys_task = tokio::task::spawn_blocking(move || {
-            crate::server::api_keys::ApiKeys::load(api_keys_path, api_keys_logger)
-        });
-        let overlay_inputs = OverlayInputs {
-            host: Arc::clone(&self.plugins),
-            instance: overlay_instance,
-            data_dir: self
-                .paths
-                .bundled_plugin_data_dir(bundle.overlay_root.plugin),
-            overlay_root: bundle.overlay_root,
-            static_root: static_root.clone(),
-            settings_root: self.paths.config().join("settings"),
-            cache_root: self.paths.cache().join("downloads"),
-            version: bundle.version(),
-            catalog: OverlayCatalog::Production,
-            shutdown: self.shutdown_token.clone(),
-            origins: Arc::clone(&self.origins),
-        };
-        let (catalog_result, overlay) = tokio::join!(
-            super::CatalogComposition::start_with_settings(
-                Arc::clone(&self.plugins),
-                super::CatalogRoots::production(&self.paths, static_root),
-                super::CatalogComposition::production_transport(),
-                bundle,
-                management.approvals(),
-                Some(Arc::clone(&self.plugin_settings)),
-                management.local_pool(),
-                Some(&bundled_manifests),
-            ),
-            async { bundle.hosts.overlay(overlay_inputs) },
-        );
-        // Owned from here on: every later failure leaves it to `shutdown`.
-        *self.overlay.get_mut() = Some(Arc::clone(&overlay));
-        let catalog = catalog_result?;
+        // host's first scan, discovery and every route. Keep heavy-allocating
+        // setup stages serialized on one allocator arena to prevent glibc
+        // per-thread arena splits in idle RSS.
+        let catalog = super::CatalogComposition::start_with_settings(
+            Arc::clone(&self.plugins),
+            super::CatalogRoots::production(&self.paths, static_root.clone()),
+            super::CatalogComposition::production_transport(),
+            bundle,
+            management.approvals(),
+            Some(Arc::clone(&self.plugin_settings)),
+            management.local_pool(),
+            Some(&bundled_manifests),
+        )
+        .await?;
         drop(bundled_manifests);
         let installed_catalog = catalog.services().installed().cloned();
         if let Some(summary) = catalog.migration_summary() {
@@ -274,12 +245,35 @@ impl ProductionRuntime {
         }
         catalog.attach_management(&mut management);
         *self.catalog.get_mut() = Some(catalog);
+        // Owned from here on: every later failure leaves it to `shutdown`.
+        let overlay = bundle.hosts.overlay(OverlayInputs {
+            host: Arc::clone(&self.plugins),
+            instance: overlay_instance,
+            data_dir: self
+                .paths
+                .bundled_plugin_data_dir(bundle.overlay_root.plugin),
+            overlay_root: bundle.overlay_root,
+            static_root,
+            settings_root: self.paths.config().join("settings"),
+            cache_root: self.paths.cache().join("downloads"),
+            version: bundle.version(),
+            catalog: OverlayCatalog::Production,
+            shutdown: self.shutdown_token.clone(),
+            origins: Arc::clone(&self.origins),
+        });
         management.attach_overlay_root(OverlayRootHandler {
             setting: bundle.overlay_root,
             paths: self.paths.clone(),
             overlay: Arc::clone(&overlay),
         });
-        let api_keys = api_keys_task.await.map_err(io::Error::other)?;
+        *self.overlay.get_mut() = Some(Arc::clone(&overlay));
+        let api_keys_path = self.paths.config().join("api-keys.toml");
+        let api_keys_logger = Some(self.logger.clone());
+        let api_keys = tokio::task::spawn_blocking(move || {
+            crate::server::api_keys::ApiKeys::load(api_keys_path, api_keys_logger)
+        })
+        .await
+        .map_err(io::Error::other)?;
         let (adapters_result, tools_result) = tokio::join!(
             adapters::Adapters::start(
                 bundle,
@@ -355,6 +349,13 @@ impl ProductionRuntime {
             hubs.shutdown().await;
             return Err(error);
         }
+        // Start opening the production process-event backend now while Core 1
+        // assembles services/routes and binds TCP listeners, so the `CN_PROC`
+        // kernel handshake finishes before `broker.json`'s fsync starts and
+        // never stalls initial discovery.
+        let prepared_discovery_task = (prepare_production_discovery
+            && self.plugins.has_enabled_matchers())
+        .then(|| tokio::task::spawn_blocking(discovery::prepare_source));
         let services = ProductionServices::with_native_report_probe(
             Arc::clone(&overlay),
             Arc::new(RuntimeConfig {
@@ -452,13 +453,9 @@ impl ProductionRuntime {
             origins: Arc::clone(&self.origins),
             dashboard: true,
         });
-        // Bind overlay (including broker publication with live CLI actions) and
-        // dashboard listeners concurrently, and open the production process
-        // event backend in parallel with `broker.json`'s fsync, preserving
-        // exact rollback and log order.
-        let prepared_discovery_task = (prepare_production_discovery
-            && self.plugins.has_enabled_matchers())
-        .then(|| tokio::task::spawn_blocking(discovery::prepare_source));
+        // Bind overlay and dashboard listeners concurrently and overlap
+        // `broker.json`'s fsync with initial process discovery before startup
+        // reports ready.
         let overlay_future = ListenerOwner::start_with_deferred_broker(
             providers,
             target,
