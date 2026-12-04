@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 
 struct TestBackend {
+    // An activation changes the properties once, like a backend whose status is updated.
     activated: Vec<(i32, i32)>,
     clicked: Vec<usize>,
     items: Vec<MenuEntry>,
@@ -15,7 +16,12 @@ impl StatusNotifierBackend for TestBackend {
         "vosu".into()
     }
     fn title(&self) -> String {
-        "vosu".into()
+        if self.activated.is_empty() {
+            "vosu"
+        } else {
+            "vosu (active)"
+        }
+        .into()
     }
     fn icon_name(&self) -> String {
         "vosu".into()
@@ -24,7 +30,7 @@ impl StatusNotifierBackend for TestBackend {
         &self.pixmaps
     }
     fn tool_tip(&self) -> (String, String) {
-        ("vosu".into(), "vosu — http://127.0.0.1:24051".into())
+        (self.title(), "vosu — http://127.0.0.1:24051".into())
     }
     fn activate(&mut self, x: i32, y: i32) {
         self.activated.push((x, y));
@@ -166,6 +172,31 @@ async fn dbus_wire_framing_roundtrips_method_call_and_menu_dispatch() {
     assert_eq!(backend.clicked, [1]);
 }
 
+#[test]
+fn get_group_properties_ignores_minimum_id() {
+    let mut backend = TestBackend {
+        activated: Vec::new(),
+        clicked: Vec::new(),
+        items: Vec::new(),
+        pixmaps: Vec::new(),
+    };
+    let mut menu = MenuState::default();
+    let mut body = Encoder::new();
+    body.write_array(4, |ids| ids.write_i32(i32::MIN));
+    body.write_array(4, |_| {});
+    let (sig, result) = dispatch_menu(
+        MENU_IFACE,
+        "GetGroupProperties",
+        &body.buf,
+        true,
+        &mut backend,
+        &mut menu,
+    )
+    .unwrap();
+    assert_eq!(sig, "a(ia{sv})");
+    assert_eq!(Decoder::new(&result, true).read_u32().unwrap(), 0);
+}
+
 #[tokio::test]
 async fn unix_socket_handshake_registers_and_stops_cleanly() {
     let dir = tempfile::tempdir().unwrap();
@@ -236,6 +267,42 @@ async fn unix_socket_handshake_registers_and_stops_cleanly() {
     let mut dec = Decoder::new(&reply.body, reply.little_endian);
     let xml = dec.read_string().unwrap();
     assert!(xml.contains("org.kde.StatusNotifierItem"));
+
+    let mut coords = Encoder::new();
+    coords.write_i32(0);
+    coords.write_i32(0);
+    for serial in [100, 101] {
+        let activate = build_method_call(
+            serial,
+            0,
+            ":1.42",
+            SNI_PATH,
+            SNI_IFACE,
+            "Activate",
+            "ii",
+            &coords.buf,
+        );
+        vosu_proptest::bounded!(write_half.write_all(&activate)).unwrap();
+        let reply = vosu_proptest::bounded!(read_message(&mut reader)).unwrap();
+        assert_eq!(reply.reply_serial, Some(serial));
+        if serial == 100 {
+            for member in ["NewTitle", "NewToolTip"] {
+                let signal = vosu_proptest::bounded!(read_message(&mut reader)).unwrap();
+                assert_eq!(signal.msg_type, MSG_SIGNAL);
+                assert_eq!(signal.path.as_deref(), Some(SNI_PATH));
+                assert_eq!(signal.interface.as_deref(), Some(SNI_IFACE));
+                assert_eq!(signal.member.as_deref(), Some(member));
+                assert!(signal.body.is_empty());
+            }
+        }
+    }
+    vosu_proptest::bounded!(write_half.write_all(&introspect)).unwrap();
+    let reply = vosu_proptest::bounded!(read_message(&mut reader)).unwrap();
+    assert_eq!(
+        reply.reply_serial,
+        Some(99),
+        "unchanged properties must not emit signals"
+    );
 
     stop.cancel();
     vosu_proptest::bounded!(client).unwrap().unwrap();

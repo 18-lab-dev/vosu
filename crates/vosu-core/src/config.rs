@@ -1,8 +1,6 @@
 //! Typed TOML-backed server configuration and live persistence.
 
 mod document;
-#[cfg(target_os = "linux")]
-mod inotify;
 mod io;
 mod migration;
 mod network;

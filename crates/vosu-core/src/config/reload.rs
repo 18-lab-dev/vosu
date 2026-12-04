@@ -12,7 +12,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 pub(super) enum ConfigWatcher {
     #[cfg(target_os = "linux")]
-    Linux(super::inotify::LinuxConfigWatcher),
+    Linux(vosu_sys::platform::inotify::FileWatcher),
     #[cfg(not(target_os = "linux"))]
     Notify {
         events: mpsc::Receiver<()>,

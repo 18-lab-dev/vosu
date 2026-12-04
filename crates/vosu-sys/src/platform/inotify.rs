@@ -12,13 +12,15 @@ use tokio::io::unix::AsyncFd;
 const WATCH_MASK: u32 =
     libc::IN_CREATE | libc::IN_MODIFY | libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO;
 
-pub(super) struct LinuxConfigWatcher {
+/// Watches a single filename beneath a directory, including atomic replacement.
+pub struct FileWatcher {
     fd: AsyncFd<OwnedFd>,
     target_name: OsString,
 }
 
-impl LinuxConfigWatcher {
-    pub(super) fn new(parent: &Path, target_name: OsString) -> io::Result<Self> {
+impl FileWatcher {
+    /// Registers the directory with the current Tokio runtime.
+    pub fn new(parent: &Path, target_name: OsString) -> io::Result<Self> {
         let raw_fd = unsafe {
             // SAFETY: inotify_init1 takes no pointer arguments; a non-negative descriptor is owned immediately.
             libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC)
@@ -47,7 +49,8 @@ impl LinuxConfigWatcher {
         Ok(Self { fd, target_name })
     }
 
-    pub(super) async fn wait_change(&mut self) -> Option<()> {
+    /// Waits for a matching event or a queue overflow that requires a reread.
+    pub async fn wait_change(&mut self) -> Option<()> {
         let mut buf = [0_u8; 4096];
         loop {
             let mut guard = self.fd.readable().await.ok()?;

@@ -322,8 +322,6 @@ async fn run_daemon(
         .map(|()| exit)
 }
 
-#[cold]
-#[inline(never)]
 async fn run_startup_update_recovery(
     program: &std::path::Path,
     config: &ConfigStore,

@@ -46,7 +46,7 @@ crates/vosu-sys/src/platform/windows_storage.rs 1 migration retain a legacy port
 assets/branding/vosu-social-preview.svg 2 upstream social-preview copy describing tosu-compatible APIs as the product's upstream compatibility target
 assets/server/dashboard-overlays.js 1 upstream dashboard search-empty-state copy names tosu as an example compatible client
 crates/vosu-osu-calc/src/lib.rs 2 upstream doc comment mapping calculation helpers to their upstream tosu source paths
-crates/vosu-core/src/config/migration.rs 11 migration one-time legacy tosu.env migration implementation
+crates/vosu-core/src/config/migration.rs 1 migration one-time legacy tosu.env migration input filename
 crates/vosu-core/src/config/tests.rs 27 migration tests covering the one-time legacy tosu.env migration precedence
 crates/vosu-core/src/config/prerelease.rs 2 migration read-only legacy settings import without source initialization
 crates/vosu-core/src/config/prerelease/tests.rs 2 fixture read-only legacy input remains unchanged after alpha import

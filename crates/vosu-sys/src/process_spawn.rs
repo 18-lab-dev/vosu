@@ -46,34 +46,184 @@ pub(crate) fn hold() -> GateGuard {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_open_commands(target: &OsStr) -> [Command; 4] {
-    let mut xdg = Command::new("xdg-open");
-    xdg.arg(target);
-    let mut gio = Command::new("gio");
-    gio.arg("open").arg(target);
-    let mut gnome = Command::new("gnome-open");
-    gnome.arg(target);
-    let mut kde = Command::new("kde-open");
-    kde.arg(target);
-    [xdg, gio, gnome, kde]
+fn linux_open_commands(target: &OsStr) -> impl Iterator<Item = Command> {
+    let distro = std::env::var_os("WSL_DISTRO_NAME");
+    let wsl = distro.is_some()
+        || std::env::var_os("WSL_INTEROP").is_some()
+        || std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft"));
+    linux_open_commands_for(target, wsl, distro)
 }
 
-/// Opens `target` with its default application without waiting for the launcher,
-/// holding the Windows handle-inheritance gate around creation.
+#[cfg(target_os = "linux")]
+fn linux_open_commands_for(
+    target: &OsStr,
+    wsl: bool,
+    distro: Option<std::ffi::OsString>,
+) -> impl Iterator<Item = Command> {
+    let safe_path = if target.as_encoded_bytes().starts_with(b"-") {
+        std::borrow::Cow::Owned({
+            let mut path = std::ffi::OsString::from("./");
+            path.push(target);
+            path
+        })
+    } else {
+        std::borrow::Cow::Borrowed(target)
+    };
+    wsl.then_some(["wslview", "powershell.exe"])
+        .into_iter()
+        .flatten()
+        .chain(["xdg-open", "gio", "gnome-open", "kde-open"])
+        .map(move |program| {
+            let mut command = Command::new(program);
+            match program {
+                "powershell.exe" => {
+                    // Stock WSL need not have wslview. Transfer the fallback
+                    // target as data, never interpolate it into a command line.
+                    let mut wslenv = std::env::var_os("WSLENV").unwrap_or_default();
+                    if !wslenv.is_empty() {
+                        wslenv.push(":");
+                    }
+                    wslenv.push("VOSU_OPEN_TARGET/w");
+                    command
+                        .args([
+                            "-NoProfile",
+                            "-NonInteractive",
+                            "-Command",
+                            "Start-Process -FilePath $env:VOSU_OPEN_TARGET",
+                        ])
+                        .env("WSLENV", wslenv)
+                        .env(
+                            "VOSU_OPEN_TARGET",
+                            wsl_open_target(target, distro.as_deref()),
+                        );
+                }
+                "kde-open" => {
+                    command.arg("--").arg(target);
+                }
+                "gio" => {
+                    command.arg("open").arg(&safe_path);
+                }
+                _ => {
+                    command.arg(&safe_path);
+                }
+            }
+            command
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn wsl_open_target<'a>(target: &'a OsStr, distro: Option<&OsStr>) -> std::borrow::Cow<'a, OsStr> {
+    if let Some(path) = target.to_str().filter(|path| path.starts_with('/')) {
+        if let Some(mount) = path.strip_prefix("/mnt/")
+            && let [drive] = mount.split('/').next().unwrap_or_default().as_bytes()
+            && drive.is_ascii_alphabetic()
+        {
+            let drive = char::from(drive.to_ascii_uppercase());
+            let relative = mount.get(2..).unwrap_or_default().replace('/', "\\");
+            return std::borrow::Cow::Owned(format!("{drive}:\\{relative}").into());
+        }
+        if let Some(distro) = distro
+            .and_then(OsStr::to_str)
+            .filter(|distro| !distro.is_empty())
+        {
+            return std::borrow::Cow::Owned(
+                format!(r"\\wsl$\{distro}{}", path.replace('/', "\\")).into(),
+            );
+        }
+    }
+    std::borrow::Cow::Borrowed(target)
+}
+
+/// Opens `target` with its default application in a new session, without
+/// waiting for the launcher to exit.
 #[cfg(target_os = "linux")]
 pub fn open_detached(target: impl AsRef<OsStr>) -> io::Result<()> {
+    use std::os::unix::process::CommandExt as _;
+
     let mut last = None;
     for mut command in linux_open_commands(target.as_ref()) {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        match spawn(&mut command) {
-            Ok(_child) => return Ok(()),
+        // SAFETY: this runs after fork and before exec. It uses only
+        // async-signal-safe syscalls and captures no process-owned state.
+        unsafe {
+            command.pre_exec(|| {
+                match libc::fork() {
+                    -1 => return Err(io::Error::last_os_error()),
+                    0 => {}
+                    _ => libc::_exit(0),
+                }
+                if libc::setsid() < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        // Only the short-lived intermediate child is ours to reap. The
+        // launcher itself can keep running without retaining a daemon child.
+        match status(&mut command) {
+            Ok(_) => return Ok(()),
             Err(error) => last = Some(error),
         }
     }
     Err(last.unwrap_or_else(|| io::Error::other("no launcher available")))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_open_tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn launchers_treat_a_non_utf8_dash_path_as_data() {
+        let target = OsStr::from_bytes(b"-name-\xff");
+        let safe_target = OsStr::from_bytes(b"./-name-\xff");
+        let commands = linux_open_commands_for(target, false, None).collect::<Vec<_>>();
+        let actual = commands
+            .iter()
+            .map(|command| {
+                (
+                    command.get_program(),
+                    command.get_args().collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual,
+            [
+                (OsStr::new("xdg-open"), vec![safe_target]),
+                (OsStr::new("gio"), vec![OsStr::new("open"), safe_target]),
+                (OsStr::new("gnome-open"), vec![safe_target]),
+                (OsStr::new("kde-open"), vec![OsStr::new("--"), target]),
+            ]
+        );
+    }
+
+    #[test]
+    fn wsl_tries_its_host_launchers_before_linux_desktop_launchers() {
+        let target = OsStr::new("/home/user/a name's file");
+        let mut commands = linux_open_commands_for(target, true, Some("Ubuntu".into()));
+        let wslview = commands.next().unwrap();
+        assert_eq!(wslview.get_program(), "wslview");
+        assert_eq!(wslview.get_args().collect::<Vec<_>>(), [target]);
+        let powershell = commands.next().unwrap();
+        assert_eq!(powershell.get_program(), "powershell.exe");
+        assert_eq!(
+            powershell.get_args().last().unwrap(),
+            "Start-Process -FilePath $env:VOSU_OPEN_TARGET"
+        );
+        assert_eq!(
+            powershell
+                .get_envs()
+                .find_map(|(key, value)| (key == "VOSU_OPEN_TARGET").then_some(value))
+                .flatten(),
+            Some(OsStr::new(r"\\wsl$\Ubuntu\home\user\a name's file"))
+        );
+        assert_eq!(commands.next().unwrap().get_program(), "xdg-open");
+    }
 }
 
 /// `open::that_detached` under the gate: opens `target` with its default

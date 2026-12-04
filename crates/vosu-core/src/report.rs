@@ -225,8 +225,6 @@ pub async fn generate_report_document(
     generate_report_document_at(input, probe, SystemTime::now()).await
 }
 
-#[cold]
-#[inline(never)]
 pub async fn generate_report_document_at(
     input: ReportInput,
     probe: &dyn ReportProbe,
@@ -247,8 +245,6 @@ pub async fn generate_report_document_at(
 
 /// Collects the typed report independently of HTML rendering, allowing server
 /// callers and tests to inspect the exact report fields.
-#[cold]
-#[inline(never)]
 pub async fn collect_report_at(
     mut input: ReportInput,
     probe: &dyn ReportProbe,

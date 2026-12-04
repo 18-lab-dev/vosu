@@ -194,8 +194,6 @@ impl PackageImportRoutes for Imports {
 }
 
 impl Imports {
-    #[cold]
-    #[inline(never)]
     async fn run(
         self: Arc<Self>,
         kind: PackageKind,

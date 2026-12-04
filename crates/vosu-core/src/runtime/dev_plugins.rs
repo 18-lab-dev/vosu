@@ -43,11 +43,11 @@ use super::plugin_management::{PluginManagement, Roster, Trust};
 /// `destroy` in `docs/v2/plugin-abi.md` §4.
 pub(super) const PLUGIN_DESTROY_GRACE: Duration = Duration::from_secs(5);
 
-/// Worker count for the shared `concurrent_dispatch` pool every loaded
+/// Worker count for the core/local `concurrent_dispatch` pool that every
 /// instance that opts in shares (`docs/v2/plugin-abi.md` §4): a small
 /// fixed-size pool, not one thread per concurrent instance, since sharing
 /// it across instances is the whole point of `concurrent_dispatch`.
-const PLUGIN_CONCURRENT_WORKERS: usize = 2;
+const PLUGIN_CONCURRENT_WORKERS: usize = 4;
 
 const OFFICIAL_FIXTURE_ENV: &str = "VOSU_TEST_OFFICIAL_PLUGIN";
 
@@ -264,8 +264,7 @@ fn load_bundled_with_manifests(
 ) -> std::io::Result<(u64, Vec<PackageManifest>)> {
     let manifests = validate_bundled_ids(bundle, bundled)?;
     let static_providers = build_static_providers(&manifests, dev_providers);
-    let indices: Vec<usize> = (0..bundled.len()).collect();
-    let outcomes = load_bundled_subset(
+    let outcomes = load_bundled_in_order(
         bundle,
         host,
         paths,
@@ -273,17 +272,10 @@ fn load_bundled_with_manifests(
         bundled,
         &manifests,
         &static_providers,
-        &indices,
         dashboard,
-    )
-    .map_err(|(_, error)| error)?;
-    record_bundled_outcomes(bundle, logger, roster, outcomes);
+    )?;
+    record_bundled_outcomes(bundle, logger, roster, dashboard, outcomes);
     Ok((bundled.len() as u64, manifests))
-}
-
-enum BundledOutcome {
-    Loaded(plugin::LoadedPlugin),
-    Inactive(plugin::LoadedPlugin),
 }
 
 fn build_static_providers(
@@ -315,7 +307,7 @@ fn manifest_publishes_capabilities(manifest: &PackageManifest) -> bool {
     clippy::too_many_arguments,
     reason = "explicit inputs for loading bundled plugins while reusing validation snapshots"
 )]
-fn load_bundled_subset(
+fn load_bundled_in_order(
     bundle: &Bundle,
     host: &Arc<PluginHost>,
     paths: &Paths,
@@ -323,23 +315,17 @@ fn load_bundled_subset(
     bundled: &[plugin::BundledPlugin<'_>],
     manifests: &[PackageManifest],
     static_providers: &[plugin::ProviderRegistration],
-    indices: &[usize],
     dashboard: bool,
-) -> Result<Vec<(usize, BundledOutcome)>, (usize, std::io::Error)> {
+) -> std::io::Result<Vec<plugin::LoadedPlugin>> {
     let version = bundle.version();
-    let mut outcomes = Vec::with_capacity(indices.len());
+    let mut outcomes = Vec::with_capacity(bundled.len());
     let mut cached_snapshot: Option<plugin::ValidationSnapshot> = None;
-    for &index in indices {
-        let entry = &bundled[index];
-        let expected = bundle.plugin_ids[index];
+    for (index, (entry, &expected)) in bundled.iter().zip(bundle.plugin_ids).enumerate() {
         let instance = PluginInstanceId::new(index as u64);
         let required_error = |error: HostError| {
-            (
-                index,
-                std::io::Error::other(format!(
-                    "required bundled plugin {expected} failed: {error}"
-                )),
-            )
+            std::io::Error::other(format!(
+                "required bundled plugin {expected} failed: {error}"
+            ))
         };
         let snapshot = cached_snapshot.get_or_insert_with(|| {
             let mut snapshot = host.validation_snapshot();
@@ -349,21 +335,19 @@ fn load_bundled_subset(
         let loaded = plugin::load_bundled(&version, snapshot, std::slice::from_ref(entry))
             .map_err(required_error)?
             .remove(0);
-        if !dashboard && expected == bundle.dashboard {
-            outcomes.push((index, BundledOutcome::Inactive(loaded)));
-            continue;
+        if dashboard || expected != bundle.dashboard {
+            host.create_instance(
+                instance,
+                &loaded,
+                paths.bundled_plugin_data_dir(expected),
+                Some(Arc::clone(pool)),
+            )
+            .map_err(required_error)?;
+            if manifest_publishes_capabilities(&manifests[index]) {
+                cached_snapshot = None;
+            }
         }
-        host.create_instance(
-            instance,
-            &loaded,
-            paths.bundled_plugin_data_dir(expected),
-            Some(Arc::clone(pool)),
-        )
-        .map_err(required_error)?;
-        if manifest_publishes_capabilities(&manifests[index]) {
-            cached_snapshot = None;
-        }
-        outcomes.push((index, BundledOutcome::Loaded(loaded)));
+        outcomes.push(loaded);
     }
     Ok(outcomes)
 }
@@ -372,29 +356,26 @@ fn record_bundled_outcomes(
     bundle: &Bundle,
     logger: &crate::logging::Logger,
     roster: &mut Roster,
-    mut outcomes: Vec<(usize, BundledOutcome)>,
+    dashboard: bool,
+    outcomes: Vec<plugin::LoadedPlugin>,
 ) {
-    outcomes.sort_unstable_by_key(|(index, _)| *index);
-    for (index, outcome) in outcomes {
+    for (index, loaded) in outcomes.into_iter().enumerate() {
         let instance = PluginInstanceId::new(index as u64);
-        match outcome {
-            BundledOutcome::Loaded(loaded) => {
-                roster.loaded(instance, Trust::Bundled, None, &loaded, Ok(()));
-            }
-            BundledOutcome::Inactive(loaded) => {
-                roster.inactive(
-                    instance,
-                    Trust::Bundled,
-                    &loaded,
-                    super::dashboard::DISABLED_REASON,
-                );
-                logger.info(format!(
-                    "Dashboard is off: {} is inactive ({}); set ENABLE_DASHBOARD = true in vosu.toml, leave {} unset and restart vosu to turn it on",
-                    bundle.dashboard,
-                    super::dashboard::DISABLED_REASON,
-                    super::dashboard::ENV,
-                ));
-            }
+        if !dashboard && bundle.plugin_ids[index] == bundle.dashboard {
+            roster.inactive(
+                instance,
+                Trust::Bundled,
+                &loaded,
+                super::dashboard::DISABLED_REASON,
+            );
+            logger.info(format!(
+                "Dashboard is off: {} is inactive ({}); set ENABLE_DASHBOARD = true in vosu.toml, leave {} unset and restart vosu to turn it on",
+                bundle.dashboard,
+                super::dashboard::DISABLED_REASON,
+                super::dashboard::ENV,
+            ));
+        } else {
+            roster.loaded(instance, Trust::Bundled, None, &loaded, Ok(()));
         }
     }
 }
@@ -730,8 +711,7 @@ pub(super) async fn load_all_with_manifests_async(
         let (local_root, local_dirs, dev_providers) =
             discover_dev_inputs(&paths, &inputs.development);
         let static_providers = build_static_providers(&manifests, &dev_providers);
-        let all_indices: Vec<usize> = (0..bundle.plugins.len()).collect();
-        let outcomes = load_bundled_subset(
+        let outcomes = load_bundled_in_order(
             bundle,
             &host,
             &paths,
@@ -739,12 +719,10 @@ pub(super) async fn load_all_with_manifests_async(
             bundle.plugins,
             &manifests,
             &static_providers,
-            &all_indices,
             dashboard,
-        )
-        .map_err(|(_, error)| error)?;
+        )?;
         let mut roster = Roster::default();
-        record_bundled_outcomes(bundle, &logger, &mut roster, outcomes);
+        record_bundled_outcomes(bundle, &logger, &mut roster, dashboard, outcomes);
         let offset = bundle.plugins.len() as u64;
         let store = Arc::new(ApprovalStore::open(paths.config()));
         install_gate(&host, &store, &logger, bundle.plugin_host_identity);

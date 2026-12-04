@@ -234,7 +234,6 @@ impl ProductionRuntime {
             bundle,
             management.approvals(),
             Some(Arc::clone(&self.plugin_settings)),
-            management.local_pool(),
             Some(&bundled_manifests),
         )
         .await?;
@@ -603,6 +602,14 @@ impl ProductionRuntime {
                 self.shutdown_token.clone(),
             ));
         }
+        if let Some(pending) = pending_broker {
+            let owner = self
+                .listener
+                .get_mut()
+                .as_mut()
+                .expect("started listener owns the broker publication");
+            pending.finish(owner).await;
+        }
         self.startup_ready.store(true, Ordering::Release);
         if self.ordinary_role && self.dashboard && config.open_dashboard_on_startup {
             let url = format!("{}/", self.origins.dashboard());
@@ -620,11 +627,6 @@ impl ProductionRuntime {
         // `self`, so any signal/cleanup failure is followed by the normal
         // guaranteed shutdown path rather than stranding local resources.
         if let Some(readiness) = self.startup_readiness.take() {
-            if let Some(pending) = pending_broker.take()
-                && let Some(owner) = self.listener.get_mut().as_mut()
-            {
-                pending.finish(owner).await;
-            }
             // Cleanup waits for the helper to exit and retries scanner locks for
             // up to ten seconds each; keep that off the async workers.
             tokio::task::spawn_blocking(move || {
@@ -636,17 +638,7 @@ impl ProductionRuntime {
             .map_err(|error| io::Error::other(error.to_string()))?;
         }
         self.logger.info("Searching for %osu!% process...");
-        // Wait for both the initial discovery scan and broker publication
-        // before reporting daemon startup complete.
-        let listener_slot = self.listener.get_mut();
-        let (initial_discovery_ok, ()) =
-            tokio::join!(async { initial_scan.await.unwrap_or(false) }, async {
-                if let Some(pending) = pending_broker.take()
-                    && let Some(owner) = listener_slot.as_mut()
-                {
-                    pending.finish(owner).await;
-                }
-            },);
+        let initial_discovery_ok = initial_scan.await.unwrap_or(false);
         tracing::info!(initial_discovery_ok, "Daemon startup complete");
         Ok(())
     }

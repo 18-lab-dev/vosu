@@ -43,7 +43,7 @@ use vosu_plugin_api::manifest::{HostSupport, PackageKind, PackageManifest, Runti
 
 /// Catalog-loaded instance ids start far above bundled and `--plugin` ones.
 const FIRST_CATALOG_INSTANCE: u64 = 1 << 32;
-const CATALOG_CONCURRENT_WORKERS: usize = 2;
+const CATALOG_CONCURRENT_WORKERS: usize = 4;
 
 /// The `[targets.<triple>]` key this executable loads (catalog-v2 targets).
 pub fn catalog_target() -> &'static str {
@@ -364,13 +364,9 @@ impl CatalogComposition {
         bundle: &Bundle,
         approvals: &ApprovalStore,
     ) -> io::Result<Self> {
-        Self::start_with_settings(host, roots, transport, bundle, approvals, None, None, None).await
+        Self::start_with_settings(host, roots, transport, bundle, approvals, None, None).await
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "startup composition injects shared plugin worker pool and already-parsed bundled manifests"
-    )]
     pub(super) async fn start_with_settings(
         host: Arc<PluginHost>,
         roots: CatalogRoots,
@@ -378,7 +374,6 @@ impl CatalogComposition {
         bundle: &Bundle,
         approvals: &ApprovalStore,
         settings: Option<Arc<PluginSettingsService>>,
-        shared_pool: Option<Arc<WorkerPool>>,
         bundled_manifests: Option<&[PackageManifest]>,
     ) -> io::Result<Self> {
         let overlays = roots
@@ -394,9 +389,7 @@ impl CatalogComposition {
                 .pre
                 .is_empty()
                 .then(|| MigrationRuntime::open(&roots.config, settings));
-            let pool = shared_pool.unwrap_or_else(|| {
-                WorkerPool::new(CATALOG_CONCURRENT_WORKERS, DEFAULT_QUEUE_CAPACITY)
-            });
+            let pool = WorkerPool::new(CATALOG_CONCURRENT_WORKERS, DEFAULT_QUEUE_CAPACITY);
             let handoff = Arc::new(RootHandoff {
                 host: Arc::clone(&host),
                 plugin_data: roots.plugin_data,

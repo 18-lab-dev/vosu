@@ -137,7 +137,7 @@ impl ConfigStore {
                     )
                 })?
                 .to_os_string();
-            ConfigWatcher::Linux(super::inotify::LinuxConfigWatcher::new(
+            ConfigWatcher::Linux(vosu_sys::platform::inotify::FileWatcher::new(
                 parent,
                 target_name,
             )?)

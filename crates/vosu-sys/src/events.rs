@@ -512,12 +512,21 @@ impl LinuxProcessEvents {
             Arc<dyn ProcessCommFilter>,
             Option<Arc<WakeFd>>,
         );
+        let open_cn_proc = || -> io::Result<OpenedBackend> {
+            let wake_fd = Arc::new(WakeFd::new().map_err(|error| {
+                io::Error::other(format!("creating the proc connector wake eventfd: {error}"))
+            })?);
+            let (backend, comm_filter) = cn_proc::open(comm_hints, Arc::clone(&wake_fd))?;
+            Ok((
+                ProcessEventMode::CnProc,
+                backend,
+                None,
+                comm_filter,
+                Some(wake_fd),
+            ))
+        };
         let (mode, backend, tracking_control, comm_filter, wake_fd): OpenedBackend = match mode {
-            ProcessEventMode::CnProc => {
-                let wake_fd = Arc::new(WakeFd::new()?);
-                let (backend, comm_filter) = cn_proc::open(comm_hints, Arc::clone(&wake_fd))?;
-                (mode, backend, None, comm_filter, Some(wake_fd))
-            }
+            ProcessEventMode::CnProc => open_cn_proc()?,
             ProcessEventMode::Ebpf => {
                 let (backend, tracking_control, comm_filter) = ebpf::open(comm_hints)?;
                 (mode, backend, Some(tracking_control), comm_filter, None)
@@ -530,23 +539,11 @@ impl LinuxProcessEvents {
                     comm_filter,
                     None,
                 ),
-                Err(ebpf_error) => {
-                    let wake_fd = Arc::new(WakeFd::new()?);
-                    match cn_proc::open(comm_hints, Arc::clone(&wake_fd)) {
-                        Ok((backend, comm_filter)) => (
-                            ProcessEventMode::CnProc,
-                            backend,
-                            None,
-                            comm_filter,
-                            Some(wake_fd),
-                        ),
-                        Err(cn_error) => {
-                            return Err(io::Error::other(format!(
-                                "eBPF unavailable ({ebpf_error}); proc connector unavailable ({cn_error})"
-                            )));
-                        }
-                    }
-                }
+                Err(ebpf_error) => open_cn_proc().map_err(|cn_error| {
+                    io::Error::other(format!(
+                        "eBPF unavailable ({ebpf_error}); proc connector unavailable ({cn_error})"
+                    ))
+                })?,
             },
         };
 

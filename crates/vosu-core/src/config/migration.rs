@@ -36,9 +36,9 @@ pub(super) fn initialize_file_with_toml(
     fs::create_dir_all(parent)?;
 
     let vosu_env_path = parent.join("vosu.env");
-    let tosu_env_path = parent.join(PRE_RENAME_ENV_FILENAME);
+    let pre_rename_env_path = parent.join(PRE_RENAME_ENV_FILENAME);
     let vosu_env_content = fs::read_to_string(&vosu_env_path).ok();
-    let tosu_env_content = fs::read_to_string(&tosu_env_path).ok();
+    let pre_rename_env_content = fs::read_to_string(&pre_rename_env_path).ok();
 
     // Parse the authoritative source before creating, replacing, or removing
     // anything. In particular, malformed TOML must leave every source intact.
@@ -48,10 +48,10 @@ pub(super) fn initialize_file_with_toml(
         .transpose()
         .map_err(invalid_toml)?;
     let vosu_env = vosu_env_content.as_deref().map(parse_env);
-    let tosu_env = tosu_env_content.as_deref().map(parse_env);
+    let pre_rename_env = pre_rename_env_content.as_deref().map(parse_env);
 
     let mut document = ConfigDocument::default();
-    if let Some(values) = tosu_env.as_ref() {
+    if let Some(values) = pre_rename_env.as_ref() {
         document.apply_table(&legacy_table(values));
     }
     if let Some(values) = vosu_env.as_ref() {
@@ -64,7 +64,7 @@ pub(super) fn initialize_file_with_toml(
     let bytes = document.serialize().into_bytes();
 
     let mut deprecated = Vec::new();
-    for content in [tosu_env_content.as_deref(), vosu_env_content.as_deref()]
+    for content in [pre_rename_env_content.as_deref(), vosu_env_content.as_deref()]
         .into_iter()
         .flatten()
     {
@@ -105,11 +105,12 @@ pub(super) fn initialize_file_with_toml(
     let canonical_was_current = toml_content
         .as_deref()
         .is_some_and(|content| content.as_bytes() == bytes.as_slice());
+    let legacy_sources_readable = vosu_env_content.is_some() || pre_rename_env_content.is_some();
 
     // Canonical TOML must be durable before any readable migration input is
     // removed. Skip rewriting when the file already holds the exact canonical
     // bytes and no legacy `.env` sources remain.
-    if !(canonical_was_current && vosu_env_content.is_none() && tosu_env_content.is_none()) {
+    if !canonical_was_current || legacy_sources_readable {
         atomic_write(path, &bytes, replacer)?;
     }
     remove_readable_legacy(
@@ -117,7 +118,7 @@ pub(super) fn initialize_file_with_toml(
         parent,
         [
             (&vosu_env_path, vosu_env_content.is_some()),
-            (&tosu_env_path, tosu_env_content.is_some()),
+            (&pre_rename_env_path, pre_rename_env_content.is_some()),
         ],
     )?;
 
@@ -135,8 +136,7 @@ pub(super) fn initialize_file_with_toml(
         ));
     }
     if !canonical_was_current
-        || vosu_env_content.is_some()
-        || tosu_env_content.is_some()
+        || legacy_sources_readable
         || !deprecated.is_empty()
         || !new_properties.is_empty()
     {

@@ -96,21 +96,26 @@ fn unavailable_adapter(reason: &str) -> GraphicsAdapter {
 #[inline(never)]
 pub(super) fn native_machine_base() -> MachineData {
     #[cfg(target_os = "linux")]
-    let (cpu, os) = (linux_cpu_brand(), linux_os_name());
+    let os = linux_os_name();
     #[cfg(not(target_os = "linux"))]
-    let (cpu, os) = {
-        let mut system = sysinfo::System::new_all();
-        system.refresh_cpu_all();
-        let cpu = system
+    let os = sysinfo::System::long_os_version()
+        .or_else(sysinfo::System::name)
+        .unwrap_or_else(|| "Unknown".into());
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let cpu = linux_cpu_brand();
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    let cpu = {
+        // In particular, ARM /proc/cpuinfo may list only numeric implementer
+        // and part IDs. Keep sysinfo's CPU-name lookup on those targets.
+        let mut system = sysinfo::System::new();
+        system.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
+        system
             .cpus()
             .first()
-            .map(|cpu| cpu.brand().trim().to_owned())
-            .filter(|cpu| !cpu.is_empty())
-            .unwrap_or_else(|| "Unknown".into());
-        let os = sysinfo::System::long_os_version()
-            .or_else(sysinfo::System::name)
-            .unwrap_or_else(|| "Unknown".into());
-        (cpu, os)
+            .map(|cpu| cpu.brand().trim())
+            .filter(|brand| !brand.is_empty())
+            .unwrap_or("Unknown")
+            .to_owned()
     };
     let data = MachineData {
         system_type: native_device_type(),
@@ -149,7 +154,7 @@ pub(super) fn native_machine_base() -> MachineData {
     data
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn linux_cpu_brand() -> String {
     fs::read_to_string("/proc/cpuinfo")
         .ok()
@@ -157,7 +162,7 @@ fn linux_cpu_brand() -> String {
         .unwrap_or_else(|| "Unknown".into())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", test)))]
 fn parse_cpuinfo_brand(text: &str) -> Option<String> {
     let mut fallback = None;
     for line in text.lines() {
@@ -181,25 +186,38 @@ fn parse_cpuinfo_brand(text: &str) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn linux_os_name() -> String {
-    for path in ["/etc/os-release", "/usr/lib/os-release"] {
-        if let Ok(text) = fs::read_to_string(path)
-            && let Some(os) = parse_os_release(&text)
-        {
-            return os;
-        }
-    }
-    fs::read_to_string("/proc/sys/kernel/ostype")
-        .ok()
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| "Unknown".into())
+    let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    linux_os_description(&release, || {
+        fs::read_to_string("/etc/lsb-release").unwrap_or_default()
+    })
 }
 
 #[cfg(target_os = "linux")]
-fn parse_os_release(text: &str) -> Option<String> {
-    let mut pretty_name = None;
+fn linux_os_description(release: &str, lsb_release: impl FnOnce() -> String) -> String {
+    let (mut name, mut version) = parse_release_fields(release, "NAME", "VERSION_ID");
+    if name.is_none() || version.is_none() {
+        let (lsb_name, lsb_version) =
+            parse_release_fields(&lsb_release(), "DISTRIB_ID", "DISTRIB_RELEASE");
+        name = name.or(lsb_name);
+        version = version.or(lsb_version);
+    }
+    match (name, version) {
+        (name, Some(version)) => {
+            format!("Linux ({} {version})", name.as_deref().unwrap_or("unknown"))
+        }
+        (Some(name), None) => format!("Linux ({name})"),
+        (None, None) => "Linux".into(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_release_fields(
+    text: &str,
+    name_key: &str,
+    version_key: &str,
+) -> (Option<String>, Option<String>) {
     let mut name = None;
-    let mut version_id = None;
+    let mut version = None;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -208,23 +226,17 @@ fn parse_os_release(text: &str) -> Option<String> {
         let Some((key, raw_value)) = trimmed.split_once('=') else {
             continue;
         };
+        let field = match key.trim() {
+            key if key == name_key => &mut name,
+            key if key == version_key => &mut version,
+            _ => continue,
+        };
         let value = unquote_os_release_value(raw_value.trim());
-        if value.is_empty() {
-            continue;
-        }
-        match key.trim() {
-            "PRETTY_NAME" => pretty_name = Some(value),
-            "NAME" => name = Some(value),
-            "VERSION_ID" => version_id = Some(value),
-            _ => {}
+        if !value.is_empty() {
+            *field = Some(value);
         }
     }
-    pretty_name.or_else(|| {
-        name.map(|name| match version_id {
-            Some(version) => format!("{name} {version}"),
-            None => name,
-        })
-    })
+    (name, version)
 }
 
 #[cfg(target_os = "linux")]
@@ -336,10 +348,10 @@ fn windows_wmi_hardware() -> (DeviceType, Vec<String>) {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::{parse_cpuinfo_brand, parse_os_release};
+    use super::{linux_os_description, parse_cpuinfo_brand};
 
     #[test]
-    fn parses_linux_cpuinfo_brand_and_os_release() {
+    fn parses_linux_cpuinfo_brand() {
         let cpuinfo = "processor\t: 0\nmodel name\t: AMD Ryzen 9 9950X3D 16-Core Processor\n";
         assert_eq!(
             parse_cpuinfo_brand(cpuinfo).as_deref(),
@@ -350,18 +362,37 @@ mod tests {
             Some("BCM2835")
         );
         assert_eq!(parse_cpuinfo_brand("processor\t: 0\n"), None);
+    }
 
+    #[test]
+    fn linux_os_description_matches_report_format_with_lsb_fallback() {
         assert_eq!(
-            parse_os_release("NAME=\"CachyOS Linux\"\nPRETTY_NAME=\"CachyOS\"\n").as_deref(),
-            Some("CachyOS")
+            linux_os_description(
+                "NAME=\"CachyOS Linux\"\nPRETTY_NAME=\"CachyOS\"\n",
+                String::new
+            ),
+            "Linux (CachyOS Linux)"
         );
         assert_eq!(
-            parse_os_release("NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\n").as_deref(),
-            Some("Ubuntu 24.04")
+            linux_os_description("NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\n", || {
+                panic!("complete os-release must not read the fallback")
+            }),
+            "Linux (Ubuntu 24.04)"
         );
         assert_eq!(
-            parse_os_release("PRETTY_NAME=\"Foo \\\"Bar\\\"\"\n").as_deref(),
-            Some("Foo \"Bar\"")
+            linux_os_description("NAME=\"Foo \\\"Bar\\\"\"\n", || {
+                "DISTRIB_ID=Ignored\nDISTRIB_RELEASE=42\n".into()
+            }),
+            "Linux (Foo \"Bar\" 42)"
         );
+        assert_eq!(
+            linux_os_description("", || "DISTRIB_ID=Ubuntu\nDISTRIB_RELEASE=24.04".into()),
+            "Linux (Ubuntu 24.04)"
+        );
+        assert_eq!(
+            linux_os_description("VERSION_ID=42", String::new),
+            "Linux (unknown 42)"
+        );
+        assert_eq!(linux_os_description("", String::new), "Linux");
     }
 }

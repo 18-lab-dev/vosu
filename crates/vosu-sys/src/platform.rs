@@ -4,6 +4,8 @@ mod channel;
 #[cfg(windows)]
 mod console;
 #[cfg(target_os = "linux")]
+pub mod inotify;
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
 mod windows;
@@ -16,6 +18,13 @@ pub use console::{
 };
 #[cfg(windows)]
 pub use windows_storage::{WindowsStorage, windows_directory_writable, windows_onedrive_contains};
+
+/// Effective user ID of the current Linux process.
+#[cfg(target_os = "linux")]
+pub fn effective_user_id() -> u32 {
+    // SAFETY: geteuid has no pointer arguments or memory preconditions.
+    unsafe { libc::geteuid() }
+}
 
 /// Non-Windows platforms never allocate a Windows private GUI console.
 #[cfg(not(windows))]

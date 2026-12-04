@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 pub(super) use super::tray_dbus_wire::session_bus_address;
 use super::tray_dbus_wire::{
     BusAddress, Decoder, Encoder, FLAG_NO_REPLY_EXPECTED, MSG_ERROR, MSG_METHOD_CALL, MSG_SIGNAL,
-    Message, authenticate, build_error_reply, build_method_call, build_method_return, connect,
-    read_message,
+    Message, authenticate, build_error_reply, build_method_call, build_method_return, build_signal,
+    connect, read_message,
 };
 
 const SNI_PATH: &str = "/StatusNotifierItem";
@@ -62,6 +62,8 @@ const SNI_INTROSPECT_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D
     <property name="ItemIsMenu" type="b" access="read"/>
     <property name="Menu" type="o" access="read"/>
     <property name="IconThemePath" type="s" access="read"/>
+    <signal name="NewTitle"/>
+    <signal name="NewToolTip"/>
   </interface>
 </node>"#;
 
@@ -114,8 +116,6 @@ pub(super) trait StatusNotifierBackend: Send {
     fn activate_menu_item(&mut self, index: usize);
 }
 
-#[cold]
-#[inline(never)]
 pub(super) async fn run<B: StatusNotifierBackend>(
     address: BusAddress,
     mut backend: B,
@@ -129,9 +129,12 @@ pub(super) async fn run<B: StatusNotifierBackend>(
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
 
-    // SAFETY: geteuid has no pointer arguments or memory preconditions.
-    let euid = unsafe { libc::geteuid() };
-    authenticate(&mut reader, &mut write_half, euid).await?;
+    authenticate(
+        &mut reader,
+        &mut write_half,
+        vosu_sys::platform::effective_user_id(),
+    )
+    .await?;
 
     let mut serial = 1_u32;
     let hello_serial = next_serial(&mut serial);
@@ -186,15 +189,19 @@ pub(super) async fn run<B: StatusNotifierBackend>(
         &match_body.buf,
     );
     write_half.write_all(&add_match).await?;
+    let mut state = TrayState {
+        menu: MenuState::default(),
+        title: backend.title(),
+        tool_tip: backend.tool_tip(),
+    };
     register_with_watcher(&mut write_half, &mut serial, &service_name).await?;
     write_half.flush().await?;
 
-    let mut menu_state = MenuState::default();
     for msg in pending_incoming {
         handle_message(
             msg,
             &mut backend,
-            &mut menu_state,
+            &mut state,
             &mut write_half,
             &mut serial,
             &service_name,
@@ -211,7 +218,7 @@ pub(super) async fn run<B: StatusNotifierBackend>(
         handle_message(
             msg,
             &mut backend,
-            &mut menu_state,
+            &mut state,
             &mut write_half,
             &mut serial,
             &service_name,
@@ -272,6 +279,66 @@ fn next_serial(serial: &mut u32) -> u32 {
     current
 }
 
+struct TrayState {
+    menu: MenuState,
+    title: String,
+    tool_tip: (String, String),
+}
+
+impl TrayState {
+    async fn update_properties<B: StatusNotifierBackend, W: tokio::io::AsyncWrite + Unpin>(
+        &mut self,
+        backend: &B,
+        writer: &mut W,
+        serial: &mut u32,
+    ) -> io::Result<()> {
+        let title = backend.title();
+        if self.title != title {
+            self.title = title;
+            writer
+                .write_all(&build_signal(
+                    next_serial(serial),
+                    SNI_PATH,
+                    SNI_IFACE,
+                    "NewTitle",
+                ))
+                .await?;
+        }
+        let tool_tip = backend.tool_tip();
+        if self.tool_tip != tool_tip {
+            self.tool_tip = tool_tip;
+            writer
+                .write_all(&build_signal(
+                    next_serial(serial),
+                    SNI_PATH,
+                    SNI_IFACE,
+                    "NewToolTip",
+                ))
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+fn updates_properties(msg: &Message) -> bool {
+    matches!(
+        (
+            msg.path.as_deref(),
+            msg.interface.as_deref(),
+            msg.member.as_deref()
+        ),
+        (
+            Some(SNI_PATH),
+            None | Some("" | SNI_IFACE),
+            Some("Activate" | "SecondaryActivate" | "Scroll")
+        ) | (
+            Some(MENU_PATH),
+            None | Some("" | MENU_IFACE),
+            Some("Event" | "EventGroup")
+        )
+    )
+}
+
 #[derive(Default)]
 struct MenuState {
     revision: u32,
@@ -294,7 +361,7 @@ impl MenuState {
 async fn handle_message<B: StatusNotifierBackend, W: tokio::io::AsyncWrite + Unpin>(
     msg: Message,
     backend: &mut B,
-    menu: &mut MenuState,
+    state: &mut TrayState,
     writer: &mut W,
     serial: &mut u32,
     service_name: &str,
@@ -316,7 +383,8 @@ async fn handle_message<B: StatusNotifierBackend, W: tokio::io::AsyncWrite + Unp
             }
         }
         MSG_METHOD_CALL => {
-            let reply = dispatch_method_call(&msg, backend, menu);
+            let reply = dispatch_method_call(&msg, backend, &mut state.menu);
+            let update_properties = reply.is_ok() && updates_properties(&msg);
             if msg.flags & FLAG_NO_REPLY_EXPECTED == 0 {
                 let bytes = match reply {
                     Ok((sig, body)) => build_method_return(
@@ -335,8 +403,11 @@ async fn handle_message<B: StatusNotifierBackend, W: tokio::io::AsyncWrite + Unp
                     ),
                 };
                 writer.write_all(&bytes).await?;
-                writer.flush().await?;
             }
+            if update_properties {
+                state.update_properties(backend, writer, serial).await?;
+            }
+            writer.flush().await?;
         }
         _ => {}
     }
@@ -599,8 +670,10 @@ fn dispatch_menu<B: StatusNotifierBackend>(
                                 s.write_i32(0);
                                 write_root_menu_props(s);
                             });
-                        } else if let Some(item) =
-                            usize::try_from(id - 1).ok().and_then(|i| menu.items.get(i))
+                        } else if let Some(item) = id
+                            .checked_sub(1)
+                            .and_then(|i| usize::try_from(i).ok())
+                            .and_then(|i| menu.items.get(i))
                         {
                             arr.write_struct(|s| {
                                 s.write_i32(id);

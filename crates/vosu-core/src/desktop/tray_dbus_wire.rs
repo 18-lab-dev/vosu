@@ -274,6 +274,20 @@ pub(super) fn build_method_call(
     enc.buf
 }
 
+pub(super) fn build_signal(serial: u32, path: &str, interface: &str, member: &str) -> Vec<u8> {
+    let mut enc = Encoder::new();
+    enc.buf.extend_from_slice(&[b'l', MSG_SIGNAL, 0, 1]);
+    enc.write_u32(0);
+    enc.write_u32(serial);
+    enc.write_array(8, |fields| {
+        write_hdr_field(fields, HDR_PATH, "o", |v| v.write_object_path(path));
+        write_hdr_field(fields, HDR_INTERFACE, "s", |v| v.write_string(interface));
+        write_hdr_field(fields, HDR_MEMBER, "s", |v| v.write_string(member));
+    });
+    enc.pad(8);
+    enc.buf
+}
+
 pub(super) fn build_method_return(
     serial: u32,
     reply_serial: u32,

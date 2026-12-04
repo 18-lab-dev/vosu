@@ -222,19 +222,19 @@ The lists below cover direct dependencies. `cargo metadata --locked --format-ver
 
 ### MIT
 
-- `axum`, `bytes`, `dotenvy`, `open`, `rosu-map`, `rosu-mods`, `rosu-pp`, `rust-embed`, `sysinfo`, `tokio`, `tokio-util`, `tracing`, `tracing-subscriber`, `winresource`, `zip`, and `zmij`
+- `axum`, `bytes`, `dotenvy`, `open` (non-Linux), `rosu-map`, `rosu-mods`, `rosu-pp`, `rust-embed`, `sysinfo` (except x86-64 Linux), `tokio`, `tokio-util`, `tracing`, `tracing-subscriber`, `winresource`, `zip`, and `zmij`
 - local MIT forks `vosu-rosu-map` and `vosu-rosu-pp-api` (MIT; complete texts and pinned source links are in `crates/vosu-pp/THIRD_PARTY_LICENSES.txt`)
 
 ### MIT OR Apache-2.0 (or the equivalent reversed expression)
 
-- `arc-swap`, `chrono`, `futures-util`, `indexmap`, `libc`, `md-5`, Linux-only `png`, `reqwest`, `semver`, `serde`, `serde_json`, `sha2`, `tempfile`, `thiserror`, `url`, `windows-sys`, and Windows-only `wmi`
+- `arc-swap`, `chrono`, `futures-util`, `indexmap`, `libc`, `md-5`, `reqwest`, `semver`, `serde`, `serde_json`, `sha2`, `tempfile`, `thiserror`, `url`, `windows-sys`, and Windows-only `wmi`
 - `clap` (first-party tool CLIs only; `std`, `derive`, `help`, `usage`, and `error-context` features)
 
 ### Other declared expressions
 
 - `memchr`: Unlicense OR MIT
 - `notify`: CC0-1.0
-- Linux-only `ksni` 0.3.6: Unlicense; pure-Rust StatusNotifierItem/D-Bus tray support (<https://github.com/iovxw/ksni>). The fallback pixmap is decoded with `png` 0.18.1 (MIT OR Apache-2.0, <https://github.com/image-rs/image-png>) from the existing first-party branding PNG. Windows tray support uses the existing `windows-sys` 0.61.2 dependency (MIT OR Apache-2.0) and native Windows APIs, without a GTK/AppIndicator runtime dependency.
+- The Linux tray uses first-party StatusNotifierItem/D-Bus support and decodes a first-party branding PNG. Windows tray support uses the existing `windows-sys` 0.61.2 dependency (MIT OR Apache-2.0) and native Windows APIs. Neither requires GTK/AppIndicator at runtime.
 - `ciborium`, `ciborium-io`, `ciborium-ll`: Apache-2.0; CBOR codec for the CBOR-encoded plugin ABI v1 opcodes (`crates/vosu-plugin-api`, D13, <https://github.com/enarx/ciborium>)
 - `regex`: MIT OR Apache-2.0; `docs/v2/plugin-abi.md` §6.1 `[match]` process matching (`crates/vosu-core/src/plugin/matcher.rs`, <https://github.com/rust-lang/regex>)
 - `base64` 0.22.1: MIT OR Apache-2.0; canonical URL-safe resource tokens (<https://github.com/marshallpierce/rust-base64>).
