@@ -605,15 +605,21 @@ fn fast_version_req_matches_sdk_requirement_across_semver_and_prereleases() {
     ];
     let versions = [
         "0.0.0",
+        "0.0.0+meta",
         "0.0.1",
         "0.1.0",
         "0.1.0-alpha.1",
+        "01.0.0",
+        "1.0",
+        "1.00.0",
         "1.0.0",
         "1.0.0-alpha.1",
         "1.2.3",
         "1.2.3+build.5",
+        "1.2.3.4",
         "2.0.0",
         "2.0.0-rc.1",
+        "999999999999999999999.0.0",
         "not-semver",
         "*",
     ];

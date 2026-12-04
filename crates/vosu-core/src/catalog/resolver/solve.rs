@@ -7,6 +7,8 @@ use vosu_plugin_api::{
 };
 
 const INLINE_CAP: usize = 256;
+const PROVIDE_INLINE_CAP: usize = 128;
+const SMALL_ORDER_CAP: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Node {
@@ -64,9 +66,18 @@ impl FastVersionReq {
     pub(super) fn matches_version(&self, provided_version: &str) -> bool {
         match self {
             Self::Game => provided_version == "*",
-            Self::Any => semver::Version::parse(provided_version).is_ok_and(|v| v.pre.is_empty()),
-            Self::CaretMajor(major) => semver::Version::parse(provided_version)
-                .is_ok_and(|v| v.major == *major && v.pre.is_empty()),
+            Self::Any => {
+                parse_plain_semver_major(provided_version).is_some()
+                    || semver::Version::parse(provided_version).is_ok_and(|v| v.pre.is_empty())
+            }
+            Self::CaretMajor(major) => {
+                if let Some(parsed_major) = parse_plain_semver_major(provided_version) {
+                    parsed_major == *major
+                } else {
+                    semver::Version::parse(provided_version)
+                        .is_ok_and(|v| v.major == *major && v.pre.is_empty())
+                }
+            }
             Self::Semver(req) => {
                 semver::Version::parse(provided_version).is_ok_and(|v| req.matches(&v))
             }
@@ -87,6 +98,48 @@ impl FastVersionReq {
                 && requirement.satisfied_by(provided_id, provided_version)
         }
     }
+}
+
+#[inline]
+fn parse_semver_num(bytes: &[u8], i: &mut usize) -> Option<u64> {
+    let first = *bytes.get(*i)?;
+    if !first.is_ascii_digit() {
+        return None;
+    }
+    *i += 1;
+    if first == b'0' {
+        if bytes.get(*i).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        return Some(0);
+    }
+    let mut value = u64::from(first - b'0');
+    while let Some(&b) = bytes.get(*i) {
+        if !b.is_ascii_digit() {
+            break;
+        }
+        value = value.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
+        *i += 1;
+    }
+    Some(value)
+}
+
+#[inline]
+fn parse_plain_semver_major(s: &str) -> Option<u64> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let major = parse_semver_num(bytes, &mut i)?;
+    if bytes.get(i) != Some(&b'.') {
+        return None;
+    }
+    i += 1;
+    parse_semver_num(bytes, &mut i)?;
+    if bytes.get(i) != Some(&b'.') {
+        return None;
+    }
+    i += 1;
+    parse_semver_num(bytes, &mut i)?;
+    (i == bytes.len()).then_some(major)
 }
 
 #[inline]
@@ -113,57 +166,60 @@ const EMPTY_PROVIDE: ProvideEntry<'static> = ProvideEntry {
     cand: 0,
     prov: 0,
 };
-enum ProvideStorage<'a> {
-    Inline {
-        buf: [ProvideEntry<'a>; INLINE_CAP],
-        len: usize,
-    },
-    Heap(Vec<ProvideEntry<'a>>),
+struct ProvideStorage<'a> {
+    inline: [ProvideEntry<'a>; PROVIDE_INLINE_CAP],
+    inline_len: usize,
+    heap: Vec<ProvideEntry<'a>>,
 }
 impl<'a> ProvideStorage<'a> {
+    fn new() -> Self {
+        Self {
+            inline: [EMPTY_PROVIDE; PROVIDE_INLINE_CAP],
+            inline_len: 0,
+            heap: Vec::new(),
+        }
+    }
     #[inline]
     fn as_slice(&self) -> &[ProvideEntry<'a>] {
-        match self {
-            Self::Inline { buf, len } => &buf[..*len],
-            Self::Heap(vec) => vec.as_slice(),
+        if self.heap.is_empty() {
+            &self.inline[..self.inline_len]
+        } else {
+            self.heap.as_slice()
         }
     }
     #[inline]
     fn as_mut_slice(&mut self) -> &mut [ProvideEntry<'a>] {
-        match self {
-            Self::Inline { buf, len } => &mut buf[..*len],
-            Self::Heap(vec) => vec.as_mut_slice(),
+        if self.heap.is_empty() {
+            &mut self.inline[..self.inline_len]
+        } else {
+            self.heap.as_mut_slice()
         }
     }
     #[inline]
     fn push(&mut self, entry: ProvideEntry<'a>) {
-        match self {
-            Self::Inline { buf, len } => {
-                if *len < INLINE_CAP {
-                    buf[*len] = entry;
-                    *len += 1;
-                } else {
-                    let mut vec = Vec::with_capacity(INLINE_CAP * 2);
-                    vec.extend_from_slice(buf);
-                    vec.push(entry);
-                    *self = Self::Heap(vec);
-                }
+        if self.heap.is_empty() {
+            if self.inline_len < PROVIDE_INLINE_CAP {
+                self.inline[self.inline_len] = entry;
+                self.inline_len += 1;
+            } else {
+                self.heap = Vec::with_capacity(PROVIDE_INLINE_CAP * 2);
+                self.heap.extend_from_slice(&self.inline);
+                self.heap.push(entry);
             }
-            Self::Heap(vec) => vec.push(entry),
+        } else {
+            self.heap.push(entry);
         }
     }
 }
 struct ProvideIndex<'a> {
     entries: ProvideStorage<'a>,
     min_dots: usize,
+    lcp_len: usize,
 }
 impl<'a> ProvideIndex<'a> {
     fn build(snapshot: &Snapshot<'a>, ranked: Option<&[usize]>) -> Self {
         let len = snapshot.candidates.len();
-        let mut entries = ProvideStorage::Inline {
-            buf: [EMPTY_PROVIDE; INLINE_CAP],
-            len: 0,
-        };
+        let mut entries = ProvideStorage::new();
         let mut min_dots = usize::MAX;
         let mut prev_id = "";
         let mut sorted = true;
@@ -193,7 +249,23 @@ impl<'a> ProvideIndex<'a> {
             // Stable sort preserves ascending rank order within each capability id.
             entries.as_mut_slice().sort_by(|a, b| a.id.cmp(b.id));
         }
-        Self { entries, min_dots }
+        let slice = entries.as_slice();
+        let lcp_len = if let (Some(first), Some(last)) = (slice.first(), slice.last()) {
+            first
+                .id
+                .as_bytes()
+                .iter()
+                .zip(last.id.as_bytes())
+                .take_while(|(a, b)| a == b)
+                .count()
+        } else {
+            0
+        };
+        Self {
+            entries,
+            min_dots,
+            lcp_len,
+        }
     }
 
     #[inline]
@@ -203,38 +275,55 @@ impl<'a> ProvideIndex<'a> {
 
     fn range_for(&self, id: &str) -> std::ops::Range<usize> {
         let slice = self.as_slice();
-        let start = slice.partition_point(|e| e.id < id);
+        if slice.is_empty() {
+            return 0..0;
+        }
+        let lcp = self.lcp_len;
+        let id_bytes = id.as_bytes();
+        if lcp > 0 && (id_bytes.len() < lcp || id_bytes[..lcp] != slice[0].id.as_bytes()[..lcp]) {
+            return 0..0;
+        }
+        let tail = &id_bytes[lcp..];
+        let start = slice.partition_point(|e| &e.id.as_bytes()[lcp..] < tail);
         let mut end = start;
-        while end < slice.len() && same_str(slice[end].id, id) {
+        while end < slice.len() && &slice[end].id.as_bytes()[lcp..] == tail {
             end += 1;
         }
         start..end
     }
 }
-enum U16Table {
-    Inline([u16; INLINE_CAP]),
-    Heap(Vec<u16>),
+struct U16Table {
+    inline: [u16; INLINE_CAP],
+    heap: Vec<u16>,
 }
 impl U16Table {
     fn filled(len: usize, value: u16) -> Self {
         if len <= INLINE_CAP {
-            Self::Inline([value; INLINE_CAP])
+            Self {
+                inline: [value; INLINE_CAP],
+                heap: Vec::new(),
+            }
         } else {
-            Self::Heap(vec![value; len])
+            Self {
+                inline: [0; INLINE_CAP],
+                heap: vec![value; len],
+            }
         }
     }
     #[inline]
     fn get(&self, i: usize) -> u16 {
-        match self {
-            Self::Inline(arr) => arr[i],
-            Self::Heap(vec) => vec[i],
+        if self.heap.is_empty() {
+            self.inline[i]
+        } else {
+            self.heap[i]
         }
     }
     #[inline]
     fn set(&mut self, i: usize, value: u16) {
-        match self {
-            Self::Inline(arr) => arr[i] = value,
-            Self::Heap(vec) => vec[i] = value,
+        if self.heap.is_empty() {
+            self.inline[i] = value;
+        } else {
+            self.heap[i] = value;
         }
     }
 }
@@ -254,7 +343,7 @@ pub(super) struct Search<'s, 'a> {
     eligible_state: U16Table,
     eligible_errors: Vec<Failure>,
     catalog_slot: U16Table,
-    installed_slot: [u16; MAX_NODES],
+    installed_slot: Vec<u16>,
     adds: Vec<usize>,
     order_scratch: OrderScratch,
     work: usize,
@@ -397,7 +486,11 @@ fn run(
         eligible_state: U16Table::filled(snapshot.candidates.len(), 0),
         eligible_errors: Vec::new(),
         catalog_slot: U16Table::filled(snapshot.candidates.len(), u16::MAX),
-        installed_slot: [u16::MAX; MAX_NODES],
+        installed_slot: if snapshot.installed.is_empty() {
+            Vec::new()
+        } else {
+            vec![u16::MAX; snapshot.installed.len()]
+        },
         adds: Vec::with_capacity(initial_cap),
         order_scratch: OrderScratch {
             next: Vec::new(),
@@ -777,39 +870,45 @@ impl<'a> Search<'_, 'a> {
     fn order_into_adds(&mut self) -> Result<(), Failure> {
         let v = self.selected.len();
         let e = self.edges.len();
+        self.adds.clear();
+
+        if v <= SMALL_ORDER_CAP && e <= SMALL_ORDER_CAP {
+            let mut head = [u32::MAX; SMALL_ORDER_CAP];
+            let mut next = [u32::MAX; SMALL_ORDER_CAP];
+            let mut provider_slot = [u16::MAX; SMALL_ORDER_CAP];
+            let mut state = [0u8; SMALL_ORDER_CAP];
+            let mut stack_pos = [0u16; SMALL_ORDER_CAP];
+            let mut path = [0usize; SMALL_ORDER_CAP + 1];
+            let mut dfs = DfsState {
+                head: &mut head[..v],
+                next: &mut next[..e],
+                provider_slot: &mut provider_slot[..e],
+                state: &mut state[..v],
+                stack_pos: &mut stack_pos[..v],
+                path: &mut path,
+                path_len: 0,
+            };
+            return self.order_with_dfs(&mut dfs);
+        }
+
         let mut head = [u32::MAX; MAX_NODES];
         let mut state = [0u8; MAX_NODES];
         let mut stack_pos = [0u16; MAX_NODES];
         let mut path = [0usize; MAX_NODES + 1];
-        self.adds.clear();
 
         if e <= INLINE_CAP {
             let mut next = [u32::MAX; INLINE_CAP];
             let mut provider_slot = [u16::MAX; INLINE_CAP];
-            // Prepend in reverse edge order so traversing head -> next visits
-            // each consumer's outgoing non-builtin edges in ascending edge index.
-            for ei in (0..e).rev() {
-                let Some(provider) = self.edges[ei].provider else {
-                    continue;
-                };
-                let consumer_slot = self.slot_of(self.edges[ei].consumer) as usize;
-                provider_slot[ei] = self.slot_of(provider);
-                next[ei] = head[consumer_slot];
-                head[consumer_slot] = ei as u32;
-            }
             let mut dfs = DfsState {
-                head: &head,
-                next: &next[..e],
-                provider_slot: &provider_slot[..e],
-                state: &mut state,
-                stack_pos: &mut stack_pos,
+                head: &mut head[..v],
+                next: &mut next[..e],
+                provider_slot: &mut provider_slot[..e],
+                state: &mut state[..v],
+                stack_pos: &mut stack_pos[..v],
                 path: &mut path,
                 path_len: 0,
             };
-            for slot in 0..v {
-                self.visit_slot(slot, &mut dfs)?;
-            }
-            return Ok(());
+            return self.order_with_dfs(&mut dfs);
         }
 
         let mut next = std::mem::take(&mut self.order_scratch.next);
@@ -818,34 +917,38 @@ impl<'a> Search<'_, 'a> {
         next.resize(e, u32::MAX);
         provider_slot.clear();
         provider_slot.resize(e, u16::MAX);
+        let mut dfs = DfsState {
+            head: &mut head[..v],
+            next: &mut next,
+            provider_slot: &mut provider_slot,
+            state: &mut state[..v],
+            stack_pos: &mut stack_pos[..v],
+            path: &mut path,
+            path_len: 0,
+        };
+        let result = self.order_with_dfs(&mut dfs);
+        self.order_scratch.next = next;
+        self.order_scratch.provider_slot = provider_slot;
+        result
+    }
+    fn order_with_dfs(&mut self, dfs: &mut DfsState<'_>) -> Result<(), Failure> {
+        let v = self.selected.len();
+        let e = self.edges.len();
+        // Prepend in reverse edge order so traversing head -> next visits
+        // each consumer's outgoing non-builtin edges in ascending edge index.
         for ei in (0..e).rev() {
             let Some(provider) = self.edges[ei].provider else {
                 continue;
             };
             let consumer_slot = self.slot_of(self.edges[ei].consumer) as usize;
-            provider_slot[ei] = self.slot_of(provider);
-            next[ei] = head[consumer_slot];
-            head[consumer_slot] = ei as u32;
+            dfs.provider_slot[ei] = self.slot_of(provider);
+            dfs.next[ei] = dfs.head[consumer_slot];
+            dfs.head[consumer_slot] = ei as u32;
         }
-        let mut dfs = DfsState {
-            head: &head,
-            next: &next,
-            provider_slot: &provider_slot,
-            state: &mut state,
-            stack_pos: &mut stack_pos,
-            path: &mut path,
-            path_len: 0,
-        };
-        let mut result = Ok(());
         for slot in 0..v {
-            if let Err(err) = self.visit_slot(slot, &mut dfs) {
-                result = Err(err);
-                break;
-            }
+            self.visit_slot(slot, dfs)?;
         }
-        self.order_scratch.next = next;
-        self.order_scratch.provider_slot = provider_slot;
-        result
+        Ok(())
     }
     fn visit_slot(&mut self, slot: usize, dfs: &mut DfsState<'_>) -> Result<(), Failure> {
         self.tick()?;
@@ -885,11 +988,11 @@ impl<'a> Search<'_, 'a> {
 }
 
 struct DfsState<'a> {
-    head: &'a [u32; MAX_NODES],
-    next: &'a [u32],
-    provider_slot: &'a [u16],
-    state: &'a mut [u8; MAX_NODES],
-    stack_pos: &'a mut [u16; MAX_NODES],
-    path: &'a mut [usize; MAX_NODES + 1],
+    head: &'a mut [u32],
+    next: &'a mut [u32],
+    provider_slot: &'a mut [u16],
+    state: &'a mut [u8],
+    stack_pos: &'a mut [u16],
+    path: &'a mut [usize],
     path_len: usize,
 }
