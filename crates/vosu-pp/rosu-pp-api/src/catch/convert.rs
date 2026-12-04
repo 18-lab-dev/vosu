@@ -275,8 +275,7 @@ pub fn convert_objects(
         count.record_source_boundary();
     }
 
-    // Two-axis reflection has the same horizontal component on the catcher.
-    if matches!(reflection, Reflection::Horizontal | Reflection::Both) {
+    if let Reflection::Horizontal = reflection {
         for h in palpable_objects.iter_mut() {
             h.x = PLAYFIELD_WIDTH - h.x;
             h.x_offset = -h.x_offset;

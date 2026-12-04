@@ -369,7 +369,7 @@ pub const SOURCE_PORTS: &[SourcePort] = &[
         scope: "fast.osu-preprocessing",
         authority: SourceAuthority::MitUpstream,
         upstream: Some(
-            "MaxOhn/rosu-pp@27a67242 src/osu/{object.rs,difficulty/{mod.rs,object.rs,scaling_factor.rs}}; objects.rs uses object, scaling and slider preprocessing; stacking.rs uses the old/new stacking functions in difficulty/mod.rs",
+            "MaxOhn/rosu-pp@27a67242 src/osu/{object.rs,convert.rs,difficulty/{mod.rs,object.rs,scaling_factor.rs}} and src/util/sort/csharp.rs; stacking.rs follows old/new stacking in osu/convert.rs and C# ordering of nested slider objects",
         ),
         specification: None,
         implementation: "crates/vosu-pp/src/fast_osu/{objects.rs,stacking.rs}",
@@ -414,7 +414,7 @@ pub const SOURCE_PORTS: &[SourcePort] = &[
         scope: "fast.catch-gradual",
         authority: SourceAuthority::MitUpstream,
         upstream: Some(
-            "MaxOhn/rosu-pp@27a67242 src/catch/{difficulty/{gradual.rs,mod.rs,object.rs,skills/movement.rs,evaluators/movement.rs},object/{juice_stream.rs,banana_shower.rs,palpable.rs}}; includes the local slider conversion, prefix and bounded banana generation behavior",
+            "MaxOhn/rosu-pp@27a67242 src/catch/{convert.rs,difficulty/{gradual.rs,mod.rs,object.rs,skills/movement.rs,evaluators/movement.rs},object/{juice_stream.rs,banana_shower.rs,palpable.rs}} and src/util/random/osu.rs; includes hard-rock offsets, hyperdash initialization, slider conversion, source boundaries and bounded banana generation",
         ),
         specification: None,
         implementation: "crates/vosu-pp/src/fast_catch.rs",
@@ -423,7 +423,7 @@ pub const SOURCE_PORTS: &[SourcePort] = &[
         scope: "fast.mania-gradual",
         authority: SourceAuthority::MitUpstream,
         upstream: Some(
-            "MaxOhn/rosu-pp@27a67242 src/mania/{object.rs,difficulty/{gradual.rs,mod.rs,object.rs,skills/strain.rs,evaluators/{individual,overall}.rs}}; includes the local source-object boundary behavior",
+            "MaxOhn/rosu-pp@27a67242 src/mania/{object.rs,convert/mod.rs,difficulty/{gradual.rs,mod.rs,object.rs,skills/strain.rs,evaluators/{individual,overall}.rs}} and src/util/sort/osu_legacy.rs; includes legacy chord ordering and local source-object boundaries",
         ),
         specification: None,
         implementation: "crates/vosu-pp/src/fast_mania.rs",

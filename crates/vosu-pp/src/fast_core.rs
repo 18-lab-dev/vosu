@@ -211,9 +211,8 @@ fn is_catch_horizontal_reflection(mods: &GameMods) -> bool {
             .iter()
             .find_map(|m| match m {
                 GameMod::HardRockOsu(_) => Some(false),
-                GameMod::MirrorOsu(mr) => {
-                    Some(matches!(mr.reflection.as_deref(), None | Some("2")))
-                }
+                // Catch only handles the Horizontal variant in convert_objects.
+                GameMod::MirrorOsu(mr) => Some(mr.reflection.is_none()),
                 GameMod::MirrorCatch(_) => Some(true),
                 _ => None,
             })

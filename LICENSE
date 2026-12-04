@@ -325,8 +325,6 @@ determination. See `docs/provenance-audit.md`. The module layout is:
   the projection follows ppy/osu `StrainSkill.cs` section handling and the
   `Flashlight.cs` initial-strain form. The observable step and graph values
   are compatibility behavior checked by black-box vectors.
-  Catch conversion also applies the horizontal component of osu! Mirror's
-  both-axes option, consistent with its conversion debug projection.
 - `rosu-map-api/src`: an in-tree source fork of MIT `rosu-map` 0.2.1,
   with ppy-aligned circular-arc tolerance, degeneracy epsilon,
   `Math.Acos` float-argument promotion, f64-promoted vector-length
@@ -446,8 +444,9 @@ the corresponding production modules.
 | `src/beatmap.rs`, `src/beatmap/random.rs`, `src/mods.rs` | beatmap conversion and `Difficulty` builders; `src/util/random/csharp.rs` | `ModDifficultyAdjust.cs`; `ManiaMod{Mirror,HoldOff,Invert,Random}.cs`; `TaikoMod{SimplifiedRhythm,Random}.cs`; `OsuModRandom.cs` and `OsuHitObjectGenerationUtils.cs`; dotnet/runtime `Random.CompatImpl.cs` |
 | `src/beatmap/parse.rs` | rosu-map `src/{decode.rs,reader/decoder.rs,util/parse_number.rs,section}` and rosu-pp `src/model/beatmap/decode.rs` | pinned decoder and projection, including malformed-line recovery |
 | `src/fast_core.rs`, `src/fast_pow.rs` | `src/any/difficulty/gradual.rs`, `src/model/mods.rs`, mode skill decay expressions | pinned gradual source-object semantics and local bounded memoization |
-| `src/fast_catch.rs`, `src/fast_mania.rs` | `src/{catch,mania}/difficulty/{gradual.rs,mod.rs,object.rs,evaluators,skills}` and corresponding ruleset object definitions | full and gradual calculator semantics |
-| `src/fast_osu/` | `src/osu/{object.rs,difficulty/{mod.rs,gradual.rs,object.rs,scaling_factor.rs,evaluators,skills}}` | stacking, slider preprocessing, difficulty evaluations and fixed-section graph projection |
+| `src/fast_catch.rs` | `src/catch/{convert.rs,difficulty/{gradual.rs,mod.rs,object.rs,evaluators,skills},object}` and `src/util/random/osu.rs` | movement, hard-rock offsets, random draws, hyperdash initialization and source boundaries |
+| `src/fast_mania.rs` | `src/mania/{convert/mod.rs,difficulty/{gradual.rs,mod.rs,object.rs,evaluators,skills},object.rs}` and `src/util/sort/osu_legacy.rs` | legacy chord ordering, strains and source boundaries |
+| `src/fast_osu/` | `src/osu/{object.rs,convert.rs,difficulty/{mod.rs,gradual.rs,object.rs,scaling_factor.rs,evaluators,skills}}` and `src/util/sort/csharp.rs` | old/new stacking, nested slider ordering, difficulty evaluations and fixed-section graph projection |
 | `src/fast_taiko/` | `src/taiko/{object.rs,difficulty/{mod.rs,gradual.rs,object.rs,color,rhythm,utils,evaluators,skills}}` | pattern preprocessing and difficulty evaluations |
 | `src/score_multiplier.rs` | structured mod settings supplied through `rosu-mods` | `OsuScoreMultiplierCalculatorV2.cs`, `TaikoScoreMultiplierCalculator.cs`, `CatchScoreMultiplierCalculator.cs`, `ManiaScoreMultiplierCalculator.cs` |
 
