@@ -1,9 +1,12 @@
 use super::document::ConfigDocument;
-use super::io::{ConfigStoreOptions, config_parent, hash_bytes, join_error, notify_error};
+#[cfg(not(target_os = "linux"))]
+use super::io::notify_error;
+use super::io::{ConfigStoreOptions, config_parent, hash_bytes, join_error};
 use super::migration::initialize_file;
-use super::reload::{run_before_publish, run_store};
+use super::reload::{ConfigWatcher, run_before_publish, run_store};
 use super::schema::Config;
 use arc_swap::ArcSwap;
+#[cfg(not(target_os = "linux"))]
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -120,30 +123,55 @@ impl ConfigStore {
             reason = "commands carry no payload to accumulate: Save is sent once per accepted change, Flush and Shutdown by awaited callers, and the worker persists the current snapshot, so queue depth tracks concurrent writers"
         )]
         let (commands, command_rx) = mpsc::unbounded_channel();
-        // One pending signal is enough: the worker rereads the file after taking it.
-        let (watch_events, watch_rx) = mpsc::channel(1);
         let before_publish = Arc::new(RwLock::new(Vec::new()));
         let publish_lock = Arc::new(Mutex::new(()));
-        let watched_path = path.clone();
-        let mut watcher = RecommendedWatcher::new(
-            move |event: notify::Result<notify::Event>| {
-                let Ok(event) = event else {
-                    return;
-                };
-                if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) {
-                    return;
-                }
-                if event.paths.is_empty() || event.paths.iter().any(|path| path == &watched_path) {
-                    let _ = watch_events.try_send(());
-                }
-            },
-            notify::Config::default(),
-        )
-        .map_err(notify_error)?;
         let parent = config_parent(&path);
-        watcher
-            .watch(parent, RecursiveMode::NonRecursive)
+        #[cfg(target_os = "linux")]
+        let watcher = {
+            let target_name = path
+                .file_name()
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "configuration path must name a file",
+                    )
+                })?
+                .to_os_string();
+            ConfigWatcher::Linux(super::inotify::LinuxConfigWatcher::new(
+                parent,
+                target_name,
+            )?)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let watcher = {
+            // One pending signal is enough: the worker rereads the file after taking it.
+            let (watch_events, watch_rx) = mpsc::channel(1);
+            let watched_path = path.clone();
+            let mut watcher = RecommendedWatcher::new(
+                move |event: notify::Result<notify::Event>| {
+                    let Ok(event) = event else {
+                        return;
+                    };
+                    if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) {
+                        return;
+                    }
+                    if event.paths.is_empty()
+                        || event.paths.iter().any(|path| path == &watched_path)
+                    {
+                        let _ = watch_events.try_send(());
+                    }
+                },
+                notify::Config::default(),
+            )
             .map_err(notify_error)?;
+            watcher
+                .watch(parent, RecursiveMode::NonRecursive)
+                .map_err(notify_error)?;
+            ConfigWatcher::Notify {
+                events: watch_rx,
+                _watcher: watcher,
+            }
+        };
 
         let worker_path = path.clone();
         let worker_current = current.clone();
@@ -161,7 +189,6 @@ impl ConfigStore {
             changed: worker_changed,
             snapshots: worker_snapshots,
             commands: command_rx,
-            watch_events: watch_rx,
             watcher,
             before_publish: worker_before_publish,
             publish_lock: worker_publish_lock,

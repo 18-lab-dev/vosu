@@ -120,6 +120,7 @@ pub(super) fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(super) fn notify_error(error: notify::Error) -> io::Error {
     io::Error::other(error)
 }

@@ -45,8 +45,40 @@ pub(crate) fn hold() -> GateGuard {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn linux_open_commands(target: &OsStr) -> [Command; 4] {
+    let mut xdg = Command::new("xdg-open");
+    xdg.arg(target);
+    let mut gio = Command::new("gio");
+    gio.arg("open").arg(target);
+    let mut gnome = Command::new("gnome-open");
+    gnome.arg(target);
+    let mut kde = Command::new("kde-open");
+    kde.arg(target);
+    [xdg, gio, gnome, kde]
+}
+
+/// Opens `target` with its default application without waiting for the launcher,
+/// holding the Windows handle-inheritance gate around creation.
+#[cfg(target_os = "linux")]
+pub fn open_detached(target: impl AsRef<OsStr>) -> io::Result<()> {
+    let mut last = None;
+    for mut command in linux_open_commands(target.as_ref()) {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match spawn(&mut command) {
+            Ok(_child) => return Ok(()),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no launcher available")))
+}
+
 /// `open::that_detached` under the gate: opens `target` with its default
 /// application without waiting for the launcher.
+#[cfg(not(target_os = "linux"))]
 #[expect(
     clippy::disallowed_methods,
     reason = "the gated wrapper for open's detached launcher, which only spawns"
@@ -56,12 +88,16 @@ pub fn open_detached(target: impl AsRef<OsStr>) -> io::Result<()> {
     open::that_detached(target)
 }
 
-/// `open::that`: tries each of `open`'s launchers for `target` in turn,
-/// each spawned under the gate and awaited outside it, and succeeds on the
-/// first that exits successfully.
+/// Tries each platform launcher for `target` in turn, each spawned under the
+/// gate and awaited outside it, and succeeds on the first that exits successfully.
 pub fn open(target: impl AsRef<OsStr>) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    let commands = linux_open_commands(target.as_ref());
+    #[cfg(not(target_os = "linux"))]
+    let commands = open::commands(target);
+
     let mut last = None;
-    for mut command in open::commands(target) {
+    for mut command in commands {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())

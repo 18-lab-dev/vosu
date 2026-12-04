@@ -8,14 +8,14 @@ mod rate_limit;
 use crate::logging::Logger;
 use rate_limit::{RateLimiter, WINDOW};
 use tracing::{
-    Event, Level, Subscriber,
+    Event, Id, Level, Metadata, Subscriber,
     field::{Field, Visit},
+    span::{Attributes, Record},
 };
-use tracing_subscriber::{Layer, Registry, layer::Context, prelude::*};
 
 thread_local! { static FORWARDING: Cell<bool> = const { Cell::new(false) }; }
 
-struct LoggerLayer(Arc<RateLimiter>);
+struct LoggerSubscriber(Arc<RateLimiter>);
 
 #[derive(Default)]
 struct Fields {
@@ -32,12 +32,21 @@ impl Visit for Fields {
     }
 }
 
-impl<S: Subscriber> Layer<S> for LoggerLayer {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>, _: Context<'_, S>) -> bool {
+impl Subscriber for LoggerSubscriber {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         matches!(*metadata.level(), Level::WARN | Level::ERROR)
             || (*metadata.level() == Level::INFO && metadata.target().starts_with("vosu_"))
     }
-    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+
+    fn new_span(&self, _span: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &Id, _values: &Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+
+    fn event(&self, event: &Event<'_>) {
         FORWARDING.with(|active| {
             if active.replace(true) {
                 return;
@@ -66,15 +75,17 @@ impl<S: Subscriber> Layer<S> for LoggerLayer {
             }
         });
     }
+
+    fn enter(&self, _span: &Id) {}
+
+    fn exit(&self, _span: &Id) {}
 }
 
 pub(super) fn install(logger: Logger) {
     let limiter = Arc::new(RateLimiter::new(logger, WINDOW));
     let weak = Arc::downgrade(&limiter);
     // The process owns a single subscriber. Test harnesses may already own one.
-    if tracing::subscriber::set_global_default(Registry::default().with(LoggerLayer(limiter)))
-        .is_ok()
-    {
+    if tracing::subscriber::set_global_default(LoggerSubscriber(limiter)).is_ok() {
         tokio::spawn(async move {
             let mut summaries = Vec::new();
             loop {
@@ -105,10 +116,7 @@ mod tests {
             Arc::new(StdoutConsole),
         )
         .unwrap();
-        let subscriber = Registry::default().with(LoggerLayer(Arc::new(RateLimiter::new(
-            logger.clone(),
-            WINDOW,
-        ))));
+        let subscriber = LoggerSubscriber(Arc::new(RateLimiter::new(logger.clone(), WINDOW)));
         tracing::subscriber::with_default(subscriber, || {
             tracing::warn!(target: "vosu_core::plugin::discovery", pid = 4242, error = "denied", "core discovery warning");
             tracing::error!(target: "foreign_library", "foreign error");
@@ -140,7 +148,7 @@ mod tests {
         // Expiry is advanced explicitly; no sleep or repeating-timer rendezvous.
         let window = Duration::from_secs(3600);
         let limiter = Arc::new(RateLimiter::new(logger.clone(), window));
-        let subscriber = Registry::default().with(LoggerLayer(limiter.clone()));
+        let subscriber = LoggerSubscriber(limiter.clone());
         tracing::subscriber::with_default(subscriber, || {
             for _ in 0..10_000 {
                 tracing::error!(target: "vosu_osu_state::flood", "identical calculation failure");

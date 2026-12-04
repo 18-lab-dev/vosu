@@ -3,11 +3,33 @@ use super::io::{AtomicReplace, ConfigStoreOptions, hash_bytes, persist_current};
 use super::schema::Config;
 use super::store::{BeforePublishHook, ConfigChanged, StoreCommand};
 use arc_swap::ArcSwap;
+#[cfg(not(target_os = "linux"))]
 use notify::RecommendedWatcher;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::{broadcast, mpsc, watch};
+
+pub(super) enum ConfigWatcher {
+    #[cfg(target_os = "linux")]
+    Linux(super::inotify::LinuxConfigWatcher),
+    #[cfg(not(target_os = "linux"))]
+    Notify {
+        events: mpsc::Receiver<()>,
+        _watcher: RecommendedWatcher,
+    },
+}
+
+impl ConfigWatcher {
+    async fn wait_change(&mut self) -> Option<()> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Linux(watcher) => watcher.wait_change().await,
+            #[cfg(not(target_os = "linux"))]
+            Self::Notify { events, .. } => events.recv().await,
+        }
+    }
+}
 
 /// Grouped inputs for [`run_store`]; keeps the worker's startup state
 /// explicit without a long positional parameter list.
@@ -17,8 +39,7 @@ pub(super) struct RunStoreArgs {
     pub(super) changed: broadcast::Sender<ConfigChanged>,
     pub(super) snapshots: watch::Sender<Arc<Config>>,
     pub(super) commands: mpsc::UnboundedReceiver<StoreCommand>,
-    pub(super) watch_events: mpsc::Receiver<()>,
-    pub(super) watcher: RecommendedWatcher,
+    pub(super) watcher: ConfigWatcher,
     pub(super) before_publish: Arc<RwLock<Vec<BeforePublishHook>>>,
     pub(super) publish_lock: Arc<Mutex<()>>,
     pub(super) options: ConfigStoreOptions,
@@ -32,14 +53,14 @@ pub(super) async fn run_store(args: RunStoreArgs) -> io::Result<()> {
         changed,
         snapshots,
         mut commands,
-        mut watch_events,
-        watcher: _watcher,
+        mut watcher,
         before_publish,
         publish_lock,
         options,
         mut current_hash,
     } = args;
     let mut save_deadline = None;
+    let mut watcher_active = true;
     loop {
         tokio::select! {
             command = commands.recv() => {
@@ -86,8 +107,9 @@ pub(super) async fn run_store(args: RunStoreArgs) -> io::Result<()> {
                     None => return Ok(()),
                 }
             }
-            event = watch_events.recv() => {
+            event = watcher.wait_change(), if watcher_active => {
                 if event.is_none() {
+                    watcher_active = false;
                     continue;
                 }
                 let reload_path = path.clone();
