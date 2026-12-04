@@ -371,6 +371,25 @@ No legal clearance is claimed.
   the module split. They are historical and are not used to locate current
   code.
 
+## Optimized calculator source ports
+
+The optimized parser and ruleset engines came from the archived T06 port
+`1df0c44b64e8fbc25bfa12aae64a79ed69557891`, based on the in-tree MIT forks.
+Their upstream baselines are rosu-map `333dd2bea78e518d39c20932c828011f21d3305e`
+and rosu-pp `27a67242cad155a2767f5a25a423ca4ec3e3c274`, with the local
+forward-ported osu! semantics recorded in
+[the calculator license inventory](../crates/vosu-pp/THIRD_PARTY_LICENSES.txt).
+The `fast.*` entries in [SOURCE_PORTS](../crates/vosu-pp/src/source_map.rs)
+map the production modules to the source paths. This attribution is separate
+from the historical wrapper audit and does not change its conclusions.
+
+The pinned Rust forks are the direct oracle for the new implementations.
+[ADR 0027](decisions/0027-fast-calculator-reference-oracle.md) requires changes
+to both implementations in the same upstream forward-port. The in-process
+differential tests exercise the source mapping's calculation and parser
+boundaries; the existing [oracle lock](../tools/oracle/oracle-lock.json) and
+historical C# manifest remain separate sources of compatibility evidence.
+
 ## Integrity and packaging
 
 Since 2026-10-10 ([ADR 0012](decisions/0012-simplify-provenance-checks.md)),

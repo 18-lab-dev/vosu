@@ -9,6 +9,12 @@
 mod beatmap;
 mod data;
 mod difficulty;
+mod fast_catch;
+mod fast_core;
+mod fast_mania;
+mod fast_osu;
+mod fast_pow;
+mod fast_taiko;
 mod gradual;
 mod hit_windows;
 mod model;
@@ -17,6 +23,9 @@ mod performance;
 mod score_multiplier;
 mod scoring;
 pub mod source_map;
+
+#[cfg(test)]
+mod differential;
 
 pub use beatmap::*;
 pub use data::{

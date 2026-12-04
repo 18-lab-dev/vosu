@@ -295,6 +295,14 @@ determination. See `docs/provenance-audit.md`. The module layout is:
 - `src/data.rs` and `src/difficulty.rs`: difficulty and strain projections.
 - `src/performance.rs`: full and retained-attribute performance calculation.
 - `src/gradual.rs`: prefix calculation, skipping, rewind, score, and performance.
+- `src/beatmap/parse.rs`: optimized beatmap decoder derived from rosu-map
+  and rosu-pp's beatmap projection; the pinned decoder handles UTF-16 and
+  legacy byte encodings.
+- `src/fast_core.rs`, `src/fast_catch.rs`, `src/fast_mania.rs`, `src/fast_osu/`,
+  and `src/fast_taiko/`: specialized gradually evaluated difficulty engines
+  derived from the MIT rosu-pp fork and its pinned osu! forward ports.
+- `src/fast_pow.rs`: local bounded caches of the pinned skill formulas.
+  `src/source_map.rs` records the original files for each fast module.
 - `rosu-pp-api/src`: an in-tree source fork of MIT `rosu-pp` 4.0.1,
   forward-ported to the pinned MIT osu! revision below. Catch conversion
   retains osu!stable legacy slider approximation and timestamp/progress
@@ -317,6 +325,8 @@ determination. See `docs/provenance-audit.md`. The module layout is:
   the projection follows ppy/osu `StrainSkill.cs` section handling and the
   `Flashlight.cs` initial-strain form. The observable step and graph values
   are compatibility behavior checked by black-box vectors.
+  Catch conversion also applies the horizontal component of osu! Mirror's
+  both-axes option, consistent with its conversion debug projection.
 - `rosu-map-api/src`: an in-tree source fork of MIT `rosu-map` 0.2.1,
   with ppy-aligned circular-arc tolerance, degeneracy epsilon,
   `Math.Acos` float-argument promotion, f64-promoted vector-length
@@ -434,6 +444,11 @@ the corresponding production modules.
 | `src/scoring.rs` | `src/any/score_state.rs` and `src/osu/score_state.rs` `OsuScoreOrigin::Stable`; mode score-state types | `osu.Game/Rulesets/Scoring/ScoreProcessor.cs` total score; osu-tools `PerformanceCalculator/Simulate/{Osu,Taiko,Catch,Mania}SimulateCommand.cs` and `PerformanceCalculatorGUI/RulesetHelper.cs` |
 | `src/hit_windows.rs` | public beatmap attribute builder | `HitWindows.cs` (`EmptyHitWindows`), `OsuHitWindows.cs`, `TaikoHitWindows.cs`, `ManiaHitWindows.cs`, `CatchHitObject.cs`, catch catcher sizing |
 | `src/beatmap.rs`, `src/beatmap/random.rs`, `src/mods.rs` | beatmap conversion and `Difficulty` builders; `src/util/random/csharp.rs` | `ModDifficultyAdjust.cs`; `ManiaMod{Mirror,HoldOff,Invert,Random}.cs`; `TaikoMod{SimplifiedRhythm,Random}.cs`; `OsuModRandom.cs` and `OsuHitObjectGenerationUtils.cs`; dotnet/runtime `Random.CompatImpl.cs` |
+| `src/beatmap/parse.rs` | rosu-map `src/{decode.rs,reader/decoder.rs,util/parse_number.rs,section}` and rosu-pp `src/model/beatmap/decode.rs` | pinned decoder and projection, including malformed-line recovery |
+| `src/fast_core.rs`, `src/fast_pow.rs` | `src/any/difficulty/gradual.rs`, `src/model/mods.rs`, mode skill decay expressions | pinned gradual source-object semantics and local bounded memoization |
+| `src/fast_catch.rs`, `src/fast_mania.rs` | `src/{catch,mania}/difficulty/{gradual.rs,mod.rs,object.rs,evaluators,skills}` and corresponding ruleset object definitions | full and gradual calculator semantics |
+| `src/fast_osu/` | `src/osu/{object.rs,difficulty/{mod.rs,gradual.rs,object.rs,scaling_factor.rs,evaluators,skills}}` | stacking, slider preprocessing, difficulty evaluations and fixed-section graph projection |
+| `src/fast_taiko/` | `src/taiko/{object.rs,difficulty/{mod.rs,gradual.rs,object.rs,color,rhythm,utils,evaluators,skills}}` | pattern preprocessing and difficulty evaluations |
 | `src/score_multiplier.rs` | structured mod settings supplied through `rosu-mods` | `OsuScoreMultiplierCalculatorV2.cs`, `TaikoScoreMultiplierCalculator.cs`, `CatchScoreMultiplierCalculator.cs`, `ManiaScoreMultiplierCalculator.cs` |
 
 Historical parity evidence (not a production source)

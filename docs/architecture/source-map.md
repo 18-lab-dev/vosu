@@ -170,6 +170,9 @@ derives v2 tool trust from the recovered catalog's installed records.
 - `crates/vosu-pp/src/beatmap/random.rs` owns deterministic random-map transforms.
   Calculator tests group gradual, hit-window, mod, stateful-oracle, and scoring
   contracts under their existing integration-test entrypoints.
+  `src/beatmap/parse.rs` and `src/fast_*` are calculator hot paths; the in-tree
+  forks remain their reference oracle. `vosu-pp` uses `vosu-proptest` only in
+  tests to check decoder parity under mutations of real maps.
 - Counter settings, v2 hit windows, pause transitions, and updater handoff tests
   live in child modules of their existing suites, sharing the existing fixtures.
 - `examples/support/process_event_metrics.rs` owns resource and latency reporting,

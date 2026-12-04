@@ -336,4 +336,107 @@ pub const SOURCE_PORTS: &[SourcePort] = &[
         specification: Some(BLACK_BOX_SPEC),
         implementation: "crates/vosu-pp/src/scoring.rs",
     },
+    SourcePort {
+        scope: "fast.parser",
+        authority: SourceAuthority::MitUpstream,
+        upstream: Some(
+            "MaxOhn/rosu-map@333dd2be src/{decode.rs,reader/decoder.rs,util/parse_number.rs,section/{general/decode.rs,difficulty.rs,events/decode.rs,timing_points/decode.rs,hit_objects/decode.rs}}; MaxOhn/rosu-pp@27a67242 src/model/beatmap/decode.rs and src/model/control_point",
+        ),
+        specification: Some(
+            "fast parser differential tests against the pinned rosu-map decoder with rosu-pp's Beatmap projection",
+        ),
+        implementation: "crates/vosu-pp/src/beatmap/parse.rs",
+    },
+    SourcePort {
+        scope: "fast.gradual-dispatch",
+        authority: SourceAuthority::Mixed,
+        upstream: Some(
+            "MaxOhn/rosu-pp@27a67242 src/any/difficulty/gradual.rs, src/model/mods.rs, and the locally forward-ported source-object boundaries",
+        ),
+        specification: Some(GRADUAL_SPEC),
+        implementation: "crates/vosu-pp/src/fast_core.rs",
+    },
+    SourcePort {
+        scope: "fast.osu-gradual",
+        authority: SourceAuthority::MitUpstream,
+        upstream: Some(
+            "MaxOhn/rosu-pp@27a67242 src/osu/difficulty/{gradual.rs,mod.rs}; the local forward port supplies current rating and prefix semantics",
+        ),
+        specification: None,
+        implementation: "crates/vosu-pp/src/fast_osu/mod.rs",
+    },
+    SourcePort {
+        scope: "fast.osu-preprocessing",
+        authority: SourceAuthority::MitUpstream,
+        upstream: Some(
+            "MaxOhn/rosu-pp@27a67242 src/osu/{object.rs,difficulty/{mod.rs,object.rs,scaling_factor.rs}}; objects.rs uses object, scaling and slider preprocessing; stacking.rs uses the old/new stacking functions in difficulty/mod.rs",
+        ),
+        specification: None,
+        implementation: "crates/vosu-pp/src/fast_osu/{objects.rs,stacking.rs}",
+    },
+    SourcePort {
+        scope: "fast.osu-skills",
+        authority: SourceAuthority::Mixed,
+        upstream: Some(
+            "MaxOhn/rosu-pp@27a67242 src/osu/difficulty/{skills,evaluators}; aim.rs follows skills/aim.rs, skills.rs follows skills/{speed,reading,flashlight}.rs, and evaluators.rs follows evaluators/{aim,flashlight,rhythm,speed}.rs plus reading evaluation in skills/reading.rs; includes the local forward port and fixed-section graph projection",
+        ),
+        specification: Some(DATA_SPEC),
+        implementation: "crates/vosu-pp/src/fast_osu/{aim.rs,skills.rs,evaluators.rs}",
+    },
+    SourcePort {
+        scope: "fast.taiko-gradual",
+        authority: SourceAuthority::MitUpstream,
+        upstream: Some(
+            "MaxOhn/rosu-pp@27a67242 src/taiko/difficulty/{gradual.rs,mod.rs}; the local forward port supplies current rating and prefix semantics",
+        ),
+        specification: None,
+        implementation: "crates/vosu-pp/src/fast_taiko/mod.rs",
+    },
+    SourcePort {
+        scope: "fast.taiko-preprocessing",
+        authority: SourceAuthority::MitUpstream,
+        upstream: Some(
+            "MaxOhn/rosu-pp@27a67242 src/taiko/{object.rs,difficulty/{object.rs,mod.rs,color,rhythm,utils}}; color and rhythm indexing follows the locally forward-ported preprocessors",
+        ),
+        specification: None,
+        implementation: "crates/vosu-pp/src/fast_taiko/preprocess.rs",
+    },
+    SourcePort {
+        scope: "fast.taiko-skills",
+        authority: SourceAuthority::MitUpstream,
+        upstream: Some(
+            "MaxOhn/rosu-pp@27a67242 src/taiko/difficulty/{skills,evaluators,mod.rs}; includes the local forward port's rhythm, reading, stamina and color calculators",
+        ),
+        specification: None,
+        implementation: "crates/vosu-pp/src/fast_taiko/skills.rs",
+    },
+    SourcePort {
+        scope: "fast.catch-gradual",
+        authority: SourceAuthority::MitUpstream,
+        upstream: Some(
+            "MaxOhn/rosu-pp@27a67242 src/catch/{difficulty/{gradual.rs,mod.rs,object.rs,skills/movement.rs,evaluators/movement.rs},object/{juice_stream.rs,banana_shower.rs,palpable.rs}}; includes the local slider conversion, prefix and bounded banana generation behavior",
+        ),
+        specification: None,
+        implementation: "crates/vosu-pp/src/fast_catch.rs",
+    },
+    SourcePort {
+        scope: "fast.mania-gradual",
+        authority: SourceAuthority::MitUpstream,
+        upstream: Some(
+            "MaxOhn/rosu-pp@27a67242 src/mania/{object.rs,difficulty/{gradual.rs,mod.rs,object.rs,skills/strain.rs,evaluators/{individual,overall}.rs}}; includes the local source-object boundary behavior",
+        ),
+        specification: None,
+        implementation: "crates/vosu-pp/src/fast_mania.rs",
+    },
+    SourcePort {
+        scope: "fast.transcendental-caches",
+        authority: SourceAuthority::Mixed,
+        upstream: Some(
+            "MaxOhn/rosu-pp@27a67242 mode skills under src/{osu,taiko,catch,mania}/difficulty/skills supply the decay expressions; direct-mapped caches are vosu optimizations",
+        ),
+        specification: Some(
+            "decay and evaluator caches must preserve uncached floating-point results",
+        ),
+        implementation: "crates/vosu-pp/src/fast_pow.rs",
+    },
 ];

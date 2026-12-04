@@ -61,7 +61,7 @@ impl Corpus {
             let maps = std::array::from_fn(|index| {
                 let mode = MODES[index];
                 let name = NAMES[index];
-                let content = generate(mode, corpus.seed);
+                let content = generate(mode.id(), corpus.seed);
                 assert_eq!(content.len(), corpus.sizes[index], "{name}");
                 total += content.len();
                 let sha256 = sha(content.as_bytes());

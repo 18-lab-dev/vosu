@@ -159,38 +159,48 @@ fn map_windows(map: &ParsedBeatmap, speed: bool) -> Result<HitWindows, Error> {
         1.0
     };
 
-    let windows = if classic {
-        classic_mania_windows(od, map.state.playable.is_convert)
-    } else if mode == Ruleset::Mania {
-        raw_mania_windows(od)
-    } else {
-        all_hit_windows(mode, od)
-    };
     let mut out = HitWindows::default();
-    for (result, window) in windows {
-        let value = if classic {
-            ((window - 0.5) * rate * difficulty_multiplier).floor() + 0.5
-        } else if mode == Ruleset::Mania {
-            (window * rate * difficulty_multiplier).floor() + 0.5
-        } else {
-            window
-        };
-
-        match result {
-            HitResult::Miss => out.miss = Some(value),
-            HitResult::Meh => out.meh = Some(value),
-            HitResult::Ok => out.ok = Some(value),
-            HitResult::Good => out.good = Some(value),
-            HitResult::Great => out.great = Some(value),
-            HitResult::Perfect => out.perfect = Some(value),
-            _ => {}
+    if classic {
+        for (result, window) in classic_mania_windows(od, map.state.playable.is_convert) {
+            let value = ((window - 0.5) * rate * difficulty_multiplier).floor() + 0.5;
+            set_hit_window(&mut out, result, value);
+        }
+    } else if mode == Ruleset::Mania {
+        for (result, window) in raw_mania_windows(od) {
+            let value = (window * rate * difficulty_multiplier).floor() + 0.5;
+            set_hit_window(&mut out, result, value);
+        }
+    } else {
+        for result in [
+            HitResult::Miss,
+            HitResult::Meh,
+            HitResult::Ok,
+            HitResult::Good,
+            HitResult::Great,
+            HitResult::Perfect,
+        ] {
+            if let Ok(Some(value)) = hit_window(mode, od, result) {
+                set_hit_window(&mut out, result, value);
+            }
         }
     }
     Ok(out)
 }
 
-fn classic_mania_windows(od: f64, is_convert: bool) -> Vec<(HitResult, f64)> {
-    let values = if is_convert {
+fn set_hit_window(out: &mut HitWindows, result: HitResult, value: f64) {
+    match result {
+        HitResult::Miss => out.miss = Some(value),
+        HitResult::Meh => out.meh = Some(value),
+        HitResult::Ok => out.ok = Some(value),
+        HitResult::Good => out.good = Some(value),
+        HitResult::Great => out.great = Some(value),
+        HitResult::Perfect => out.perfect = Some(value),
+        _ => {}
+    }
+}
+
+fn classic_mania_windows(od: f64, is_convert: bool) -> [(HitResult, f64); 6] {
+    if is_convert {
         let great = if od.round() > 4.0 { 34.0 } else { 47.0 };
         [
             (HitResult::Miss, 158.5),
@@ -210,11 +220,10 @@ fn classic_mania_windows(od: f64, is_convert: bool) -> Vec<(HitResult, f64)> {
             (HitResult::Great, 34.0 + 3.0 * inverted_od + 0.5),
             (HitResult::Perfect, 16.5),
         ]
-    };
-    values.into_iter().collect()
+    }
 }
 
-fn raw_mania_windows(od: f64) -> Vec<(HitResult, f64)> {
+fn raw_mania_windows(od: f64) -> [(HitResult, f64); 6] {
     [
         (HitResult::Miss, range(od, 188.0, 173.0, 158.0)),
         (HitResult::Meh, range(od, 151.0, 136.0, 121.0)),
@@ -223,8 +232,6 @@ fn raw_mania_windows(od: f64) -> Vec<(HitResult, f64)> {
         (HitResult::Great, range(od, 64.0, 49.0, 34.0)),
         (HitResult::Perfect, range(od, 22.4, 19.4, 13.9)),
     ]
-    .into_iter()
-    .collect()
 }
 
 fn has_mod(mods: &[crate::StructuredMod], acronym: &str) -> bool {
@@ -232,7 +239,7 @@ fn has_mod(mods: &[crate::StructuredMod], acronym: &str) -> bool {
 }
 
 fn clock_rate(map: &ParsedBeatmap) -> f64 {
-    let rate = map.state.game_mods.clone().into_core().clock_rate();
+    let rate = map.state.game_mods.clock_rate();
     // osu! rounds fixed rates to two decimal places before Mania's source
     // floor-plus-half operation.
     (rate * 100.0).round() / 100.0

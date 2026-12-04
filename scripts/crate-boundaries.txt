@@ -31,6 +31,7 @@ vosu-proptest
 vosu-osu-model
 vosu-osu-model -> vosu-proptest
 vosu-pp
+vosu-pp -> vosu-proptest
 vosu-release-smoke
 vosu-surface -> vosu-plugin-api
 vosu-plugin-testkit -> vosu-plugin-api

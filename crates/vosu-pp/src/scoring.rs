@@ -284,10 +284,10 @@ impl LiveLazerEngine {
         attrs: &DifficultyAttrsData,
         target: f64,
     ) -> Result<ScoreInfoData, Error> {
-        let inner = attrs.inner_for(map.mode())?;
+        let inner = attrs.inner_ref(map.mode())?;
         simulate_score(
             map.mode(),
-            ScoreTotals::from_difficulty(&inner),
+            ScoreTotals::from_difficulty(inner),
             target,
             map.classic_scoring(),
         )
@@ -323,7 +323,7 @@ impl LiveLazerEngine {
         attrs: &DifficultyAttrsData,
         score: ScoreInfoData,
     ) -> Result<f64, Error> {
-        attrs.inner_for(map.mode())?;
+        attrs.inner_ref(map.mode())?;
         accuracy_with_totals(
             map.mode(),
             score,

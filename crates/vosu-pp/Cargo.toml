@@ -32,3 +32,5 @@ name = "oracle_parity"
 required-features = ["oracle-debug"]
 [dev-dependencies]
 rosu-pp = { package = "vosu-rosu-pp-api", path = "rosu-pp-api", features = ["sync", "oracle-debug"] }
+proptest = "1.12"
+vosu-proptest = { path = "../vosu-proptest" }

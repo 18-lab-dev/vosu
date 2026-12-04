@@ -1,7 +1,8 @@
+mod parse;
 mod random;
 use crate::{
     BeatmapDifficultyData, DifficultyAttrsData, DifficultyConfig, Error, ModValue, ParsedMapView,
-    Ruleset, ScoreInfoData, StructuredMod, game_mods, ruleset,
+    Ruleset, ScoreInfoData, StructuredMod, ruleset,
 };
 use random::apply_random;
 use rosu_map::section::{general::GameMode, hit_objects::hit_samples::HitSoundType};
@@ -10,7 +11,10 @@ use rosu_pp::{
     model::hit_object::{HitObject, HitObjectKind, HoldNote},
 };
 use std::borrow::Cow;
-use std::sync::{Arc, RwLock};
+use std::sync::{
+    Arc, RwLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct BeatmapState {
@@ -51,6 +55,7 @@ impl BeatmapState {
 pub struct ParsedBeatmap {
     pub(crate) state: BeatmapState,
     pub(crate) shared: Arc<RwLock<BeatmapState>>,
+    pub(crate) generation: Arc<AtomicU64>,
 }
 
 impl Clone for ParsedBeatmap {
@@ -64,6 +69,7 @@ impl ParsedBeatmap {
         Self {
             shared: Arc::new(RwLock::new(state.clone())),
             state,
+            generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -178,7 +184,7 @@ impl LiveLazerEngine {
                 "beatmap exceeds the 64 MiB input limit".into(),
             ));
         }
-        let map = Beatmap::from_bytes(bytes).map_err(|e| Error::Parse(e.to_string()))?;
+        let map = parse::parse_beatmap_fast(bytes).map_err(Error::Parse)?;
         if map.hit_objects.len() > 250_000
             || map.hit_objects.iter().any(|object| {
                 !object.start_time.is_finite() || object.start_time.abs() > 10_000_000.0
@@ -227,31 +233,23 @@ impl LiveLazerEngine {
             base,
             mode,
             mods: Vec::new(),
-            game_mods: GameMods::default(),
+            game_mods: GameMods::Lazer(rosu_mods::GameMods::new()),
         }))
     }
 
     pub fn apply_mods(&self, map: &mut ParsedBeatmap, mods: &[StructuredMod]) -> Result<(), Error> {
         let resolved = resolve_random_seeds(mods);
-        let playable = if resolved.is_empty() {
-            Arc::clone(&map.state.base)
-        } else {
-            let mut playable = map.state.base.as_ref().clone();
-            apply_mods_to_map(&mut playable, map.state.mode, &resolved);
-            Arc::new(playable)
-        };
-
-        let typed_input: Vec<_> = resolved
+        let typed_input = resolved
             .iter()
-            .filter(|game_mod| !is_consumed_mod(map.state.mode, &game_mod.acronym))
-            .cloned()
-            .collect();
-        let typed = game_mods(map.state.mode, &typed_input)?;
+            .filter(|game_mod| !is_consumed_mod(map.state.mode, &game_mod.acronym));
+        let typed = GameMods::from(crate::decode_mods(map.state.mode, typed_input)?);
 
-        map.state.playable = playable;
+        map.state.playable = apply_mods_to_map(&map.state.base, map.state.mode, &resolved);
         map.state.mods = resolved;
         map.state.game_mods = typed;
-        *map.shared.write().unwrap_or_else(|p| p.into_inner()) = map.state.clone();
+        let mut shared = map.shared.write().unwrap_or_else(|p| p.into_inner());
+        *shared = map.state.clone();
+        map.generation.fetch_add(1, Ordering::Release);
         Ok(())
     }
 
@@ -292,7 +290,7 @@ pub(crate) fn resolve_random_seeds(mods: &[StructuredMod]) -> Vec<StructuredMod>
         .cloned()
         .enumerate()
         .map(|(index, mut m)| {
-            if matches!(m.acronym.to_ascii_uppercase().as_str(), "RD" | "TP")
+            if (m.acronym.eq_ignore_ascii_case("RD") || m.acronym.eq_ignore_ascii_case("TP"))
                 && m.setting("seed").is_none()
             {
                 let mut seed = 0x6d2b_79f5_u32 ^ index as u32;
@@ -330,7 +328,7 @@ fn parsed(map: Beatmap) -> ParsedBeatmap {
         playable: original,
         mode,
         mods: Vec::new(),
-        game_mods: GameMods::default(),
+        game_mods: GameMods::Lazer(rosu_mods::GameMods::new()),
     })
 }
 
@@ -373,12 +371,18 @@ fn group_taiko_simultaneous(map: &mut Beatmap) {
 
 pub(crate) fn clock_rate_for_mods(mods: &[StructuredMod]) -> f64 {
     mods.iter().fold(1.0, |clock_rate, game_mod| {
-        let acronym = game_mod.acronym.to_ascii_uppercase();
-        let rate = match acronym.as_str() {
-            "DT" | "NC" => game_mod.number("speed_change").unwrap_or(1.5),
-            "HT" | "DC" => game_mod.number("speed_change").unwrap_or(0.75),
-            "WU" | "WD" | "AS" => game_mod.number("initial_rate").unwrap_or(1.0),
-            _ => 1.0,
+        let ac = game_mod.acronym.as_str();
+        let rate = if ac.eq_ignore_ascii_case("DT") || ac.eq_ignore_ascii_case("NC") {
+            game_mod.number("speed_change").unwrap_or(1.5)
+        } else if ac.eq_ignore_ascii_case("HT") || ac.eq_ignore_ascii_case("DC") {
+            game_mod.number("speed_change").unwrap_or(0.75)
+        } else if ac.eq_ignore_ascii_case("WU")
+            || ac.eq_ignore_ascii_case("WD")
+            || ac.eq_ignore_ascii_case("AS")
+        {
+            game_mod.number("initial_rate").unwrap_or(1.0)
+        } else {
+            1.0
         };
 
         clock_rate * rate
@@ -386,22 +390,59 @@ pub(crate) fn clock_rate_for_mods(mods: &[StructuredMod]) -> f64 {
 }
 
 pub(crate) fn is_consumed_mod(mode: Ruleset, acronym: &str) -> bool {
-    match (mode, acronym.to_ascii_uppercase().as_str()) {
-        (Ruleset::Osu, "RD" | "TP") => true,
+    match mode {
+        Ruleset::Osu => acronym.eq_ignore_ascii_case("RD") || acronym.eq_ignore_ascii_case("TP"),
         // The committed taiko wrapper vectors require SW as an explicit
         // target no-op during PlayBeatmap.applyMods.
-        (Ruleset::Taiko, "RD" | "SW" | "SR") => true,
-        (Ruleset::Mania, "RD" | "MR" | "HO" | "IN") => true,
-        _ => false,
+        Ruleset::Taiko => {
+            acronym.eq_ignore_ascii_case("RD")
+                || acronym.eq_ignore_ascii_case("SW")
+                || acronym.eq_ignore_ascii_case("SR")
+        }
+        Ruleset::Mania => {
+            acronym.eq_ignore_ascii_case("RD")
+                || acronym.eq_ignore_ascii_case("MR")
+                || acronym.eq_ignore_ascii_case("HO")
+                || acronym.eq_ignore_ascii_case("IN")
+        }
+        Ruleset::Catch => false,
     }
 }
 
-pub(crate) fn apply_mods_to_map(map: &mut Beatmap, mode: Ruleset, mods: &[StructuredMod]) {
+pub(crate) fn apply_taiko_od_mods(mut od: f32, mods: &[StructuredMod]) -> f32 {
     for game_mod in mods {
-        let acronym = game_mod.acronym.to_ascii_uppercase();
+        let ac = game_mod.acronym.as_str();
+        if ac.eq_ignore_ascii_case("EZ") {
+            od *= 0.5;
+        } else if ac.eq_ignore_ascii_case("HR") {
+            od = (od * 1.4).min(10.0);
+        } else if ac.eq_ignore_ascii_case("DA")
+            && let Some(value) = game_mod.number("overall_difficulty")
+        {
+            let max = if game_mod.boolean("extended_limits").unwrap_or(false) {
+                11.0
+            } else {
+                10.0
+            };
+            od = value.clamp(0.0, max) as f32;
+        }
+    }
+    od
+}
 
-        match acronym.as_str() {
-            "EZ" => {
+pub(crate) fn apply_mods_to_map(
+    base: &Arc<Beatmap>,
+    mode: Ruleset,
+    mods: &[StructuredMod],
+) -> Arc<Beatmap> {
+    let mut playable = Arc::clone(base);
+    for game_mod in mods {
+        let [a, b] = game_mod.acronym.as_bytes() else {
+            continue;
+        };
+        match &[a.to_ascii_uppercase(), b.to_ascii_uppercase()] {
+            b"EZ" => {
+                let map = Arc::make_mut(&mut playable);
                 map.ar *= 0.5;
                 if mode != Ruleset::Mania {
                     map.cs *= 0.5;
@@ -412,7 +453,8 @@ pub(crate) fn apply_mods_to_map(map: &mut Beatmap, mode: Ruleset, mods: &[Struct
                     map.od *= 0.5;
                 }
             }
-            "HR" => {
+            b"HR" => {
+                let map = Arc::make_mut(&mut playable);
                 map.hp = (map.hp * 1.4).min(10.0);
                 match mode {
                     Ruleset::Osu | Ruleset::Catch => {
@@ -427,29 +469,28 @@ pub(crate) fn apply_mods_to_map(map: &mut Beatmap, mode: Ruleset, mods: &[Struct
                     Ruleset::Mania => {}
                 }
             }
-            "DA" => apply_difficulty_adjust(map, mode, game_mod),
-            "TP" if mode == Ruleset::Osu => apply_random(
-                map,
-                mode,
-                game_mod.number("seed").unwrap_or(0.0) as i32,
-                game_mod.number("angle_sharpness").unwrap_or(7.0) as f32,
-            ),
-            "RD" => apply_random(
-                map,
-                mode,
-                game_mod.number("seed").unwrap_or(0.0) as i32,
-                game_mod.number("angle_sharpness").unwrap_or(7.0) as f32,
-            ),
-            "SW" if mode == Ruleset::Taiko => {
+            b"DA" => apply_difficulty_adjust(Arc::make_mut(&mut playable), mode, game_mod),
+            acronym if acronym == b"RD" || (acronym == b"TP" && mode == Ruleset::Osu) => {
+                apply_random(
+                    Arc::make_mut(&mut playable),
+                    mode,
+                    game_mod.number("seed").unwrap_or(0.0) as i32,
+                    game_mod.number("angle_sharpness").unwrap_or(7.0) as f32,
+                )
+            }
+            b"SW" if mode == Ruleset::Taiko => {
                 // Explicit target no-op: SW does not mutate taiko hit sounds/types.
             }
-            "SR" if mode == Ruleset::Taiko => apply_simplified_rhythm(map, game_mod),
-            "MR" if mode == Ruleset::Mania => apply_mirror_mania(map),
-            "HO" if mode == Ruleset::Mania => apply_hold_off_mania(map),
-            "IN" if mode == Ruleset::Mania => apply_invert_mania(map),
+            b"SR" if mode == Ruleset::Taiko => {
+                apply_simplified_rhythm(Arc::make_mut(&mut playable), game_mod);
+            }
+            b"MR" if mode == Ruleset::Mania => apply_mirror_mania(Arc::make_mut(&mut playable)),
+            b"HO" if mode == Ruleset::Mania => apply_hold_off_mania(Arc::make_mut(&mut playable)),
+            b"IN" if mode == Ruleset::Mania => apply_invert_mania(Arc::make_mut(&mut playable)),
             _ => {}
         }
     }
+    playable
 }
 
 fn apply_difficulty_adjust(map: &mut Beatmap, mode: Ruleset, game_mod: &StructuredMod) {
@@ -662,10 +703,10 @@ fn mania_column(x: f32, columns: usize) -> usize {
 }
 
 // Difficulty-only callers do not need the state used by performance.
-pub(crate) fn configured_difficulty<'a>(
-    map: &'a ParsedBeatmap,
+pub(crate) fn configured_difficulty(
+    map: &ParsedBeatmap,
     config: &DifficultyConfig,
-) -> Result<(rosu_pp::Difficulty, Cow<'a, Beatmap>), Error> {
+) -> Result<(rosu_pp::Difficulty, Arc<Beatmap>), Error> {
     let view = ParsedMapView {
         mode: map.state.mode,
         playable: &map.state.playable,
@@ -678,7 +719,7 @@ pub(crate) fn configured_difficulty<'a>(
 pub(crate) fn configured<'a>(
     map: &'a ParsedBeatmap,
     config: &DifficultyConfig,
-) -> Result<(PerformanceState<'a>, rosu_pp::Difficulty, Cow<'a, Beatmap>), Error> {
+) -> Result<(PerformanceState<'a>, rosu_pp::Difficulty, Arc<Beatmap>), Error> {
     let (difficulty, playable) = configured_difficulty(map, config)?;
     if config.mods.is_empty() || map.state.mode != Ruleset::Taiko {
         // Other rulesets consume only the already-validated difficulty mods.
@@ -696,4 +737,77 @@ pub(crate) fn configured<'a>(
     };
 
     Ok((state, difficulty, playable))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    const SAMPLE: &[u8] = br#"osu file format v14
+
+[General]
+Mode:0
+
+[Difficulty]
+HPDrainRate:5
+CircleSize:4
+OverallDifficulty:8
+ApproachRate:9
+SliderMultiplier:1.4
+SliderTickRate:1
+
+[TimingPoints]
+0,500,4,2,1,80,1,0
+
+[HitObjects]
+64,192,1000,1,0,0:0:0:0:
+256,192,1500,2,0,B|320:192,1,140
+448,192,2200,1,0,0:0:0:0:
+"#;
+
+    #[test]
+    fn non_mutating_mods_share_playable_arc_and_mutating_mods_clone() {
+        let engine = LiveLazerEngine;
+        let mut map = engine.parse(SAMPLE).unwrap();
+        assert!(Arc::ptr_eq(&map.state.original, &map.state.base));
+        assert!(Arc::ptr_eq(&map.state.base, &map.state.playable));
+
+        let dt = StructuredMod {
+            acronym: "DT".into(),
+            settings: BTreeMap::from([("speed_change".into(), ModValue::Number(1.25))]),
+        };
+        engine.apply_mods(&mut map, &[dt]).unwrap();
+        assert!(Arc::ptr_eq(&map.state.base, &map.state.playable));
+
+        let hr = StructuredMod {
+            acronym: "HR".into(),
+            settings: BTreeMap::new(),
+        };
+        engine.apply_mods(&mut map, &[hr]).unwrap();
+        assert!(!Arc::ptr_eq(&map.state.base, &map.state.playable));
+
+        engine.apply_mods(&mut map, &[]).unwrap();
+        assert!(Arc::ptr_eq(&map.state.base, &map.state.playable));
+    }
+
+    #[test]
+    fn gradual_fast_path_observes_same_handle_mod_updates() {
+        let engine = LiveLazerEngine;
+        let mut map = engine.parse(SAMPLE).unwrap();
+        let mut gradual = engine
+            .gradual_difficulty(&map, &DifficultyConfig::default())
+            .unwrap();
+        gradual.skip_to_end();
+        let score = gradual.create_progressive_score(0.95).unwrap();
+        let before = gradual.performance_from_score(score).unwrap();
+
+        let da = StructuredMod {
+            acronym: "DA".into(),
+            settings: BTreeMap::from([("overall_difficulty".into(), ModValue::Number(1.0))]),
+        };
+        engine.apply_mods(&mut map, &[da]).unwrap();
+        let after = gradual.performance_from_score(score).unwrap();
+        assert_ne!(after.pp, before.pp);
+    }
 }

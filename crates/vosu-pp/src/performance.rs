@@ -1,14 +1,163 @@
-use std::borrow::Cow;
-
 use rosu_pp::{
-    Performance,
+    Difficulty, Performance,
     any::{DifficultyAttributes, PerformanceAttributes, ScoreState},
 };
 
 use crate::{
     DifficultyAttrsData, DifficultyConfig, Error, HitResult, LiveLazerEngine, LiveScoreState,
-    ParsedBeatmap, PerformanceAttrsData, Ruleset, ScoreInfoData, checked, configured, hit_window,
+    ParsedBeatmap, PerformanceAttrsData, Ruleset, ScoreInfoData, checked, configured,
+    fast_core::GradualCore, hit_window,
 };
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PlayablePerformanceContext {
+    Osu {
+        ar: f64,
+        hp: f64,
+        great_hit_window: Option<f64>,
+        ok_hit_window: Option<f64>,
+        meh_hit_window: Option<f64>,
+    },
+    Taiko {
+        great_hit_window: Option<f64>,
+        ok_hit_window: Option<f64>,
+    },
+    Catch {
+        preempt: Option<f64>,
+        hd: bool,
+        fl: bool,
+        nf: bool,
+    },
+    Mania,
+}
+
+impl PlayablePerformanceContext {
+    pub(crate) fn new(
+        state: &crate::beatmap::PerformanceState<'_>,
+        playable: &rosu_pp::Beatmap,
+        difficulty: &rosu_pp::Difficulty,
+        config: &DifficultyConfig,
+    ) -> Self {
+        match state.mode {
+            Ruleset::Osu => {
+                let adjusted = playable.attributes().difficulty(difficulty).build();
+                let windows = adjusted.hit_windows();
+                Self::Osu {
+                    ar: adjusted.apply_clock_rate().ar,
+                    hp: f64::from(adjusted.hp()),
+                    great_hit_window: windows.od_great,
+                    ok_hit_window: windows.od_ok,
+                    meh_hit_window: windows.od_meh,
+                }
+            }
+            Ruleset::Taiko => {
+                let adjusted = playable.attributes().difficulty(difficulty).build();
+                let windows = adjusted.hit_windows();
+                let (orig_great, orig_ok) = original_taiko_hit_windows(state, config);
+                Self::Taiko {
+                    great_hit_window: orig_great.or(windows.od_great),
+                    ok_hit_window: orig_ok.or(windows.od_ok),
+                }
+            }
+            Ruleset::Catch => {
+                let adjusted = playable.attributes().difficulty(difficulty).build();
+                let windows = adjusted.hit_windows();
+                let mods = difficulty.clone().inspect().mods;
+                Self::Catch {
+                    preempt: windows.ar,
+                    hd: mods.hd(),
+                    fl: mods.fl(),
+                    nf: mods.nf(),
+                }
+            }
+            Ruleset::Mania => Self::Mania,
+        }
+    }
+
+    pub(crate) fn apply(&self, attrs: &mut DifficultyAttributes) {
+        match (*self, attrs) {
+            (
+                Self::Osu {
+                    ar,
+                    hp,
+                    great_hit_window,
+                    ok_hit_window,
+                    meh_hit_window,
+                },
+                DifficultyAttributes::Osu(attrs),
+            ) => {
+                attrs.ar = ar;
+                attrs.hp = hp;
+                attrs.great_hit_window = great_hit_window.unwrap_or(attrs.great_hit_window);
+                attrs.ok_hit_window = ok_hit_window.unwrap_or(attrs.ok_hit_window);
+                attrs.meh_hit_window = meh_hit_window.unwrap_or(attrs.meh_hit_window);
+            }
+            (
+                Self::Taiko {
+                    great_hit_window,
+                    ok_hit_window,
+                },
+                DifficultyAttributes::Taiko(attrs),
+            ) => {
+                attrs.great_hit_window = great_hit_window.unwrap_or(attrs.great_hit_window);
+                attrs.ok_hit_window = ok_hit_window.unwrap_or(attrs.ok_hit_window);
+            }
+            (Self::Catch { preempt, .. }, DifficultyAttributes::Catch(attrs)) => {
+                attrs.preempt = preempt.unwrap_or(attrs.preempt);
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn calculate_performance_attrs_fast(
+    mode: Ruleset,
+    context: &PlayablePerformanceContext,
+    difficulty: rosu_pp::Difficulty,
+    mut attrs: DifficultyAttributes,
+    score: ScoreInfoData,
+) -> Result<PerformanceAttributes, Error> {
+    context.apply(&mut attrs);
+    calculate_performance_attrs(mode, difficulty, attrs, score)
+}
+
+fn calculate_performance_attrs(
+    mode: Ruleset,
+    difficulty: Difficulty,
+    attrs: DifficultyAttributes,
+    score: ScoreInfoData,
+) -> Result<PerformanceAttributes, Error> {
+    let mut performance = Performance::new(attrs).difficulty(difficulty);
+    performance = performance.state(score_state(mode, score)?);
+    if mode == Ruleset::Osu {
+        performance = match performance {
+            Performance::Osu(osu) => Performance::Osu(osu.score_accuracy(score.accuracy)),
+            _ => unreachable!("ruleset and performance mode differ"),
+        };
+    }
+    if score.is_legacy_score {
+        performance = performance.legacy_total_score(score.total_score);
+    }
+    Ok(performance.calculate())
+}
+
+pub(crate) fn calculate_performance_data_fast(
+    mode: Ruleset,
+    context: &PlayablePerformanceContext,
+    difficulty: rosu_pp::Difficulty,
+    mut attrs: DifficultyAttributes,
+    score: ScoreInfoData,
+) -> Result<PerformanceAttrsData, Error> {
+    context.apply(&mut attrs);
+    if let (
+        PlayablePerformanceContext::Catch { hd, fl, nf, .. },
+        DifficultyAttributes::Catch(attrs),
+    ) = (*context, &attrs)
+    {
+        return Ok(catch_performance_data_flags(attrs, hd, fl, nf, score));
+    }
+    calculate_performance_attrs(mode, difficulty, attrs, score).map(Into::into)
+}
 
 impl LiveLazerEngine {
     pub fn performance(
@@ -26,7 +175,7 @@ impl LiveLazerEngine {
         config: &DifficultyConfig,
         score: ScoreInfoData,
     ) -> Result<PerformanceAttrsData, Error> {
-        self.performance_data_inner(map, config, None, score, true, None)
+        self.performance_data_inner(map, config, None, score, true)
     }
 
     pub fn performance_data_from_attrs(
@@ -36,14 +185,7 @@ impl LiveLazerEngine {
         attrs: &DifficultyAttrsData,
         score: ScoreInfoData,
     ) -> Result<PerformanceAttrsData, Error> {
-        self.performance_data_inner(
-            map,
-            config,
-            Some(attrs.inner_for(map.mode())?),
-            score,
-            true,
-            None,
-        )
+        self.performance_data_inner(map, config, Some(attrs.inner_for(map.mode())?), score, true)
     }
 
     pub fn performance_data_from_attrs_with_context(
@@ -51,22 +193,19 @@ impl LiveLazerEngine {
         map: &ParsedBeatmap,
         config: &DifficultyConfig,
         attrs: &DifficultyAttrsData,
-        _full_attrs: &DifficultyAttrsData,
+        full_attrs: &DifficultyAttrsData,
         score: ScoreInfoData,
     ) -> Result<PerformanceAttrsData, Error> {
         // Validate both retained layers before calculation so a context from
         // another ruleset cannot silently influence a valid retained result.
-        let _ = _full_attrs.inner_for(map.mode())?;
-        let context_difficulty = _full_attrs.context.clone();
-
-        self.performance_data_inner(
-            map,
-            config,
-            Some(attrs.inner_for(map.mode())?),
-            score,
-            false,
-            context_difficulty,
-        )
+        full_attrs.inner_ref(map.mode())?;
+        let attrs = attrs.inner_for(map.mode())?;
+        if let Some(difficulty) = full_attrs.context.clone() {
+            let mut attrs = attrs;
+            apply_original_taiko_hit_windows(&mut attrs, &map.state.performance_state(), config);
+            return finish_performance_data(map.mode(), difficulty, attrs, score);
+        }
+        self.performance_data_inner(map, config, Some(attrs), score, false)
     }
 
     fn performance_data_inner(
@@ -76,50 +215,17 @@ impl LiveLazerEngine {
         attrs: Option<DifficultyAttributes>,
         score: ScoreInfoData,
         apply_playable_context: bool,
-        context_difficulty: Option<rosu_pp::Difficulty>,
     ) -> Result<PerformanceAttrsData, Error> {
-        let (state, difficulty, playable) = if let Some(difficulty) = context_difficulty {
-            (
-                map.state.performance_state(),
-                difficulty,
-                Cow::Borrowed(map.state.playable.as_ref()),
-            )
-        } else {
-            configured(map, config)?
-        };
-
-        let mut attrs = match attrs {
-            Some(mut attrs) => {
-                if apply_playable_context {
-                    apply_playable_performance_context(&mut attrs, &playable, &difficulty);
-                }
-
-                attrs
-            }
-            None => {
-                let mut core = rosu_pp::GradualDifficulty::new(difficulty.clone(), &playable);
-                core.skip_batch_to_end();
-                core.attributes().ok_or(Error::DifficultyUnavailable)?
-            }
-        };
-
-        if state.mode == Ruleset::Taiko {
-            apply_original_taiko_hit_windows(&mut attrs, &state, config);
-        }
-
-        if let DifficultyAttributes::Catch(attrs) = &attrs {
-            let mods = difficulty.clone().inspect().mods;
-            return Ok(catch_performance_data(attrs, &mods, score));
-        }
-
-        Self::performance_prepared(
-            (state, difficulty, playable),
+        let (state, difficulty, playable) = configured(map, config)?;
+        let attrs = prepare_attrs(
+            &state,
+            &difficulty,
+            &playable,
             config,
-            Some(attrs),
-            score,
-            false,
-        )
-        .map(Into::into)
+            attrs,
+            apply_playable_context,
+        )?;
+        finish_performance_data(state.mode, difficulty, attrs, score)
     }
 
     pub(crate) fn performance_inner(
@@ -129,52 +235,46 @@ impl LiveLazerEngine {
         attrs: Option<DifficultyAttributes>,
         score: ScoreInfoData,
     ) -> Result<PerformanceAttributes, Error> {
-        Self::performance_prepared(configured(map, config)?, config, attrs, score, true)
+        let (state, difficulty, playable) = configured(map, config)?;
+        let attrs = prepare_attrs(&state, &difficulty, &playable, config, attrs, true)?;
+        calculate_performance_attrs(state.mode, difficulty, attrs, score)
     }
+}
 
-    fn performance_prepared(
-        prepared: (
-            crate::PerformanceState<'_>,
-            rosu_pp::Difficulty,
-            Cow<'_, rosu_pp::Beatmap>,
-        ),
-        config: &DifficultyConfig,
-        attrs: Option<DifficultyAttributes>,
-        score: ScoreInfoData,
-        apply_playable_context: bool,
-    ) -> Result<PerformanceAttributes, Error> {
-        let (state, difficulty, playable) = prepared;
-        let mut performance = match attrs {
-            Some(mut attrs) if apply_playable_context => {
-                apply_playable_performance_context(&mut attrs, &playable, &difficulty);
-                if state.mode == Ruleset::Taiko {
-                    apply_original_taiko_hit_windows(&mut attrs, &state, config);
-                }
-                Performance::new(attrs).difficulty(difficulty)
+fn prepare_attrs(
+    state: &crate::PerformanceState<'_>,
+    difficulty: &Difficulty,
+    playable: &rosu_pp::Beatmap,
+    config: &DifficultyConfig,
+    attrs: Option<DifficultyAttributes>,
+    apply_playable_context: bool,
+) -> Result<DifficultyAttributes, Error> {
+    let mut attrs = match attrs {
+        Some(mut attrs) => {
+            if apply_playable_context {
+                apply_playable_performance_context(&mut attrs, playable, difficulty);
             }
-            Some(attrs) => Performance::new(attrs).difficulty(difficulty),
-            None => {
-                let mut core = rosu_pp::GradualDifficulty::new(difficulty.clone(), &playable);
-                core.skip_batch_to_end();
-                let mut attrs = core.attributes().ok_or(Error::DifficultyUnavailable)?;
-                if state.mode == Ruleset::Taiko {
-                    apply_original_taiko_hit_windows(&mut attrs, &state, config);
-                }
-                Performance::new(attrs).difficulty(difficulty)
-            }
-        };
-        performance = performance.state(score_state(state.mode, score)?);
-        if state.mode == Ruleset::Osu {
-            performance = match performance {
-                Performance::Osu(osu) => Performance::Osu(osu.score_accuracy(score.accuracy)),
-                _ => unreachable!("ruleset and performance mode differ"),
-            };
+            attrs
         }
-        if score.is_legacy_score {
-            performance = performance.legacy_total_score(score.total_score);
-        }
-        Ok(performance.calculate())
+        None => GradualCore::completed(difficulty, playable, config.passed_objects)
+            .attributes()
+            .ok_or(Error::DifficultyUnavailable)?,
+    };
+    apply_original_taiko_hit_windows(&mut attrs, state, config);
+    Ok(attrs)
+}
+
+fn finish_performance_data(
+    mode: Ruleset,
+    difficulty: Difficulty,
+    attrs: DifficultyAttributes,
+    score: ScoreInfoData,
+) -> Result<PerformanceAttrsData, Error> {
+    if let DifficultyAttributes::Catch(attrs) = &attrs {
+        let mods = difficulty.inspect().mods;
+        return Ok(catch_performance_data(attrs, &mods, score));
     }
+    calculate_performance_attrs(mode, difficulty, attrs, score).map(Into::into)
 }
 
 fn apply_playable_performance_context(
@@ -182,6 +282,9 @@ fn apply_playable_performance_context(
     map: &rosu_pp::Beatmap,
     difficulty: &rosu_pp::Difficulty,
 ) {
+    if matches!(attrs, DifficultyAttributes::Mania(_)) {
+        return;
+    }
     let adjusted = map.attributes().difficulty(difficulty).build();
     let windows = adjusted.hit_windows();
     match attrs {
@@ -206,6 +309,16 @@ fn apply_playable_performance_context(
 fn catch_performance_data(
     attrs: &rosu_pp::catch::CatchDifficultyAttributes,
     mods: &rosu_pp::GameMods,
+    score: ScoreInfoData,
+) -> PerformanceAttrsData {
+    catch_performance_data_flags(attrs, mods.hd(), mods.fl(), mods.nf(), score)
+}
+
+fn catch_performance_data_flags(
+    attrs: &rosu_pp::catch::CatchDifficultyAttributes,
+    hd: bool,
+    fl: bool,
+    nf: bool,
     score: ScoreInfoData,
 ) -> PerformanceAttrsData {
     let misses = score.misses.wrapping_add(score.large_tick_misses);
@@ -248,7 +361,7 @@ fn catch_performance_data(
 
     pp *= ar_factor;
 
-    if mods.hd() {
+    if hd {
         pp *= if ar <= 10.0 {
             1.05 + 0.075 * (10.0 - ar)
         } else {
@@ -256,7 +369,7 @@ fn catch_performance_data(
         };
     }
 
-    if mods.fl() {
+    if fl {
         pp *= 1.35 * length_bonus;
     }
 
@@ -272,7 +385,7 @@ fn catch_performance_data(
     };
     pp *= accuracy.powf(5.5);
 
-    if mods.nf() {
+    if nf {
         pp *= (1.0 - 0.02 * f64::from(misses)).max(0.9);
     }
 
@@ -280,6 +393,34 @@ fn catch_performance_data(
         pp,
         ..PerformanceAttrsData::default()
     }
+}
+
+fn original_taiko_hit_windows(
+    state: &crate::beatmap::PerformanceState<'_>,
+    config: &DifficultyConfig,
+) -> (Option<f64>, Option<f64>) {
+    // Only OD is consumed; taiko object/sound transformations cannot change it.
+    // Keep the existing ordered mod arithmetic without cloning discarded arrays.
+    let base_od = config
+        .od
+        .map_or(state.original.od, |od| od.clamp(0.0, 10.0));
+    let od = f64::from(crate::beatmap::apply_taiko_od_mods(
+        base_od,
+        &state.taiko_mods,
+    ));
+    let rate = config
+        .clock_rate
+        .unwrap_or_else(|| crate::beatmap::clock_rate_for_mods(&state.taiko_mods));
+
+    let great = hit_window(Ruleset::Taiko, od, HitResult::Great)
+        .ok()
+        .flatten()
+        .map(|window| window / rate);
+    let ok = hit_window(Ruleset::Taiko, od, HitResult::Ok)
+        .ok()
+        .flatten()
+        .map(|window| window / rate);
+    (great, ok)
 }
 
 fn apply_original_taiko_hit_windows(
@@ -291,26 +432,12 @@ fn apply_original_taiko_hit_windows(
         return;
     };
 
-    // Only OD is consumed; taiko object/sound transformations cannot change it.
-    // Keep the existing ordered mod arithmetic without cloning discarded arrays.
-    let mut original = rosu_pp::Beatmap {
-        od: state.original.od,
-        ..Default::default()
-    };
-    if let Some(od) = config.od {
-        original.od = od.clamp(0.0, 10.0);
+    let (great, ok) = original_taiko_hit_windows(state, config);
+    if let Some(window) = great {
+        attrs.great_hit_window = window;
     }
-    crate::beatmap::apply_mods_to_map(&mut original, state.mode, &state.taiko_mods);
-    let od = f64::from(original.od);
-    let rate = config
-        .clock_rate
-        .unwrap_or_else(|| crate::beatmap::clock_rate_for_mods(&state.taiko_mods));
-
-    if let Ok(Some(window)) = hit_window(Ruleset::Taiko, od, HitResult::Great) {
-        attrs.great_hit_window = window / rate;
-    }
-    if let Ok(Some(window)) = hit_window(Ruleset::Taiko, od, HitResult::Ok) {
-        attrs.ok_hit_window = window / rate;
+    if let Some(window) = ok {
+        attrs.ok_hit_window = window;
     }
 }
 

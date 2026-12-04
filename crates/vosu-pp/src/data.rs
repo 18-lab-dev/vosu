@@ -110,14 +110,18 @@ impl DifficultyAttrsData {
         value
     }
 
-    pub(crate) fn inner_for(&self, mode: Ruleset) -> Result<DifficultyAttributes, Error> {
+    pub(crate) fn inner_ref(&self, mode: Ruleset) -> Result<&DifficultyAttributes, Error> {
         if self.mode != mode {
             return Err(Error::DifficultyModeMismatch {
                 expected: mode,
                 actual: self.mode,
             });
         }
-        self.inner.clone().ok_or(Error::DifficultyUnavailable)
+        self.inner.as_ref().ok_or(Error::DifficultyUnavailable)
+    }
+
+    pub(crate) fn inner_for(&self, mode: Ruleset) -> Result<DifficultyAttributes, Error> {
+        self.inner_ref(mode).cloned()
     }
 }
 

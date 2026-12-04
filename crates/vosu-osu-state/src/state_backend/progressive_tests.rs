@@ -22,7 +22,7 @@ fn benchmark_corpus_matches_reference_bitwise_through_rewinds_and_mod_changes() 
         (MapRuleset::Catch, Ruleset::Catch),
         (MapRuleset::Mania, Ruleset::Mania),
     ] {
-        let content = chart::generate(map_mode, seed);
+        let content = chart::generate(map_mode.id(), seed);
         let times: Vec<f64> = content
             .split_once("[HitObjects]\n")
             .unwrap()

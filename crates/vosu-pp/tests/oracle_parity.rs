@@ -561,6 +561,9 @@ fn two_source_manifest_is_pinned_and_every_item_has_an_oracle_vector() {
     }
     let source_ports = SOURCE_PORTS
         .iter()
+        // Fast implementation ports are pinned against the Rust forks by the
+        // differential suites; this historical manifest describes C# vectors.
+        .filter(|port| !port.scope.starts_with("fast."))
         .map(|port| port.scope)
         .collect::<BTreeSet<_>>();
     let mut covered_ports = BTreeSet::new();

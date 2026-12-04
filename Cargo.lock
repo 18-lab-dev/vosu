@@ -3624,10 +3624,12 @@ dependencies = [
 name = "vosu-pp"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rosu-mods",
  "serde",
  "serde_json",
  "thiserror",
+ "vosu-proptest",
  "vosu-rosu-map",
  "vosu-rosu-pp-api",
 ]
