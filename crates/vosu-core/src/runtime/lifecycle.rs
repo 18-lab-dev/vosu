@@ -452,48 +452,30 @@ impl ProductionRuntime {
             origins: Arc::clone(&self.origins),
             dashboard: true,
         });
-        // Bind overlay and dashboard listeners concurrently and overlap
-        // `broker.json`'s fsync with initial process discovery before startup
-        // reports ready.
-        let overlay_future = ListenerOwner::start_with_deferred_broker(
+        // The overlay bind publishes its durable broker credential before it
+        // accepts HTTP. Start the dashboard only after that same publication.
+        // Discovery preparation, already in flight, can overlap the write.
+        let listener = match ListenerOwner::start_with_broker(
             providers,
             target,
             broker_path,
             Some(self.logger.clone()),
             Some(&self.plugins),
-        );
-        let dashboard_future = async {
-            if self.dashboard {
-                ListenerOwner::start(dashboard_providers, dashboard_target)
-                    .await
-                    .map(Some)
-            } else {
-                Ok(None)
-            }
-        };
-        let (listener_result, dashboard_result) = tokio::join!(overlay_future, dashboard_future);
-        let (listener, mut pending_broker) = match listener_result {
-            Ok(started) => started,
+        )
+        .await
+        {
+            Ok(listener) => listener,
             Err(error) => {
                 if let Some(task) = prepared_discovery_task {
                     let _ = task.await;
-                }
-                if let Ok(Some(dashboard)) = dashboard_result {
-                    dashboard.shutdown().await;
                 }
                 hubs.shutdown().await;
                 return Err(error);
             }
         };
         let Some(effective_listener) = listener.state().effective else {
-            if let Some(pending) = pending_broker.take() {
-                pending.wait().await;
-            }
             if let Some(task) = prepared_discovery_task {
                 let _ = task.await;
-            }
-            if let Ok(Some(dashboard)) = dashboard_result {
-                dashboard.shutdown().await;
             }
             listener.stop_accepting();
             hubs.shutdown().await;
@@ -511,20 +493,21 @@ impl ProductionRuntime {
         ));
         // A7.3: off binds no dashboard listener, and the origins observe an
         // empty dashboard state.
-        let dashboard_listener = match dashboard_result {
-            Ok(listener) => listener,
-            Err(error) => {
-                if let Some(pending) = pending_broker.take() {
-                    pending.wait().await;
+        let dashboard_listener = if self.dashboard {
+            match ListenerOwner::start(dashboard_providers, dashboard_target).await {
+                Ok(listener) => Some(listener),
+                Err(error) => {
+                    if let Some(task) = prepared_discovery_task {
+                        let _ = task.await;
+                    }
+                    listener.stop_accepting();
+                    hubs.shutdown().await;
+                    listener.join().await;
+                    return Err(error);
                 }
-                if let Some(task) = prepared_discovery_task {
-                    let _ = task.await;
-                }
-                listener.stop_accepting();
-                hubs.shutdown().await;
-                listener.join().await;
-                return Err(error);
             }
+        } else {
+            None
         };
         self.origins.observe_listeners(
             listener.state.clone(),
@@ -557,9 +540,6 @@ impl ProductionRuntime {
         let mut discovery = match start_discovery(&self.plugins, &self.logger, prepared_source) {
             Some(discovery) => discovery,
             None => {
-                if let Some(pending) = pending_broker.take() {
-                    pending.wait().await;
-                }
                 let message = "required osu! discovery did not start";
                 self.logger.error(message);
                 return Err(io::Error::other(message));
@@ -601,14 +581,6 @@ impl ProductionRuntime {
                 },
                 self.shutdown_token.clone(),
             ));
-        }
-        if let Some(pending) = pending_broker {
-            let owner = self
-                .listener
-                .get_mut()
-                .as_mut()
-                .expect("started listener owns the broker publication");
-            pending.finish(owner).await;
         }
         self.startup_ready.store(true, Ordering::Release);
         if self.ordinary_role && self.dashboard && config.open_dashboard_on_startup {

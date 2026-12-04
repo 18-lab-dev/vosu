@@ -212,6 +212,128 @@ async fn wait_effective(state: &mut watch::Receiver<ListenerState>, host: &str) 
     }
 }
 
+fn broker_listener_runtime(
+    broker: Arc<crate::server::broker::BrokerToken>,
+) -> (ListenerRuntime, watch::Receiver<ListenerState>) {
+    let factory = AxumListenerFactory::new(production_providers(Arc::new(ProductionState)))
+        .with_broker(Some(broker), None);
+    ListenerRuntime::new(Arc::new(PortResolver), Arc::new(TokioBinder(factory)))
+}
+
+fn broker_descriptor(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_slice(&vosu_sys::platform::read_published(path).unwrap()).unwrap()
+}
+
+fn broker_headers(descriptor: &serde_json::Value) -> axum::http::HeaderMap {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {}", descriptor["token"].as_str().unwrap())
+            .parse()
+            .unwrap(),
+    );
+    headers
+}
+
+#[tokio::test]
+async fn broker_publication_failure_keeps_effective_rebind_and_disables_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("broker.json");
+    let broker = Arc::new(crate::server::broker::BrokerToken::new(path.clone()).unwrap());
+    let (runtime, mut state) = broker_listener_runtime(Arc::clone(&broker));
+    let (desired, rx) = watch::channel(ListenTarget::new("first.test", 0));
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(runtime.run(rx, stop.clone()));
+    let original = bounded!(wait_effective(&mut state, "first.test"));
+    let headers = broker_headers(&broker_descriptor(&path));
+    let peer = Some("127.0.0.1".parse().unwrap());
+    assert_eq!(broker.authorize(&headers, peer), Ok(true));
+
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let target = ListenTarget::new("second.test", 0);
+    desired.send(target.clone()).unwrap();
+    let address = bounded!(wait_effective(&mut state, "second.test"));
+    assert_ne!(address, original);
+    assert_eq!(state.borrow().effective.as_ref().unwrap().target, target);
+    assert_eq!(broker.authorize(&headers, peer), Err(()));
+    let response = bounded!(http_get(address, "/json/v2")).unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 200"));
+    stop.cancel();
+    bounded!(task).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn restarted_listener_publishes_fresh_broker_before_first_http_answer() {
+    // Holding the only blocking worker keeps the real publication queued,
+    // giving the connected client a deterministic pre-publication window.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("broker.json");
+            let broker = Arc::new(crate::server::broker::BrokerToken::new(path.clone()).unwrap());
+            let (runtime, mut state) = broker_listener_runtime(broker);
+            let (_desired, rx) = watch::channel(ListenTarget::new("localhost", 0));
+            let stop = CancellationToken::new();
+            let task = tokio::spawn(runtime.run(rx, stop.clone()));
+            let address = bounded!(wait_effective(&mut state, "localhost"));
+            let old = broker_descriptor(&path);
+            stop.cancel();
+            bounded!(task).unwrap();
+
+            let broker = Arc::new(crate::server::broker::BrokerToken::new(path.clone()).unwrap());
+            let (runtime, _) = broker_listener_runtime(Arc::clone(&broker));
+            let (entered, running) = tokio::sync::oneshot::channel();
+            let (release, blocked) = std::sync::mpsc::channel();
+            let blocking = tokio::task::spawn_blocking(move || {
+                entered.send(()).unwrap();
+                blocked.recv().unwrap();
+            });
+            bounded!(running).unwrap();
+            let (_desired, rx) = watch::channel(ListenTarget::new("localhost", address.port()));
+            let stop = CancellationToken::new();
+            let task = tokio::spawn(runtime.run(rx, stop.clone()));
+            let mut stream = bounded!(async {
+                loop {
+                    match TcpStream::connect(address).await {
+                        Ok(stream) => break stream,
+                        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                            time::sleep(Duration::from_millis(1)).await;
+                        }
+                        Err(error) => panic!("could not connect to restarted listener: {error}"),
+                    }
+                }
+            });
+            bounded!(stream.write_all(
+                b"GET /json/v2 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            ))
+            .unwrap();
+            let mut response = Vec::new();
+            let early =
+                time::timeout(Duration::from_millis(75), stream.read_to_end(&mut response)).await;
+            release.send(()).unwrap();
+            bounded!(blocking).unwrap();
+            assert!(
+                early.is_err(),
+                "the first response preceded broker publication"
+            );
+            bounded!(stream.read_to_end(&mut response)).unwrap();
+            assert!(response.starts_with(b"HTTP/1.1 200"));
+            let fresh = broker_descriptor(&path);
+            let peer = Some(address.ip());
+            assert_ne!(fresh["token"], old["token"]);
+            assert_eq!(broker.authorize(&broker_headers(&fresh), peer), Ok(true));
+            assert_eq!(broker.authorize(&broker_headers(&old), peer), Err(()));
+            stop.cancel();
+            bounded!(task).unwrap();
+        });
+}
+
 #[tokio::test]
 async fn connection_registry_observes_the_last_connection_removal() {
     let listener = bounded!(TcpListener::bind("127.0.0.1:0")).unwrap();

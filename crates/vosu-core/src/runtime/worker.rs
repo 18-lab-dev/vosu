@@ -66,69 +66,20 @@ pub struct ListenerOwner {
     pub(super) cli_task: Option<JoinHandle<()>>,
 }
 
-/// In-flight initial broker credential publication started once the overlay
-/// TCP listener is bound so its filesystem `fsync` can overlap with initial
-/// process discovery before startup reports ready.
-pub(super) struct PendingBrokerPublish {
-    broker: Arc<crate::server::broker::BrokerToken>,
-    logger: Option<crate::logging::Logger>,
-    task: JoinHandle<io::Result<()>>,
-    cli_updates: Option<watch::Receiver<()>>,
-}
-
-impl PendingBrokerPublish {
-    pub(super) async fn finish(self, owner: &mut ListenerOwner) {
-        let publish = self
-            .task
-            .await
-            .map_err(io::Error::other)
-            .and_then(|result| result);
-        if let Err(error) = publish {
-            self.broker.disable();
-            if let Some(logger) = &self.logger {
-                logger.warn(format!(
-                    "Native broker disabled: credential publication failed: {error}"
-                ));
-            }
-        }
-        if let Some(updates) = self.cli_updates {
-            owner.spawn_cli_action_watcher(updates);
-        }
-    }
-
-    pub(super) async fn wait(self) {
-        let _ = self.task.await;
-    }
-}
-
 impl ListenerOwner {
     /// Starts the listener runtime and waits until the initial address is
     /// actually bound. Readiness must never be reported before this returns.
     pub async fn start(providers: RouteProviders, target: ListenTarget) -> io::Result<Self> {
-        Self::start_with_broker(providers, target, Ok(None), None).await
+        Self::start_with_broker(providers, target, Ok(None), None, None).await
     }
 
-    pub(crate) async fn start_with_broker(
-        providers: RouteProviders,
-        target: ListenTarget,
-        path: io::Result<Option<PathBuf>>,
-        logger: Option<crate::logging::Logger>,
-    ) -> io::Result<Self> {
-        let (mut owner, pending) =
-            Self::start_with_deferred_broker(providers, target, path, logger, None).await?;
-        if let Some(pending) = pending {
-            pending.finish(&mut owner).await;
-        }
-        Ok(owner)
-    }
-
-    pub(super) async fn start_with_deferred_broker(
+    pub(super) async fn start_with_broker(
         providers: RouteProviders,
         target: ListenTarget,
         path: io::Result<Option<PathBuf>>,
         logger: Option<crate::logging::Logger>,
         cli_host: Option<&Arc<crate::plugin::PluginHost>>,
-    ) -> io::Result<(Self, Option<PendingBrokerPublish>)> {
+    ) -> io::Result<Self> {
         let broker = match path.and_then(|path| {
             path.map(crate::server::broker::BrokerToken::new)
                 .transpose()
@@ -148,7 +99,8 @@ impl ListenerOwner {
         } else {
             None
         };
-        let factory = AxumListenerFactory::new(providers).with_broker(broker.clone());
+        let factory =
+            AxumListenerFactory::new(providers).with_broker(broker.clone(), logger.clone());
         let (runtime, state) =
             ListenerRuntime::new(Arc::new(TokioResolver), Arc::new(TokioBinder(factory)));
         let (desired, desired_rx) = watch::channel(target.clone());
@@ -163,24 +115,14 @@ impl ListenerOwner {
             broker_logger: logger,
             cli_task: None,
         };
-        let bound_address = match owner.wait_for_bind(&target).await {
-            Ok(address) => address,
-            Err(error) => {
-                owner.shutdown().await;
-                return Err(error);
-            }
-        };
-        let pending = owner.broker.as_ref().map(|broker| {
-            let broker_clone = Arc::clone(broker);
-            let task = tokio::task::spawn_blocking(move || broker_clone.publish(bound_address));
-            PendingBrokerPublish {
-                broker: Arc::clone(broker),
-                logger: owner.broker_logger.clone(),
-                task,
-                cli_updates,
-            }
-        });
-        Ok((owner, pending))
+        if let Err(error) = owner.wait_for_bind(&target).await {
+            owner.shutdown().await;
+            return Err(error);
+        }
+        if let Some(updates) = cli_updates {
+            owner.spawn_cli_action_watcher(updates);
+        }
+        Ok(owner)
     }
 
     /// Refreshes private metadata on plugin lifecycle changes, never by polling.
@@ -246,22 +188,22 @@ impl ListenerOwner {
         self.desired
             .send(target.clone())
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "listener runtime stopped"))?;
-        self.wait_for_stage(&target).await
+        self.wait_for_bind(&target).await
     }
 
     pub fn state(&self) -> ListenerState {
         self.state.borrow().clone()
     }
 
-    async fn wait_for_bind(&mut self, target: &ListenTarget) -> io::Result<std::net::SocketAddr> {
+    async fn wait_for_bind(&mut self, target: &ListenTarget) -> io::Result<()> {
         loop {
             let state = self.state.borrow().clone();
-            if let Some(effective) = state
+            if state
                 .effective
                 .as_ref()
-                .filter(|effective| &effective.target == target)
+                .is_some_and(|effective| &effective.target == target)
             {
-                return Ok(effective.address);
+                return Ok(());
             }
             if state.desired.as_ref() == Some(target)
                 && let Some(error) = state.last_error
@@ -275,26 +217,6 @@ impl ListenerOwner {
                 )
             })?;
         }
-    }
-
-    async fn wait_for_stage(&mut self, target: &ListenTarget) -> io::Result<()> {
-        let address = self.wait_for_bind(target).await?;
-        if let Some(broker) = &self.broker {
-            let broker_clone = Arc::clone(broker);
-            let publish = tokio::task::spawn_blocking(move || broker_clone.publish(address))
-                .await
-                .map_err(io::Error::other)
-                .and_then(|result| result);
-            if let Err(error) = publish {
-                broker.disable();
-                if let Some(logger) = &self.broker_logger {
-                    logger.warn(format!(
-                        "Native broker disabled: credential publication failed: {error}"
-                    ));
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Stops accepting new HTTP connections and begins the listener drain.

@@ -116,6 +116,11 @@ pub async fn resolve_first(
 
 pub trait BoundListener: Send + Sync {
     fn address(&self) -> SocketAddr;
+    /// For listeners with a publication prerequisite, commits the bound
+    /// socket and releases its accept loop only after publication finishes.
+    fn activate(&self) -> Option<RuntimeFuture<'_, ()>> {
+        None
+    }
     /// Stops accepting new HTTP/WebSocket connections.
     fn begin_drain(&self);
     /// Completes when all HTTP and WebSocket work has naturally finished.
@@ -163,7 +168,7 @@ impl<F: TcpListenerFactory> ListenerBinder for TokioBinder<F> {
 #[derive(Clone)]
 pub struct AxumListenerFactory {
     providers: RouteProviders,
-    broker: Option<Arc<super::broker::BrokerToken>>,
+    broker: Option<BrokerPublication>,
 }
 
 impl AxumListenerFactory {
@@ -174,11 +179,40 @@ impl AxumListenerFactory {
         }
     }
 
-    pub fn with_broker(mut self, broker: Option<Arc<super::broker::BrokerToken>>) -> Self {
-        self.broker = broker;
+    pub(crate) fn with_broker(
+        mut self,
+        token: Option<Arc<super::broker::BrokerToken>>,
+        logger: Option<crate::logging::Logger>,
+    ) -> Self {
+        self.broker = token.map(|token| BrokerPublication { token, logger });
         self
     }
 }
+
+#[derive(Clone)]
+struct BrokerPublication {
+    token: Arc<super::broker::BrokerToken>,
+    logger: Option<crate::logging::Logger>,
+}
+
+impl BrokerPublication {
+    async fn publish(&self, address: SocketAddr) {
+        let token = Arc::clone(&self.token);
+        let result = tokio::task::spawn_blocking(move || token.publish(address))
+            .await
+            .map_err(io::Error::other)
+            .and_then(|result| result);
+        if let Err(error) = result {
+            self.token.disable();
+            if let Some(logger) = &self.logger {
+                logger.warn(format!(
+                    "Native broker disabled: credential publication failed: {error}"
+                ));
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct ConnectionRegistry {
     next_id: AtomicU64,
@@ -358,11 +392,19 @@ struct AxumBoundListener {
     abort: AbortHandle,
     connections: Arc<ConnectionRegistry>,
     upgrades: Arc<UpgradeCallbackTracker>,
+    broker_gate: Option<(BrokerPublication, CancellationToken)>,
 }
 
 impl BoundListener for AxumBoundListener {
     fn address(&self) -> SocketAddr {
         self.address
+    }
+    fn activate(&self) -> Option<RuntimeFuture<'_, ()>> {
+        let (broker, ready) = self.broker_gate.as_ref()?;
+        Some(Box::pin(async move {
+            broker.publish(self.address).await;
+            ready.cancel();
+        }))
     }
     fn begin_drain(&self) {
         self.upgrades.seal();
@@ -406,7 +448,7 @@ impl TcpListenerFactory for AxumListenerFactory {
             providers: self.providers.clone(),
             upgrades: upgrades.clone(),
             flushes: flushes.clone(),
-            broker: self.broker.clone(),
+            broker: self.broker.as_ref().map(|broker| Arc::clone(&broker.token)),
         });
         let service = (move |request: axum::extract::Request| {
             let context = Arc::clone(&context);
@@ -420,8 +462,20 @@ impl TcpListenerFactory for AxumListenerFactory {
             registry: connections.clone(),
             flushes,
         };
+        let broker_gate = self
+            .broker
+            .clone()
+            .map(|broker| (broker, CancellationToken::new()));
+        let ready = broker_gate.as_ref().map(|(_, ready)| ready.clone());
         let task = tokio::spawn(async move {
             let _complete = CompleteOnDrop(completion);
+            if let Some(ready) = ready {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => return,
+                    _ = ready.cancelled() => {}
+                }
+            }
             let _ = axum::serve(tracked, service)
                 .with_graceful_shutdown(shutdown.cancelled_owned())
                 .await;
@@ -432,6 +486,7 @@ impl TcpListenerFactory for AxumListenerFactory {
             completed,
             connections,
             upgrades,
+            broker_gate,
             abort: task.abort_handle(),
         }))
     }
@@ -524,6 +579,12 @@ impl ListenerRuntime {
 
                 match result {
                     Ok(Some(next)) => {
+                        // Publication is the commit point of this bind. Do not
+                        // cancel an in-flight filesystem replacement on a newer
+                        // desired target: it could outlive and overwrite that bind.
+                        if let Some(activate) = next.activate() {
+                            activate.await;
+                        }
                         retry_index = 0;
                         let old = active.replace((attempted, next));
                         self.publish(&desired, active.as_ref(), None);

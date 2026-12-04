@@ -111,42 +111,6 @@ async fn failed_rebind_then_config_rollback_clears_stale_retry_target() {
 }
 
 #[tokio::test]
-async fn broker_publication_failure_keeps_effective_rebind_and_disables_writes() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("broker.json");
-    let broker = Arc::new(crate::server::broker::BrokerToken::new(path.clone()).unwrap());
-    broker.publish("127.0.0.1:24050".parse().unwrap()).unwrap();
-    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(axum::http::header::AUTHORIZATION,
-        format!("Bearer {}", value["token"].as_str().unwrap()).parse().unwrap());
-    let peer = Some("127.0.0.1".parse().unwrap());
-    assert_eq!(broker.authorize(&headers, peer), Ok(true));
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    let target = ListenTarget::new("127.0.0.1", 24051);
-    let (desired, _desired_rx) = watch::channel(ListenTarget::new("127.0.0.1", 24050));
-    let (_state_tx, state) = watch::channel(ListenerState {
-        desired: Some(target.clone()),
-        effective: Some(crate::server::runtime::EffectiveListener {
-            target: target.clone(), address: "127.0.0.1:24051".parse().unwrap(),
-        }),
-        last_error: None,
-    });
-    let cancel = CancellationToken::new();
-    let task_cancel = cancel.clone();
-    let task = tokio::spawn(async move { bounded!(task_cancel.cancelled()); });
-    let mut owner = ListenerOwner {
-        desired, state, cancel, task, broker: Some(broker.clone()), broker_logger: None,
-        cli_task: None,
-    };
-    bounded!(owner.stage(target.clone())).expect("live rebind must remain successful");
-    assert_eq!(owner.state().effective.unwrap().target, target);
-    assert_eq!(broker.authorize(&headers, peer), Err(()));
-    bounded!(owner.shutdown());
-}
-
-#[tokio::test]
 async fn listener_accept_stop_is_separate_from_forced_drain_join() {
     let target = ListenTarget::new("127.0.0.1", 24050);
     let (desired, _desired_rx) = watch::channel(target.clone());
