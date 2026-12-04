@@ -56,6 +56,8 @@ All notable user-visible changes to vosu are documented here. Older sections are
   instead of a partial response.
 - Live osu! performance calculations and state updates for overlays and tools
   do less CPU work without changing the published data.
+- Calculating performance without supplying precomputed difficulty now respects
+  `passed_objects`, so the result uses the requested prefix instead of the full map.
 
 ## Unreleased — 2.0 M8
 

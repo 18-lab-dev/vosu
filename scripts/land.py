@@ -19,6 +19,7 @@ EXPECTED_STEPS = {
     "fmt",
     "clippy-linux",
     "test-linux",
+    "test-calc-release",
     "catalog-forge",
     "doc-links",
     "file-length",
@@ -34,6 +35,7 @@ EXPECTED_STEPS = {
     "dashboard",
     "native-clippy",
     "native-test-workspace",
+    "native-test-calc-release",
     "native-test-doc",
 }
 

@@ -38,6 +38,7 @@ DOC_LINUX_ENV = {**LINUX_ENV, "RUSTDOCFLAGS": "-D rustdoc::broken_intra_doc_link
 NATIVE_COMMANDS = {
     "native-clippy": "cargo clippy --workspace --all-targets --all-features --locked --target x86_64-pc-windows-msvc -- -D warnings",
     "native-test-workspace": "cargo nextest run --workspace --lib --bins --tests --examples --all-features --locked --target x86_64-pc-windows-msvc",
+    "native-test-calc-release": "cargo nextest run --locked -p vosu-pp --all-features --release --lib --target x86_64-pc-windows-msvc",
     "native-test-doc": "cargo test --workspace --doc --all-features --locked --target x86_64-pc-windows-msvc",
 }
 
@@ -202,6 +203,7 @@ LINUX_STEPS = [
     # tuple stays here only so COMMAND_MANIFEST keeps ci.yml's literal text
     # for scripts/test_gate_tooling.py's drift check.
     ("test-linux", ["cargo", "nextest", "run", "--workspace", "--lib", "--bins", "--tests", "--examples", "--all-features", "--locked"], LINUX_ENV, ()),
+    ("test-calc-release", ["cargo", "nextest", "run", "--locked", "-p", "vosu-pp", "--all-features", "--release", "--lib"], LINUX_ENV, ()),
     ("test-linux-doc", ["cargo", "test", "--workspace", "--doc", "--all-features", "--locked"], LINUX_ENV, ()),
     # ci.yml's catalog-forge job: the D15 real-Forgejo/internal-CA gate. It
     # needs podman (CI uses docker through VOSU_X1_CONTAINER_ENGINE) and
@@ -379,7 +381,7 @@ def run_dashboard(log_dir, applicable, playwright_module):
 
 
 def run_native(sha, log_dir, evidence_dir, start_vm, applicable):
-    names = ["native-clippy", "native-test-workspace", "native-test-doc"]
+    names = tuple(NATIVE_COMMANDS)
     if not applicable:
         return [
             StepResult(n, False, "not_applicable", command=NATIVE_COMMANDS[n], log_tail=NATIVE_NOT_APPLICABLE_REASON)
@@ -462,6 +464,7 @@ def run_native(sha, log_dir, evidence_dir, start_vm, applicable):
     mapping = {
         "native-clippy": "cargo-clippy",
         "native-test-workspace": "cargo-test-workspace",
+        "native-test-calc-release": "cargo-test-calc-release",
         "native-test-doc": "cargo-test-doc",
     }
     results = []
@@ -480,7 +483,7 @@ def main():
     parser.add_argument(
         "--skip",
         default="",
-        help="Comma-separated step names to skip for local iteration (fmt, clippy-linux, test-linux, catalog-forge, "
+        help="Comma-separated step names to skip for local iteration (fmt, clippy-linux, test-linux, test-calc-release, catalog-forge, "
         "doc-linux, doc-links, file-length, brand, lint-expectations, module-boundaries, license-notices, "
         "asset-hashes, script-tests, deleted-assertions, actionlint, xwin-clippy, standalone-crates, "
         "sdk-package, dashboard, native). "
@@ -589,7 +592,7 @@ def main():
         results.append(run_dashboard(log_dir, applicable, args.playwright_module))
 
     if "native" in skip:
-        for name in ("native-clippy", "native-test-workspace", "native-test-doc"):
+        for name in NATIVE_COMMANDS:
             results.append(StepResult(name, True, "skipped", command=NATIVE_COMMANDS[name]))
     else:
         applicable = args.force_native or windows_sensitivity.windows_sensitive(paths, changed_diff(args.base))

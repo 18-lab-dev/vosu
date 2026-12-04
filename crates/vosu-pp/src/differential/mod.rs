@@ -1,4 +1,5 @@
 mod bits;
+mod osu;
 mod windows;
 
 #[path = "../../../../benches/support/calculation_chart.rs"]
@@ -46,6 +47,15 @@ fn osu_mod(acronym: &str, settings: &[(&str, f64)]) -> StructuredMod {
 }
 
 fn check_core(map: &Beatmap, difficulty: Difficulty, label: &str) {
+    check_core_with_batches(map, difficulty, label, |len| [len / 2]);
+}
+
+fn check_core_with_batches<B: IntoIterator<Item = usize>>(
+    map: &Beatmap,
+    difficulty: Difficulty,
+    label: &str,
+    batches: impl FnOnce(usize) -> B,
+) {
     let mut reference = GradualDifficulty::new(difficulty.clone(), map);
     let mut actual = GradualCore::new(difficulty.clone(), map, true);
     actual
@@ -68,22 +78,28 @@ fn check_core(map: &Beatmap, difficulty: Difficulty, label: &str) {
     // also catches stale counters, section peaks, caches, and evaluator state.
     actual.reset(&difficulty, map);
     let mut replay = GradualDifficulty::new(difficulty.clone(), map);
-    let prefix = replay.object_end_times().len() / 2;
-    actual.skip_batch(prefix);
-    replay.skip_batch(prefix);
-    actual
-        .attributes()
-        .compare_bits(&replay.attributes(), &format!("{label} rewind"));
-    actual.current_strains().compare_bits(
-        &replay.current_strains(),
-        &format!("{label} rewind strains"),
-    );
+    let len = replay.object_end_times().len();
+    let prefix = len / 2;
+    for (index, size) in batches(len).into_iter().enumerate() {
+        actual.skip_batch(size);
+        replay.skip_batch(size);
+        let context = format!("{label} rewind batch {}", index + 1);
+        actual
+            .attributes()
+            .compare_bits(&replay.attributes(), &context);
+        actual
+            .current_strains()
+            .compare_bits(&replay.current_strains(), &context);
+    }
     actual.skip_batch_to_end();
+    // An overlapping slider may end after the last object in a batch, so
+    // compare identical batch operations rather than single-object steps.
+    replay.skip_batch_to_end();
     actual
         .attributes()
-        .compare_bits(&reference.attributes(), &format!("{label} replay"));
+        .compare_bits(&replay.attributes(), &format!("{label} replay"));
     actual.into_strains().compare_bits(
-        &reference.current_strains(),
+        &replay.current_strains(),
         &format!("{label} replay strains"),
     );
 
@@ -149,6 +165,7 @@ fn real_size_benchmark_mania_matches_pinned_oracle() {
 #[test]
 fn native_and_converted_maps_match_pinned_oracle_with_lazer_mods() {
     let osu = Beatmap::from_bytes(REAL_MAPS[0]).unwrap();
+    let flashlight = || GameMod::new("FL", rosu_mods::GameMode::Osu);
     for (index, difficulty) in [
         Difficulty::new().mods(
             game_mods(
@@ -171,12 +188,25 @@ fn native_and_converted_maps_match_pinned_oracle_with_lazer_mods() {
         typed([GameMod::MirrorOsu(MirrorOsu {
             reflection: Some("2".into()),
         })]),
-        typed([GameMod::MagnetisedOsu(MagnetisedOsu {
-            attraction_strength: Some(0.55),
-        })]),
-        typed([GameMod::DeflateOsu(DeflateOsu {
-            start_scale: Some(1.55),
-        })]),
+        typed([
+            flashlight(),
+            GameMod::MagnetisedOsu(MagnetisedOsu {
+                attraction_strength: Some(0.55),
+            }),
+        ]),
+        typed([
+            flashlight(),
+            GameMod::DeflateOsu(DeflateOsu {
+                start_scale: Some(1.55),
+            }),
+        ]),
+        typed([flashlight(), GameMod::HiddenOsu(HiddenOsu::default())]),
+        typed([
+            flashlight(),
+            GameMod::HiddenOsu(HiddenOsu {
+                only_fade_approach_circles: Some(true),
+            }),
+        ]),
         typed([
             GameMod::HiddenOsu(HiddenOsu {
                 only_fade_approach_circles: Some(true),

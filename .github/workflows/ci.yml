@@ -163,6 +163,9 @@ jobs:
         env:
           C_INCLUDE_PATH: /usr/include/x86_64-linux-gnu
         run: cargo nextest run --workspace --lib --bins --tests --examples --all-features --locked
+      - name: Check calculator differential parity in optimized Linux builds
+        if: needs.changes.outputs.verified != 'true'
+        run: cargo nextest run --locked -p vosu-pp --all-features --release --lib
       - name: Check for broken rustdoc intra-doc links
         if: needs.changes.outputs.verified != 'true'
         env:
@@ -397,6 +400,9 @@ jobs:
       - name: Test native Windows workspace
         if: needs.changes.outputs.verified != 'true'
         run: cargo nextest run --workspace --lib --bins --tests --examples --all-features --locked --target x86_64-pc-windows-msvc
+      - name: Check calculator differential parity in optimized Windows builds
+        if: needs.changes.outputs.verified != 'true'
+        run: cargo nextest run --locked -p vosu-pp --all-features --release --lib --target x86_64-pc-windows-msvc
       - name: Upload native crash dumps
         if: failure() && needs.changes.outputs.verified != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

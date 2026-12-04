@@ -16,6 +16,7 @@ param(
 #   cargo clippy --workspace --all-targets --all-features --locked --target x86_64-pc-windows-msvc -- -D warnings
 #   python scripts/plugin-host-fixtures.py --target x86_64-pc-windows-msvc --env-file <env-file>
 #   cargo nextest run --workspace --lib --bins --tests --examples --all-features --locked --target x86_64-pc-windows-msvc
+#   cargo nextest run --locked -p vosu-pp --all-features --release --lib --target x86_64-pc-windows-msvc
 #   cargo test --workspace --doc --all-features --locked --target x86_64-pc-windows-msvc
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -77,6 +78,10 @@ if ($fixturesExit -eq 0) {
         Write-Output "Native test crash dumps captured: $werDumpFolder ($($dumps.Count) file(s))"
     }
 }
+
+$overallExit = $overallExit -bor (Invoke-Step 'cargo-test-calc-release' @(
+        'nextest', 'run', '--locked', '-p', 'vosu-pp', '--all-features', '--release', '--lib',
+        '--target', 'x86_64-pc-windows-msvc'))
 
 $overallExit = $overallExit -bor (Invoke-Step 'cargo-test-doc' @(
         'test', '--workspace', '--doc', '--all-features', '--locked',
