@@ -518,3 +518,74 @@ version = "^7"
         [0]
     );
 }
+
+#[test]
+fn prefix_covering_providers_preserve_exact_rank_order() {
+    let src = source("acme/catalog");
+    let other = source("acme/other");
+    let root = tool("root", vec![cap("field:acme.game.score", "^1")], vec![]);
+    let broad = plugin("acme.game", "1.0.0", "1.0.0", vec![]);
+    let mut specific = plugin("acme.alt", "1.0.0", "1.0.0", vec![]);
+    specific.provides.push(
+        serde_json::from_value(json!({"id":"field:acme.game.score","version":"1.0.0"})).unwrap(),
+    );
+    // Broad provider has better rank (0) than specific provider (1).
+    let broad_first = [
+        candidate(PackageKind::Tool, &root, &src, 0),
+        candidate(PackageKind::Plugin, &broad, &src, 0),
+        candidate(PackageKind::Plugin, &specific, &other, 1),
+    ];
+    assert_eq!(
+        solve(&broad_first, &[], &BuiltinProviders::default()).adds,
+        [1, 0]
+    );
+    // Specific provider has better rank (0) than broad provider (1).
+    let specific_first = [
+        candidate(PackageKind::Tool, &root, &src, 0),
+        candidate(PackageKind::Plugin, &broad, &other, 1),
+        candidate(PackageKind::Plugin, &specific, &src, 0),
+    ];
+    assert_eq!(
+        solve(&specific_first, &[], &BuiltinProviders::default()).adds,
+        [2, 0]
+    );
+}
+
+#[test]
+fn lazy_eligibility_still_rejects_matched_invalid_entry() {
+    let src = source("acme/catalog");
+    let root = tool("root", vec![cap("field:acme.provider", "^1")], vec![]);
+    let mut invalid = plugin("acme.provider", "1.0.0", "1.0.0", vec![]);
+    invalid.host = "not-a-semver-req".into();
+    let candidates = [
+        candidate(PackageKind::Tool, &root, &src, 0),
+        candidate(PackageKind::Plugin, &invalid, &src, 0),
+    ];
+    assert_eq!(
+        solve(&candidates, &[], &BuiltinProviders::default()).errors,
+        [Failure::InvalidInput]
+    );
+}
+
+#[test]
+fn optional_edge_cycle_backtracks_to_acyclic_provider() {
+    let src = source("acme/catalog");
+    let other = source("acme/other");
+    let a = plugin("acme.a", "1.0.0", "1.0.0", vec![cap("field:acme.b", "^1")]);
+    let mut cyclic_b = plugin("acme.b", "1.0.0", "1.0.0", vec![]);
+    cyclic_b.optional = vec![serde_json::from_value(cap("field:acme.a", "^1")).unwrap()];
+    let clean_b = plugin("acme.b", "2.0.0", "1.0.0", vec![]);
+    let candidates = [
+        candidate(PackageKind::Plugin, &a, &src, 0),
+        candidate(PackageKind::Plugin, &cyclic_b, &src, 0),
+        candidate(PackageKind::Plugin, &clean_b, &other, 1),
+    ];
+    assert!(matches!(
+        solve(&candidates[..2], &[], &BuiltinProviders::default()).errors.as_slice(),
+        [Failure::Cycle(chain)] if chain.len() == 2
+    ));
+    assert_eq!(
+        solve(&candidates, &[], &BuiltinProviders::default()).adds,
+        [2, 0]
+    );
+}

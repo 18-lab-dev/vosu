@@ -17,15 +17,17 @@ impl Search<'_, '_> {
                 } else {
                     let mut provider = None;
                     // Installed providers remain ahead of catalog alternatives.
-                    for node in self
-                        .selected
-                        .iter()
-                        .copied()
-                        .filter(|n| matches!(n, Node::Installed(_)))
-                    {
-                        if node.satisfies(self.snapshot, &requirement) {
-                            provider = Some(node);
-                            break;
+                    if self.has_installed {
+                        for node in self
+                            .selected
+                            .iter()
+                            .copied()
+                            .filter(|n| matches!(n, Node::Installed(_)))
+                        {
+                            if node.satisfies(self.snapshot, &requirement) {
+                                provider = Some(node);
+                                break;
+                            }
                         }
                     }
                     if provider.is_none() {

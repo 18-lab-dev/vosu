@@ -30,8 +30,8 @@ impl BuiltinProviders {
         Self { capabilities }
     }
     pub(super) fn satisfies(&self, requirement: &Requirement) -> bool {
-        self.capabilities
-            .iter()
-            .any(|(id, version)| requirement.satisfied_by(id, version))
+        self.capabilities.iter().any(|(id, version)| {
+            vosu_plugin_api::covers(id, &requirement.id) && requirement.satisfied_by(id, version)
+        })
     }
 }
