@@ -204,17 +204,47 @@ pub fn start(targets: TrayTargets, shutdown: CancellationToken) -> TrayHandle {
 
 #[cfg(target_os = "linux")]
 mod platform {
+    use super::super::tray_dbus::{self, MenuEntry, Pixmap, StatusNotifierBackend};
+    use super::super::tray_png::decode_rgba_png;
     use super::*;
-    use ksni::{Tray, TrayMethods};
-    use std::io::Cursor;
+    use std::sync::LazyLock;
+
+    static EMBEDDED_ICONS: LazyLock<Vec<Pixmap>> = LazyLock::new(|| match embedded_icons() {
+        Ok(icons) => icons,
+        Err(error) => {
+            tracing::debug!(%error, "Tray pixmap unavailable; using theme icon");
+            Vec::new()
+        }
+    });
+
+    struct ToolTip {
+        icon_name: String,
+        title: String,
+    }
+
+    struct StandardItem<T> {
+        label: String,
+        enabled: bool,
+        activate: Box<dyn Fn(&mut T) + Send + Sync>,
+    }
+
+    enum MenuItem<T> {
+        Standard(StandardItem<T>),
+    }
+
+    impl<T> From<StandardItem<T>> for MenuItem<T> {
+        fn from(item: StandardItem<T>) -> Self {
+            Self::Standard(item)
+        }
+    }
 
     struct LinuxTray {
         actions: Actions,
         status: StatusLine,
-        icon: Vec<ksni::Icon>,
+        icon: Vec<Pixmap>,
     }
 
-    impl Tray for LinuxTray {
+    impl LinuxTray {
         fn id(&self) -> String {
             "vosu".into()
         }
@@ -224,75 +254,120 @@ mod platform {
         fn icon_name(&self) -> String {
             "vosu".into()
         }
-        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            self.icon.clone()
-        }
-        fn tool_tip(&self) -> ksni::ToolTip {
-            ksni::ToolTip {
+        fn tool_tip(&self) -> ToolTip {
+            ToolTip {
                 icon_name: "vosu".into(),
                 title: (self.status)(),
-                ..Default::default()
             }
         }
         fn activate(&mut self, _: i32, _: i32) {
             self.actions.open();
         }
-        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        fn menu(&self) -> Vec<MenuItem<Self>> {
             let mut menu = Vec::with_capacity(6);
             let status = (self.status)();
             if status == SETUP_NEEDED_STATUS {
                 menu.push(
-                    ksni::menu::StandardItem {
+                    StandardItem {
                         label: status,
                         enabled: false,
-                        ..Default::default()
+                        activate: Box::new(|_: &mut Self| {}),
                     }
                     .into(),
                 );
             }
             if self.actions.dashboard {
                 menu.push(
-                    ksni::menu::StandardItem {
+                    StandardItem {
                         label: "Open dashboard".into(),
+                        enabled: true,
                         activate: Box::new(|tray: &mut Self| tray.actions.open()),
-                        ..Default::default()
                     }
                     .into(),
                 );
             }
             menu.push(
-                ksni::menu::StandardItem {
+                StandardItem {
                     label: "Open overlays folder".into(),
+                    enabled: true,
                     activate: Box::new(|tray: &mut Self| tray.actions.overlays_folder()),
-                    ..Default::default()
                 }
                 .into(),
             );
             menu.push(
-                ksni::menu::StandardItem {
+                StandardItem {
                     label: "Open config folder".into(),
+                    enabled: true,
                     activate: Box::new(|tray: &mut Self| tray.actions.config_folder()),
-                    ..Default::default()
                 }
                 .into(),
             );
             menu.push(
-                ksni::menu::StandardItem {
+                StandardItem {
                     label: "Show logs".into(),
+                    enabled: true,
                     activate: Box::new(|tray: &mut Self| tray.actions.logs()),
-                    ..Default::default()
                 }
                 .into(),
             );
             menu.push(
-                ksni::menu::StandardItem {
+                StandardItem {
                     label: "Quit".into(),
+                    enabled: true,
                     activate: Box::new(|tray: &mut Self| tray.actions.quit()),
-                    ..Default::default()
                 }
                 .into(),
             );
             menu
+        }
+    }
+
+    struct TrayRunner {
+        tray: LinuxTray,
+        menu_snapshot: Vec<MenuItem<LinuxTray>>,
+    }
+
+    impl StatusNotifierBackend for TrayRunner {
+        fn id(&self) -> String {
+            self.tray.id()
+        }
+        fn title(&self) -> String {
+            self.tray.title()
+        }
+        fn icon_name(&self) -> String {
+            self.tray.icon_name()
+        }
+        fn icon_pixmap(&self) -> &[Pixmap] {
+            if !self.tray.icon.is_empty() {
+                return &self.tray.icon;
+            }
+            &EMBEDDED_ICONS
+        }
+        fn tool_tip(&self) -> (String, String) {
+            let tip = self.tray.tool_tip();
+            (tip.icon_name, tip.title)
+        }
+        fn activate(&mut self, x: i32, y: i32) {
+            self.tray.activate(x, y);
+        }
+        fn refresh_menu(&mut self) -> Vec<MenuEntry> {
+            self.menu_snapshot = self.tray.menu();
+            self.menu_snapshot
+                .iter()
+                .map(|MenuItem::Standard(item)| MenuEntry {
+                    label: item.label.clone(),
+                    enabled: item.enabled,
+                })
+                .collect()
+        }
+        fn activate_menu_item(&mut self, index: usize) {
+            let snapshot = std::mem::take(&mut self.menu_snapshot);
+            if let Some(MenuItem::Standard(item)) = snapshot.get(index)
+                && item.enabled
+            {
+                (item.activate)(&mut self.tray);
+            }
+            self.menu_snapshot = snapshot;
         }
     }
 
@@ -301,31 +376,21 @@ mod platform {
         status: StatusLine,
         stop: CancellationToken,
     ) -> JoinHandle<()> {
+        let Some(address) = tray_dbus::session_bus_address() else {
+            tracing::debug!("Desktop tray unavailable: no D-Bus session bus");
+            return tokio::spawn(async {});
+        };
         tokio::spawn(async move {
-            let icon = match embedded_icons() {
-                Ok(icons) => icons,
-                Err(error) => {
-                    tracing::debug!(%error, "Tray pixmap unavailable; using theme icon");
-                    Vec::new()
-                }
+            let runner = TrayRunner {
+                tray: LinuxTray {
+                    actions,
+                    status,
+                    icon: Vec::new(),
+                },
+                menu_snapshot: Vec::new(),
             };
-            let tray = LinuxTray {
-                actions,
-                status,
-                icon,
-            };
-            let result = tokio::select! {
-                biased;
-                _ = stop.cancelled() => return,
-                result = tray.spawn() => result,
-            };
-            match result {
-                Ok(handle) => {
-                    stop.cancelled().await;
-                    let _ =
-                        tokio::time::timeout(Duration::from_millis(900), handle.shutdown()).await;
-                }
-                Err(error) => tracing::debug!(%error, "Desktop tray unavailable"),
+            if let Err(error) = tray_dbus::run(address, runner, stop).await {
+                tracing::debug!(%error, "Desktop tray unavailable");
             }
         })
     }
@@ -341,23 +406,16 @@ mod platform {
         include_bytes!("../../../../assets/branding/icons/vosu-64.png"),
     ];
 
-    fn embedded_icons() -> Result<Vec<ksni::Icon>, Box<dyn std::error::Error>> {
+    fn embedded_icons() -> Result<Vec<Pixmap>, Box<dyn std::error::Error>> {
         ICONS.into_iter().map(decode_icon).collect()
     }
 
-    fn decode_icon(png: &[u8]) -> Result<ksni::Icon, Box<dyn std::error::Error>> {
-        let mut decoder = png::Decoder::new(Cursor::new(png));
-        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-        let mut reader = decoder.read_info()?;
-        let mut bytes = vec![0; reader.output_buffer_size().ok_or("PNG too large")?];
-        let info = reader.next_frame(&mut bytes)?;
-        if info.color_type != png::ColorType::Rgba {
-            return Err("Expected RGBA branding icon".into());
-        }
-        Ok(ksni::Icon {
-            width: i32::try_from(info.width)?,
-            height: i32::try_from(info.height)?,
-            data: rgba_to_argb(&bytes[..info.buffer_size()]),
+    fn decode_icon(png: &[u8]) -> Result<Pixmap, Box<dyn std::error::Error>> {
+        let decoded = decode_rgba_png(png)?;
+        Ok(Pixmap {
+            width: i32::try_from(decoded.width)?,
+            height: i32::try_from(decoded.height)?,
+            data: rgba_to_argb(&decoded.rgba),
         })
     }
 
@@ -371,6 +429,8 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use sha2::{Digest, Sha256};
+
         #[test]
         fn embedded_pixmaps_have_sni_shape() {
             let icons = embedded_icons().unwrap();
@@ -381,6 +441,19 @@ mod platform {
             );
             for icon in &icons {
                 assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
+            }
+            const EXPECTED_SHA256: [&str; 6] = [
+                "17fb8dddd1e227fbe02c205ba480885507df744dea6d23b2c688287063b0286c",
+                "676a0d1ba44046637bb9f07e6634e22f5876458cb3656d20a8b3ec67037bd878",
+                "63ab9f2b46fd26a5b629c4ae113241c74b9415e7748ec1b3b7e7905c2a42091b",
+                "d1f8da455122b5c803879143ae854c0b2bce2e554e5445aef9fee18b634e4431",
+                "74f2143a67a49d0198ce59769da822dd7fa250218796fc8fdd64a04a58ed9f4a",
+                "0344042d141a52c5da70186da3a72f77ada2288f795476d8d8681575408e4897",
+            ];
+            for (icon, expected) in icons.iter().zip(EXPECTED_SHA256) {
+                let digest = Sha256::digest(&icon.data);
+                let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                assert_eq!(hex, expected);
             }
         }
         #[test]
@@ -402,46 +475,33 @@ mod platform {
             };
             assert_eq!(tray.tool_tip().title, "vosu — http://127.0.0.1:24051");
             let menu = tray.menu();
-            if let ksni::MenuItem::Standard(item) = &menu[0] {
-                assert_eq!(item.label, "Open dashboard");
-                (item.activate)(&mut tray);
-                (item.activate)(&mut tray);
-            } else {
-                panic!("Expected Open dashboard");
-            }
+            let MenuItem::Standard(item) = &menu[0];
+            assert_eq!(item.label, "Open dashboard");
+            (item.activate)(&mut tray);
+            (item.activate)(&mut tray);
             assert_eq!(receiver.try_recv().unwrap(), OpenRequest::Dashboard);
             assert!(receiver.try_recv().is_err());
-            if let ksni::MenuItem::Standard(item) = &menu[1] {
-                assert_eq!(item.label, "Open overlays folder");
-                (item.activate)(&mut tray);
-                (item.activate)(&mut tray);
-            } else {
-                panic!("Expected Open overlays folder");
-            }
+            let MenuItem::Standard(item) = &menu[1];
+            assert_eq!(item.label, "Open overlays folder");
+            (item.activate)(&mut tray);
+            (item.activate)(&mut tray);
             assert_eq!(receiver.try_recv().unwrap(), OpenRequest::OverlaysFolder);
             assert!(receiver.try_recv().is_err());
-            if let ksni::MenuItem::Standard(item) = &menu[2] {
-                assert_eq!(item.label, "Open config folder");
-                (item.activate)(&mut tray);
-                (item.activate)(&mut tray);
-            } else {
-                panic!("Expected Open config folder");
-            }
+            let MenuItem::Standard(item) = &menu[2];
+            assert_eq!(item.label, "Open config folder");
+            (item.activate)(&mut tray);
+            (item.activate)(&mut tray);
             assert_eq!(receiver.try_recv().unwrap(), OpenRequest::ConfigFolder);
             assert!(receiver.try_recv().is_err());
-            if let ksni::MenuItem::Standard(item) = &menu[3] {
-                assert_eq!(item.label, "Show logs");
-                (item.activate)(&mut tray);
-                (item.activate)(&mut tray);
-            } else {
-                panic!("Expected Show logs");
-            }
+            let MenuItem::Standard(item) = &menu[3];
+            assert_eq!(item.label, "Show logs");
+            (item.activate)(&mut tray);
+            (item.activate)(&mut tray);
             assert_eq!(receiver.try_recv().unwrap(), OpenRequest::Logs);
             assert!(receiver.try_recv().is_err());
-            if let ksni::MenuItem::Standard(item) = &menu[4] {
-                assert_eq!(item.label, "Quit");
-                (item.activate)(&mut tray);
-            }
+            let MenuItem::Standard(item) = &menu[4];
+            assert_eq!(item.label, "Quit");
+            (item.activate)(&mut tray);
             assert!(quit.is_cancelled());
         }
         #[test]
@@ -460,10 +520,7 @@ mod platform {
             let menu = tray.menu();
             let labels: Vec<_> = menu
                 .iter()
-                .map(|item| match item {
-                    ksni::MenuItem::Standard(item) => item.label.as_str(),
-                    _ => panic!("Expected standard items"),
-                })
+                .map(|MenuItem::Standard(item)| item.label.as_str())
                 .collect();
             assert_eq!(
                 labels,
@@ -477,21 +534,17 @@ mod platform {
             // Clicking the icon itself opens nothing either.
             tray.activate(0, 0);
             assert!(receiver.try_recv().is_err());
-            if let ksni::MenuItem::Standard(item) = &menu[0] {
-                (item.activate)(&mut tray);
-            }
+            let MenuItem::Standard(item) = &menu[0];
+            (item.activate)(&mut tray);
             assert_eq!(receiver.try_recv().unwrap(), OpenRequest::OverlaysFolder);
-            if let ksni::MenuItem::Standard(item) = &menu[1] {
-                (item.activate)(&mut tray);
-            }
+            let MenuItem::Standard(item) = &menu[1];
+            (item.activate)(&mut tray);
             assert_eq!(receiver.try_recv().unwrap(), OpenRequest::ConfigFolder);
-            if let ksni::MenuItem::Standard(item) = &menu[2] {
-                (item.activate)(&mut tray);
-            }
+            let MenuItem::Standard(item) = &menu[2];
+            (item.activate)(&mut tray);
             assert_eq!(receiver.try_recv().unwrap(), OpenRequest::Logs);
-            if let ksni::MenuItem::Standard(item) = &menu[3] {
-                (item.activate)(&mut tray);
-            }
+            let MenuItem::Standard(item) = &menu[3];
+            (item.activate)(&mut tray);
             assert!(quit.is_cancelled());
         }
         #[test]
@@ -508,13 +561,9 @@ mod platform {
             };
             assert_eq!(tray.tool_tip().title, SETUP_NEEDED_STATUS);
             let menu = tray.menu();
-            match &menu[0] {
-                ksni::MenuItem::Standard(item) => {
-                    assert_eq!(item.label, SETUP_NEEDED_STATUS);
-                    assert!(!item.enabled);
-                }
-                _ => panic!("Expected disabled status item"),
-            }
+            let MenuItem::Standard(item) = &menu[0];
+            assert_eq!(item.label, SETUP_NEEDED_STATUS);
+            assert!(!item.enabled);
         }
     }
 }

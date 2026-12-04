@@ -4,7 +4,13 @@ mod handoff;
 #[cfg(any(target_os = "linux", windows))]
 pub mod login;
 pub mod tray;
+#[cfg(target_os = "linux")]
+mod tray_dbus;
+#[cfg(target_os = "linux")]
+mod tray_dbus_wire;
 pub mod tray_logs;
+#[cfg(target_os = "linux")]
+mod tray_png;
 
 pub use handoff::{dashboard_url, existing_dashboard, existing_overlay_instance};
 
