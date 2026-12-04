@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     CommHints, MAX_PENDING_EVENTS, ProcessCommFilter, ProcessEvent, ProcessEventKind,
-    ProcessEventLoop, ProcessEventPoll,
+    ProcessEventLoop, ProcessEventPoll, WakeFd,
 };
 
 const CN_IDX_PROC: u32 = 1;
@@ -16,7 +16,7 @@ const PROC_EVENT_EXEC: u32 = 0x0000_0002;
 const PROC_EVENT_COMM: u32 = 0x0000_0200;
 const PROC_EVENT_EXIT: u32 = 0x8000_0000;
 const FILTERED_EVENTS: u32 = PROC_EVENT_EXEC | PROC_EVENT_COMM | PROC_EVENT_EXIT;
-const RECEIVE_BUFFER_SIZE: usize = 64 * 1024;
+const RECEIVE_BUFFER_SIZE: usize = 4096;
 const MAX_RECEIVES_PER_POLL: usize = 64;
 const NETLINK_HEADER_LEN: usize = 16;
 const CONNECTOR_HEADER_LEN: usize = 20;
@@ -31,6 +31,7 @@ const ACK_TIMEOUT: Duration = Duration::from_secs(1);
 
 struct CnProcEventLoop {
     socket: OwnedFd,
+    wake_fd: Arc<WakeFd>,
     receive_buffer: Box<[u8]>,
     comm_hints: Arc<Mutex<CommHints>>,
 }
@@ -83,6 +84,7 @@ impl ProcessCommFilter for CnProcCommFilter {
 
 pub(super) fn open(
     comm_hints: &CommHints,
+    wake_fd: Arc<WakeFd>,
 ) -> io::Result<(Box<dyn ProcessEventLoop>, Arc<dyn ProcessCommFilter>)> {
     let raw_fd = unsafe {
         // SAFETY: socket has no pointer arguments. A successful descriptor is immediately owned.
@@ -126,6 +128,7 @@ pub(super) fn open(
     // Establish the backwards-compatible all-events subscription first. Kernels that support
     // proc_input then replace its filter in-place; older kernels ignore the longer update while
     // retaining this subscription.
+    let mut receive_buffer = vec![0; RECEIVE_BUFFER_SIZE].into_boxed_slice();
     send_subscription(
         socket.as_raw_fd(),
         PROC_CN_MCAST_LISTEN,
@@ -133,7 +136,7 @@ pub(super) fn open(
         LISTEN_SEQUENCE,
     )?;
     let cleanup = SubscriptionCleanup::new(socket.as_raw_fd());
-    receive_subscription_ack(socket.as_raw_fd())?;
+    receive_subscription_ack(socket.as_raw_fd(), &mut receive_buffer)?;
     send_subscription(
         socket.as_raw_fd(),
         PROC_CN_MCAST_LISTEN,
@@ -149,7 +152,8 @@ pub(super) fn open(
     Ok((
         Box::new(CnProcEventLoop {
             socket,
-            receive_buffer: vec![0; RECEIVE_BUFFER_SIZE].into_boxed_slice(),
+            wake_fd,
+            receive_buffer,
             comm_hints,
         }),
         comm_filter,
@@ -157,22 +161,40 @@ pub(super) fn open(
 }
 
 impl ProcessEventLoop for CnProcEventLoop {
+    fn supports_cancel_wake(&self) -> bool {
+        true
+    }
+
     fn poll(
         &mut self,
-        timeout: Duration,
+        timeout: Option<Duration>,
         events: &mut Vec<ProcessEvent>,
     ) -> io::Result<ProcessEventPoll> {
-        let deadline = Instant::now().checked_add(timeout);
+        let deadline = timeout.and_then(|limit| Instant::now().checked_add(limit));
         loop {
-            let mut descriptor = libc::pollfd {
-                fd: self.socket.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
+            let mut descriptors = [
+                libc::pollfd {
+                    fd: self.socket.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: self.wake_fd.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let wait_ms = match timeout {
+                Some(limit) => remaining_millis(limit, deadline),
+                None => -1,
             };
-            let wait_ms = remaining_millis(timeout, deadline);
             let result = unsafe {
-                // SAFETY: descriptor points to one initialized pollfd for the duration of poll.
-                libc::poll(&raw mut descriptor, 1, wait_ms)
+                // SAFETY: descriptors points to two initialized pollfd entries for the duration of poll.
+                libc::poll(
+                    descriptors.as_mut_ptr(),
+                    descriptors.len() as libc::nfds_t,
+                    wait_ms,
+                )
             };
             if result == 0 {
                 return Ok(ProcessEventPoll::default());
@@ -187,13 +209,22 @@ impl ProcessEventLoop for CnProcEventLoop {
                 }
                 return Err(error);
             }
-            if descriptor.revents & (libc::POLLHUP | libc::POLLNVAL) != 0 {
+            if descriptors[1].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
                 return Err(io::Error::other(format!(
-                    "CN_PROC netlink poll failed with revents {:#x}",
-                    descriptor.revents
+                    "CN_PROC wake descriptor poll failed with revents {:#x}",
+                    descriptors[1].revents
                 )));
             }
-            if descriptor.revents & (libc::POLLIN | libc::POLLERR) != 0 {
+            if descriptors[1].revents & libc::POLLIN != 0 {
+                return Ok(ProcessEventPoll::default());
+            }
+            if descriptors[0].revents & (libc::POLLHUP | libc::POLLNVAL) != 0 {
+                return Err(io::Error::other(format!(
+                    "CN_PROC netlink poll failed with revents {:#x}",
+                    descriptors[0].revents
+                )));
+            }
+            if descriptors[0].revents & (libc::POLLIN | libc::POLLERR) != 0 {
                 let comm_hints = self
                     .comm_hints
                     .lock()
@@ -204,7 +235,7 @@ impl ProcessEventLoop for CnProcEventLoop {
                     events,
                     &comm_hints,
                 )?;
-                if descriptor.revents & libc::POLLERR != 0 {
+                if descriptors[0].revents & libc::POLLERR != 0 {
                     outcome.needs_reconcile = true;
                 }
                 return Ok(outcome);
@@ -324,9 +355,8 @@ fn retry_interrupted(mut operation: impl FnMut() -> io::Result<()>) -> io::Resul
     }
 }
 
-fn receive_subscription_ack(fd: libc::c_int) -> io::Result<()> {
+fn receive_subscription_ack(fd: libc::c_int, buffer: &mut [u8]) -> io::Result<()> {
     let deadline = Instant::now().checked_add(ACK_TIMEOUT);
-    let mut buffer = [0_u8; RECEIVE_BUFFER_SIZE];
     loop {
         let mut descriptor = libc::pollfd {
             fd,

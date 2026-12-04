@@ -45,6 +45,7 @@ fn events_with_tracking_control(
         tracking_control: Some(tracking_control),
         comm_filter: Arc::new(NoopCommFilter),
         cancel: Arc::new(AtomicBool::new(false)),
+        wake_fd: None,
         task: None,
     }
 }
@@ -300,6 +301,7 @@ fn events_with_comm_filter(comm_filter: Arc<dyn ProcessCommFilter>) -> LinuxProc
         tracking_control: None,
         comm_filter,
         cancel: Arc::new(AtomicBool::new(false)),
+        wake_fd: None,
         task: None,
     }
 }
@@ -704,4 +706,27 @@ fn length_slots_widen_narrow_sequence_stays_a_superset_during_transition() {
     // already carry it before the diff adds its comm_hints entry.
     assert_ne!(union_slots[1], 0);
     assert_eq!(old_slots[1], 0);
+}
+
+#[test]
+fn wake_fd_signals_poll_immediately() {
+    let wake = WakeFd::new().unwrap();
+    let mut descriptor = libc::pollfd {
+        fd: wake.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let before = unsafe {
+        // SAFETY: descriptor points to one initialized pollfd for the duration of poll.
+        libc::poll(&raw mut descriptor, 1, 0)
+    };
+    assert_eq!(before, 0);
+
+    wake.wake();
+    let after = unsafe {
+        // SAFETY: descriptor points to one initialized pollfd for the duration of poll.
+        libc::poll(&raw mut descriptor, 1, 1000)
+    };
+    assert_eq!(after, 1);
+    assert_ne!(descriptor.revents & libc::POLLIN, 0);
 }

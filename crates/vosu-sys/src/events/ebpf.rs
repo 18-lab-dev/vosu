@@ -13,15 +13,19 @@ use libbpf_rs::{
 };
 
 use super::{
-    CommHintMapOps, CommHints, MAX_COMM_HINT_LEN, MAX_PENDING_EVENTS, Pid, ProcessCommFilter,
-    ProcessEvent, ProcessEventKind, ProcessEventLoop, ProcessEventPoll, ProcessTrackingControl,
-    diff_comm_hints,
+    CommHintMapOps, CommHints, EVENT_POLL_TIMEOUT, MAX_COMM_HINT_LEN, MAX_PENDING_EVENTS, Pid,
+    ProcessCommFilter, ProcessEvent, ProcessEventKind, ProcessEventLoop, ProcessEventPoll,
+    ProcessTrackingControl, diff_comm_hints,
 };
 
 const BPF_OBJECT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/process_events.bpf.o"));
 const DROPPED_KEY: [u8; 4] = 0_u32.to_ne_bytes();
 // Linux reserves this namespace inode as PROC_PID_INIT_INO.
 const INITIAL_PID_NAMESPACE_INODE: u64 = 0xEFFF_FFFC;
+// Linux UAPI capability bit positions required for BPF_PROG_TYPE_RAW_TRACEPOINT.
+const CAP_SYS_ADMIN_BIT: u32 = 21;
+const CAP_PERFMON_BIT: u32 = 38;
+const CAP_BPF_BIT: u32 = 39;
 
 // `{len: u8, bytes: [u8; MAX_COMM_HINT_LEN]}`, matching `struct comm_hint_key`
 // in `bpf/process_events.bpf.c`: trailing bytes past `len` stay zero.
@@ -229,10 +233,12 @@ struct EbpfProcessEvents {
 impl ProcessEventLoop for EbpfProcessEvents {
     fn poll(
         &mut self,
-        timeout: Duration,
+        timeout: Option<Duration>,
         events: &mut Vec<ProcessEvent>,
     ) -> io::Result<ProcessEventPoll> {
-        let mut timeout = timeout.min(Duration::from_millis(i32::MAX as u64));
+        let mut timeout = timeout
+            .unwrap_or(EVENT_POLL_TIMEOUT)
+            .min(Duration::from_millis(i32::MAX as u64));
         let started = Instant::now();
         let result = loop {
             let result = self.ring.poll_raw(timeout);
@@ -433,7 +439,31 @@ fn ensure_initial_pid_namespace() -> io::Result<()> {
         ));
     }
 
+    if let Some(effective_caps) = parse_cap_eff(&status)
+        && !has_ebpf_capabilities(effective_caps)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "eBPF process events require CAP_BPF and CAP_PERFMON (or CAP_SYS_ADMIN)",
+        ));
+    }
+
     Ok(())
+}
+
+fn parse_cap_eff(status: &str) -> Option<u64> {
+    let cap_eff = status
+        .lines()
+        .find_map(|line| line.strip_prefix("CapEff:"))?
+        .trim();
+    u64::from_str_radix(cap_eff, 16).ok()
+}
+
+fn has_ebpf_capabilities(effective_caps: u64) -> bool {
+    let has_sys_admin = effective_caps & (1_u64 << CAP_SYS_ADMIN_BIT) != 0;
+    let has_bpf = effective_caps & (1_u64 << CAP_BPF_BIT) != 0;
+    let has_perfmon = effective_caps & (1_u64 << CAP_PERFMON_BIT) != 0;
+    has_sys_admin || (has_bpf && has_perfmon)
 }
 
 fn is_initial_pid_namespace(current: NamespaceIdentity, nspid_depth: usize) -> bool {
@@ -618,5 +648,23 @@ mod tests {
         assert!(is_initial_pid_namespace(initial, 1));
         assert!(!is_initial_pid_namespace(initial, 2));
         assert!(!is_initial_pid_namespace(child, 1));
+    }
+
+    #[test]
+    fn cap_eff_check_requires_sys_admin_or_bpf_and_perfmon() {
+        assert_eq!(
+            parse_cap_eff("Name:\tvosu\nCapEff:\t0000000000000000\n"),
+            Some(0)
+        );
+        assert_eq!(parse_cap_eff("Name:\tvosu\n"), None);
+        assert_eq!(parse_cap_eff("CapEff:\tnot-hex\n"), None);
+
+        assert!(!has_ebpf_capabilities(0));
+        assert!(!has_ebpf_capabilities(1_u64 << CAP_BPF_BIT));
+        assert!(!has_ebpf_capabilities(1_u64 << CAP_PERFMON_BIT));
+        assert!(has_ebpf_capabilities(
+            (1_u64 << CAP_BPF_BIT) | (1_u64 << CAP_PERFMON_BIT)
+        ));
+        assert!(has_ebpf_capabilities(1_u64 << CAP_SYS_ADMIN_BIT));
     }
 }

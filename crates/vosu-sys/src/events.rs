@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -38,11 +39,59 @@ pub(super) struct ProcessEventPoll {
     pub needs_reconcile: bool,
 }
 
+pub(super) struct WakeFd(OwnedFd);
+
+impl WakeFd {
+    fn new() -> io::Result<Self> {
+        let raw_fd = unsafe {
+            // SAFETY: eventfd has no pointer arguments; a non-negative descriptor is immediately owned.
+            libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC)
+        };
+        if raw_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = unsafe {
+            // SAFETY: raw_fd was just returned by eventfd and has not been transferred elsewhere.
+            OwnedFd::from_raw_fd(raw_fd)
+        };
+        Ok(Self(fd))
+    }
+
+    pub(super) fn as_raw_fd(&self) -> libc::c_int {
+        self.0.as_raw_fd()
+    }
+
+    fn wake(&self) {
+        let value: u64 = 1;
+        loop {
+            let written = unsafe {
+                // SAFETY: value is an initialized 8-byte integer borrowed only for this write call.
+                libc::write(
+                    self.0.as_raw_fd(),
+                    (&raw const value).cast(),
+                    std::mem::size_of::<u64>(),
+                )
+            };
+            if written >= 0 {
+                return;
+            }
+            if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                return;
+            }
+        }
+    }
+}
+
 pub(super) trait ProcessEventLoop: Send {
+    /// Whether `poll` monitors a shutdown wake descriptor and can block without a periodic timeout.
+    fn supports_cancel_wake(&self) -> bool {
+        false
+    }
+
     /// Appends process lifecycle deltas and reports source loss.
     fn poll(
         &mut self,
-        timeout: Duration,
+        timeout: Option<Duration>,
         events: &mut Vec<ProcessEvent>,
     ) -> io::Result<ProcessEventPoll>;
 }
@@ -411,6 +460,7 @@ pub struct LinuxProcessEvents {
     tracking_control: Option<Arc<dyn ProcessTrackingControl>>,
     comm_filter: Arc<dyn ProcessCommFilter>,
     cancel: Arc<AtomicBool>,
+    wake_fd: Option<Arc<WakeFd>>,
     task: Option<JoinHandle<()>>,
 }
 
@@ -460,15 +510,17 @@ impl LinuxProcessEvents {
             Box<dyn ProcessEventLoop>,
             Option<Arc<dyn ProcessTrackingControl>>,
             Arc<dyn ProcessCommFilter>,
+            Option<Arc<WakeFd>>,
         );
-        let (mode, backend, tracking_control, comm_filter): OpenedBackend = match mode {
+        let (mode, backend, tracking_control, comm_filter, wake_fd): OpenedBackend = match mode {
             ProcessEventMode::CnProc => {
-                let (backend, comm_filter) = cn_proc::open(comm_hints)?;
-                (mode, backend, None, comm_filter)
+                let wake_fd = Arc::new(WakeFd::new()?);
+                let (backend, comm_filter) = cn_proc::open(comm_hints, Arc::clone(&wake_fd))?;
+                (mode, backend, None, comm_filter, Some(wake_fd))
             }
             ProcessEventMode::Ebpf => {
                 let (backend, tracking_control, comm_filter) = ebpf::open(comm_hints)?;
-                (mode, backend, Some(tracking_control), comm_filter)
+                (mode, backend, Some(tracking_control), comm_filter, None)
             }
             ProcessEventMode::Auto => match ebpf::open(comm_hints) {
                 Ok((backend, tracking_control, comm_filter)) => (
@@ -476,17 +528,25 @@ impl LinuxProcessEvents {
                     backend,
                     Some(tracking_control),
                     comm_filter,
+                    None,
                 ),
-                Err(ebpf_error) => match cn_proc::open(comm_hints) {
-                    Ok((backend, comm_filter)) => {
-                        (ProcessEventMode::CnProc, backend, None, comm_filter)
+                Err(ebpf_error) => {
+                    let wake_fd = Arc::new(WakeFd::new()?);
+                    match cn_proc::open(comm_hints, Arc::clone(&wake_fd)) {
+                        Ok((backend, comm_filter)) => (
+                            ProcessEventMode::CnProc,
+                            backend,
+                            None,
+                            comm_filter,
+                            Some(wake_fd),
+                        ),
+                        Err(cn_error) => {
+                            return Err(io::Error::other(format!(
+                                "eBPF unavailable ({ebpf_error}); proc connector unavailable ({cn_error})"
+                            )));
+                        }
                     }
-                    Err(cn_error) => {
-                        return Err(io::Error::other(format!(
-                            "eBPF unavailable ({ebpf_error}); proc connector unavailable ({cn_error})"
-                        )));
-                    }
-                },
+                }
             },
         };
 
@@ -510,9 +570,10 @@ impl LinuxProcessEvents {
             .spawn(move || {
                 let mut backend = backend;
                 let mut events = Vec::with_capacity(MAX_PENDING_EVENTS);
+                let poll_timeout = (!backend.supports_cancel_wake()).then_some(EVENT_POLL_TIMEOUT);
                 while !loop_cancel.load(Ordering::Acquire) {
                     events.clear();
-                    match backend.poll(EVENT_POLL_TIMEOUT, &mut events) {
+                    match backend.poll(poll_timeout, &mut events) {
                         Ok(poll) => {
                             if poll.observed != 0 {
                                 loop_event_count.fetch_add(poll.observed, Ordering::Relaxed);
@@ -571,6 +632,7 @@ impl LinuxProcessEvents {
             tracking_control,
             comm_filter,
             cancel,
+            wake_fd,
             task: Some(task),
         })
     }
@@ -661,6 +723,9 @@ impl LinuxProcessEvents {
 impl Drop for LinuxProcessEvents {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        if let Some(wake_fd) = &self.wake_fd {
+            wake_fd.wake();
+        }
         if let Some(task) = self.task.take()
             && task.join().is_err()
         {
@@ -785,6 +850,7 @@ pub mod test_support {
             tracking_control: None,
             comm_filter,
             cancel: Arc::new(AtomicBool::new(false)),
+            wake_fd: None,
             task: None,
         }
     }
@@ -809,6 +875,7 @@ pub mod test_support {
             tracking_control: Some(tracking_control),
             comm_filter: Arc::new(NoopCommFilter),
             cancel: Arc::new(AtomicBool::new(false)),
+            wake_fd: None,
             task: None,
         }
     }
@@ -833,6 +900,7 @@ pub mod test_support {
             tracking_control: None,
             comm_filter: Arc::new(NoopCommFilter),
             cancel: Arc::new(AtomicBool::new(false)),
+            wake_fd: None,
             task: None,
         }
     }
