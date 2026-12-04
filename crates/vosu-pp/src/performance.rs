@@ -82,7 +82,7 @@ impl LiveLazerEngine {
             (
                 map.state.performance_state(),
                 difficulty,
-                Cow::Borrowed(&map.state.playable),
+                Cow::Borrowed(map.state.playable.as_ref()),
             )
         } else {
             configured(map, config)?

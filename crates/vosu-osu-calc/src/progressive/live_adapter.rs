@@ -250,3 +250,61 @@ impl ProgressiveBeatmap for LiveProgressiveBeatmap {
             .map_err(Into::into)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use vosu_pp::{DifficultyConfig, LiveLazerEngine, ModValue, StructuredMod};
+
+    #[test]
+    fn gradual_rewind_retains_its_graph_but_scores_with_latest_mods() {
+        let engine = LiveLazerEngine;
+        let mut map = engine
+            .parse_str(concat!(
+                "osu file format v14\n[General]\nMode:0\n",
+                "[Difficulty]\nOverallDifficulty:6\nApproachRate:7\n",
+                "[TimingPoints]\n0,500,4,2,1,70,1,0\n",
+                "[HitObjects]\n",
+                "64,192,100,1,0\n256,192,200,1,0\n448,192,300,1,0\n64,192,400,1,0\n",
+            ))
+            .unwrap();
+        let unmodded = map.clone();
+        let defaults = DifficultyConfig::default();
+        let mut gradual = engine.gradual_difficulty(&map, &defaults).unwrap();
+        assert_eq!(gradual.skip(3), 3);
+        let retained = gradual.create_difficulty_attrs().unwrap();
+        let mut score = gradual.create_progressive_score(1.0).unwrap();
+        score.max_combo = retained.max_combo;
+        let before = gradual.performance_from_score(score).unwrap();
+
+        engine
+            .apply_mods(
+                &mut map,
+                &[StructuredMod {
+                    acronym: "DA".into(),
+                    settings: [("overallDifficulty".into(), ModValue::Number(9.0))].into(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(engine.beatmap_difficulty(&map).overall_difficulty, 9.0);
+        assert_eq!(engine.beatmap_difficulty(&unmodded).overall_difficulty, 6.0);
+
+        gradual.rewind();
+        assert_eq!(gradual.skip(3), 3);
+        assert_eq!(gradual.create_difficulty_attrs().unwrap(), retained);
+        let prefix = DifficultyConfig {
+            passed_objects: Some(3),
+            ..defaults
+        };
+        let after = gradual.performance_from_score(score).unwrap();
+        assert_eq!(
+            after,
+            engine
+                .performance_data_from_attrs(&map, &prefix, &retained, score)
+                .unwrap()
+        );
+        assert_ne!(after, before);
+
+        engine.apply_mods(&mut map, &[]).unwrap();
+        assert_eq!(gradual.performance_from_score(score).unwrap(), before);
+    }
+}

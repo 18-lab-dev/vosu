@@ -4,12 +4,13 @@ use crate::{
     accuracy_with_score_totals, configured_difficulty,
 };
 use rosu_pp::any::{DifficultyAttributes, PerformanceAttributes};
+use std::borrow::Cow;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 pub struct GradualDifficulty {
     shared: Arc<RwLock<BeatmapState>>,
     config: DifficultyConfig,
     core: rosu_pp::GradualDifficulty,
-    core_map: rosu_pp::Beatmap,
+    core_map: Arc<rosu_pp::Beatmap>,
     core_difficulty: rosu_pp::Difficulty,
     processed: usize,
     current: Option<DifficultyAttributes>,
@@ -207,7 +208,10 @@ impl LiveLazerEngine {
             shared: Arc::clone(&map.shared),
             config: config.clone(),
             core,
-            core_map: core_map.into_owned(),
+            core_map: match core_map {
+                Cow::Borrowed(_) => Arc::clone(&map.state.playable),
+                Cow::Owned(map) => Arc::new(map),
+            },
             core_difficulty,
             processed: 0,
             current: None,

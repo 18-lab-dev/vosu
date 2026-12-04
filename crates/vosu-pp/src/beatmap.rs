@@ -14,10 +14,10 @@ use std::sync::{Arc, RwLock};
 
 #[derive(Debug, Clone)]
 pub(crate) struct BeatmapState {
-    // Retained source maps are immutable across cloned handles and transformations.
+    // Clones and gradual snapshots retain immutable graphs; mods replace playable.
     pub original: Arc<Beatmap>,
     pub base: Arc<Beatmap>,
-    pub playable: Beatmap,
+    pub playable: Arc<Beatmap>,
     pub mode: Ruleset,
     pub mods: Vec<StructuredMod>,
     pub game_mods: GameMods,
@@ -223,7 +223,7 @@ impl LiveLazerEngine {
         let base = Arc::new(base);
         Ok(ParsedBeatmap::from_state(BeatmapState {
             original: map.state.original.clone(),
-            playable: base.as_ref().clone(),
+            playable: Arc::clone(&base),
             base,
             mode,
             mods: Vec::new(),
@@ -233,8 +233,13 @@ impl LiveLazerEngine {
 
     pub fn apply_mods(&self, map: &mut ParsedBeatmap, mods: &[StructuredMod]) -> Result<(), Error> {
         let resolved = resolve_random_seeds(mods);
-        let mut playable = map.state.base.as_ref().clone();
-        apply_mods_to_map(&mut playable, map.state.mode, &resolved);
+        let playable = if resolved.is_empty() {
+            Arc::clone(&map.state.base)
+        } else {
+            let mut playable = map.state.base.as_ref().clone();
+            apply_mods_to_map(&mut playable, map.state.mode, &resolved);
+            Arc::new(playable)
+        };
 
         let typed_input: Vec<_> = resolved
             .iter()
@@ -318,11 +323,11 @@ fn convert_map(
 
 fn parsed(map: Beatmap) -> ParsedBeatmap {
     let mode = ruleset(map.mode);
-    let original = Arc::new(map.clone());
+    let original = Arc::new(map);
     ParsedBeatmap::from_state(BeatmapState {
         original: Arc::clone(&original),
-        base: original,
-        playable: map,
+        base: Arc::clone(&original),
+        playable: original,
         mode,
         mods: Vec::new(),
         game_mods: GameMods::default(),
