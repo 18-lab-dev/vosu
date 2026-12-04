@@ -4,6 +4,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::NetworkError;
 
+#[cfg(target_os = "linux")]
+const SCAN_CHUNK: usize = 256 * 1024;
+#[cfg(not(target_os = "linux"))]
 const SCAN_CHUNK: usize = 128 * 1024;
 const SCAN_PAD: usize = 64;
 const MAX_EOCD_CANDIDATES: usize = 100_000;
@@ -592,5 +595,28 @@ mod tests {
         for &(name, scanner) in &scanners {
             assert_eq!(scanner(&multi), Some(17), "{name} multi");
         }
+    }
+
+    #[test]
+    fn zip64_preflight_handles_chunk_boundaries_and_nonzero_cursor() {
+        let mut payload = vec![0xaa; SCAN_CHUNK - 2];
+        let eocd_pos = payload.len();
+        let mut eocd = [0u8; 22];
+        eocd[..4].copy_from_slice(b"PK\x05\x06");
+        eocd[8..10].copy_from_slice(&7u16.to_le_bytes());
+        eocd[10..12].copy_from_slice(&7u16.to_le_bytes());
+        payload.extend_from_slice(&eocd);
+        // Place a decoy (0x05, 0x06) right before the boundary.
+        payload[eocd_pos - 16] = 0x05;
+        payload[eocd_pos - 15] = 0x06;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), &payload).unwrap();
+        let mut handle = file.reopen().unwrap();
+        handle.seek(SeekFrom::Start(123)).unwrap();
+        assert_eq!(
+            preflight_zip_entries(&mut handle, 10, &CancellationToken::new()).unwrap(),
+            7
+        );
+        assert_eq!(handle.stream_position().unwrap(), 0);
     }
 }

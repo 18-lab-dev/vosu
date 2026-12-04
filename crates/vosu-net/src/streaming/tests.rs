@@ -917,13 +917,18 @@ fn preflight_handles_chunk_boundaries_decoys_and_nonzero_cursor() {
         Err(NetworkError::UnsafeZip(message)) if message == "entry limit exceeded"
     ));
 
-    // Also verify 128 KiB scan-chunk boundary alignments.
+    // Also verify 128 KiB and 256 KiB scan-chunk boundary alignments.
     for target_eocd_offset in [
         131_072 - 3,
         131_072 - 2,
         131_072 - 1,
         131_072 - 10,
         131_072 + 5,
+        262_144 - 3,
+        262_144 - 2,
+        262_144 - 1,
+        262_144 - 10,
+        262_144 + 5,
     ] {
         let body_len = target_eocd_offset - overhead;
         let mut body = vec![0xaa; body_len];
