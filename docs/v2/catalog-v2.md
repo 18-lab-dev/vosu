@@ -1708,8 +1708,10 @@ digest is unchanged.
 ### Dashboard dependencies
 
 `GET /api/plugins` and `GET /api/tools[/<id>]` include a `dependencies`
-array on each installed package. The dashboard overlay details response
-(`GET /api/counters/details/<folder>`) includes the same array. Installed
+array on each listed package. This does not change which plugins the roster
+lists: an installed provider can appear as disabled in a consumer's
+dependencies without gaining a plugin row. The dashboard overlay details
+response (`GET /api/counters/details/<folder>`) includes the same array. Installed
 overlay search cards carry it as JSON in `data-dependencies`; their
 `data-overlay-package` is the manifest id, not the folder name.
 

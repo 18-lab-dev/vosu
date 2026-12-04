@@ -542,27 +542,25 @@ export function mountPlugins({
     const showRawId = displayName !== record.id;
     const runtime = process?.runtime ?? record.runtime;
     const version = process?.version || record.version;
-    // A manifest-only record has dependency metadata but no loaded runtime.
-    const managed = process?.runtime !== undefined;
-    const processState = managed && shownState(process);
-    const stateKey = pending ? 'pending_restart' : (processState || load?.status || 'installed');
+    const processState = process && shownState(process);
+    const stateKey = pending ? 'pending_restart' : (processState ?? load?.status ?? 'installed');
     const shown = pending
       ? { label: 'Revocation pending restart', dot: 'warn' }
       : (STATES[processState] ?? LOADS[load?.status] ?? { label: 'Installed', dot: 'idle' });
     const trust = record.fixture ? 'Official fixture' : record.official ? 'Official source'
       : !source ? 'Source removed'
         : source.trusted ? 'Trusted source' : 'Untrusted source';
-    const approval = !managed && runtime === 'process' ? (record.approved ? 'Approved' : 'Not approved') : null;
+    const approval = !process && runtime === 'process' ? (record.approved ? 'Approved' : 'Not approved') : null;
     const meta = [showRawId ? null : record.id, RUNTIME[runtime], trust, approval,
       record.installed_for === 'dependency' ? 'Dependency' : null].filter(Boolean).join(' · ');
-    const plan = managed ? actions(process, { catalog: true }) : { primary: null, items: [] };
+    const plan = process ? actions(process, { catalog: true }) : { primary: null, items: [] };
     // When `/api/plugins` omits a loaded in-process catalog plugin (pre-v2
     // handoff), fall back only when `load_reports` confirms it loaded and
     // `has_settings` was not explicitly false.
-    if (!managed && load?.status === 'loaded' && runtime === 'in-process' && record.has_settings !== false && openPluginSettings) {
+    if (!process && load?.status === 'loaded' && runtime === 'in-process' && record.has_settings !== false && openPluginSettings) {
       plan.primary = { label: 'Settings', describe: `Settings for ${displayName}`, attrs: { 'data-plugin-action': 'settings' }, run: () => openPluginSettings(record.id, displayName) };
     }
-    if (!managed && runtime === 'process') {
+    if (!process && runtime === 'process') {
       plan.items.push({ label: 'Logs', describe: `Logs for ${displayName}`, attrs: { 'data-plugin-action': 'logs' }, run: () => openPluginLogs(record.id, displayName) });
     }
     if (record.installed_for === 'dependency') {

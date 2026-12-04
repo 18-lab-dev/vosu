@@ -489,6 +489,20 @@ fn approval_catalog_official_fixture_resolves_d8_dependency_and_runs_in_a_plugin
     assert_eq!(installed["packages"][0]["fixture"], true);
     assert_eq!(load_status(&daemon), "refused", "{}", daemon.log());
     assert!(!daemon.plugins().iter().any(|row| row["id"] == OFFICIAL_ID));
+    let overlay = request(
+        &daemon,
+        Method::GET,
+        &format!("/api/counters/details/{CONSUMER_ID}"),
+        None,
+        200,
+    );
+    assert_eq!(
+        overlay["dependencies"],
+        json!([{
+            "plugin_id": OFFICIAL_ID, "name": OFFICIAL_ID, "optional": false,
+            "satisfied": false, "capabilities": [format!("field:{OFFICIAL_ID}.current")],
+        }])
+    );
     assert_eq!(fixture.fixture.receipts("create").len(), 1);
 }
 

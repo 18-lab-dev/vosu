@@ -100,14 +100,6 @@ impl PluginManagement {
                 packages.insert(package.id.clone(), package);
             }
         }
-        for plugin in roster {
-            if let Some(package) = &plugin.refused_package
-                && !packages.contains_key(&package.id)
-            {
-                index.add_plugin(&package.id, &package.name, false, false, &package.provides);
-                packages.insert(package.id.clone(), Arc::clone(package));
-            }
-        }
         (index, packages)
     }
 
@@ -152,34 +144,21 @@ impl PluginManagement {
                 );
             }
         }
-        let mut displayed = BTreeSet::new();
         let mut views = Vec::with_capacity(roster.len());
         for plugin in &roster {
             let mut view = self.view(plugin, None);
             if let Some(id) = view["id"].as_str() {
-                displayed.insert(id.to_owned());
                 let resolved = json!(dependencies.get(id).map(Vec::as_slice).unwrap_or_default());
                 let users = json!(reverse.get(id).map(Vec::as_slice).unwrap_or_default());
                 view["dependencies"] = resolved;
                 view["used_by"] = users;
+            } else if let Some(package) = &plugin.refused_package {
+                // Preserve the existing unidentified roster row; its parsed
+                // manifest is only used to explain what it needed.
+                view["dependencies"] =
+                    json!(index.resolve(Some(&package.id), &package.requires, &package.optional,));
             }
             views.push((plugin.instance, view));
-        }
-        // A catalog process plugin can fail validation before the host has
-        // an instance to list. Its installed manifest still describes edges.
-        for (id, package) in &packages {
-            if !displayed.contains(id) {
-                views.push((PluginInstanceId::new(0), json!({
-                    "id": id,
-                    "name": package.name,
-                    "version": package.version,
-                    "source": "catalog",
-                    "state": "failed",
-                    "reason": "load",
-                    "dependencies": dependencies.get(id.as_str()).map(Vec::as_slice).unwrap_or_default(),
-                    "used_by": reverse.get(id).map(Vec::as_slice).unwrap_or_default(),
-                })));
-            }
         }
         views
     }

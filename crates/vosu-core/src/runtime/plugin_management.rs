@@ -537,11 +537,6 @@ impl PluginManagement {
             view["source"] = json!("catalog");
         }
         let Some(package) = reviewed.as_ref().or(current_package.as_deref()) else {
-            if let Some(package) = &plugin.refused_package {
-                view["id"] = json!(package.id);
-                view["name"] = json!(package.name);
-                view["version"] = json!(package.version);
-            }
             view["reason"] = json!("load");
             view["detail"] = json!(plugin.failure);
             return view;

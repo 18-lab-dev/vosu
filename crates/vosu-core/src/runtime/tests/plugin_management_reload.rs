@@ -20,7 +20,15 @@ async fn refused_plugin_keeps_unmet_manifest_dependency_in_dashboard_listing() {
             Some(package.path().into()),
             "load error".into(),
         );
-        let view = fixture.plugin("test.refused").await;
+        let (status, list) = fixture.call(Method::GET, "/api/plugins", Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        let view = list["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["detail"] == "load error")
+            .unwrap();
+        assert_eq!(view["id"], Value::Null);
         assert_eq!(view["state"], "failed");
         assert_eq!(
             view["dependencies"],
