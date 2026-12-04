@@ -864,6 +864,60 @@ fn zip_install_is_atomic_and_preserves_old_on_cancellation() {
     assert!(!target.join("old").exists());
 }
 
+#[test]
+fn preflight_handles_chunk_boundaries_decoys_and_nonzero_cursor() {
+    use std::io::Seek;
+
+    let empty = stored_zip(&[("blob.bin", &[])], b"ok");
+    let empty_bytes = std::fs::read(empty.path()).unwrap();
+    let overhead = empty_bytes.len() - 24;
+
+    // Place decoy 0x05 0x06 bytes near the real EOCD, and land the real EOCD
+    // across every 64 KiB scan-chunk boundary alignment.
+    for target_eocd_offset in [65_536 - 3, 65_536 - 2, 65_536 - 1, 65_536 - 10, 65_536 + 5] {
+        let body_len = target_eocd_offset - overhead;
+        let mut body = vec![0xaa; body_len];
+        body[body_len - 20..body_len - 16].copy_from_slice(b"XX\x05\x06");
+        let zip = stored_zip(&[("blob.bin", &body)], b"ok");
+        let bytes = std::fs::read(zip.path()).unwrap();
+        assert_eq!(
+            &bytes[target_eocd_offset..target_eocd_offset + 4],
+            b"PK\x05\x06",
+            "expected EOCD at {target_eocd_offset}"
+        );
+        let mut file = zip.reopen().unwrap();
+        file.seek(std::io::SeekFrom::End(0)).unwrap();
+        assert_eq!(
+            preflight_zip_entries(&mut file, 10, &CancellationToken::new()).unwrap(),
+            1,
+            "target offset {target_eocd_offset}"
+        );
+        assert_eq!(file.stream_position().unwrap(), 0);
+    }
+
+    // ZIP64 record straddling the 64 KiB boundary must still be read and capped.
+    let mut payload = vec![0u8; 65_536 - 12];
+    let rec_offset = payload.len() as u64;
+    let mut z64 = vec![0u8; 56];
+    z64[..4].copy_from_slice(b"PK\x06\x06");
+    z64[4..12].copy_from_slice(&44u64.to_le_bytes());
+    z64[32..40].copy_from_slice(&100_001u64.to_le_bytes());
+    payload.extend_from_slice(&z64);
+    let mut locator = [0u8; 20];
+    locator[..4].copy_from_slice(b"PK\x06\x07");
+    locator[8..16].copy_from_slice(&rec_offset.to_le_bytes());
+    payload.extend_from_slice(&locator);
+    let mut eocd = end_record(u16::MAX, 0);
+    eocd[12..20].copy_from_slice(&[0xff; 8]);
+    payload.extend_from_slice(&eocd);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), &payload).unwrap();
+    assert!(matches!(
+        preflight_zip_entries(&mut file.reopen().unwrap(), 100_000, &CancellationToken::new()),
+        Err(NetworkError::UnsafeZip(message)) if message == "entry limit exceeded"
+    ));
+}
+
 #[cfg(unix)]
 #[path = "tests_unix_modes.rs"]
 mod unix_mode_tests;

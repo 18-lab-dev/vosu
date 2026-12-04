@@ -21,21 +21,49 @@ struct EndRecord {
     zip64: bool,
 }
 
+fn read_slice_or_file(
+    file: &mut std::fs::File,
+    file_pos: &mut u64,
+    buf: &[u8],
+    buf_base: u64,
+    offset: u64,
+    dst: &mut [u8],
+) -> io::Result<()> {
+    let buf_end = buf_base + buf.len() as u64;
+    if offset >= buf_base
+        && offset
+            .checked_add(dst.len() as u64)
+            .is_some_and(|end| end <= buf_end)
+    {
+        let start = (offset - buf_base) as usize;
+        dst.copy_from_slice(&buf[start..start + dst.len()]);
+        return Ok(());
+    }
+    if *file_pos != offset {
+        file.seek(SeekFrom::Start(offset))?;
+    }
+    file.read_exact(dst)?;
+    *file_pos = offset + dst.len() as u64;
+    Ok(())
+}
+
 /// Reads the EOCD record at `position`, or `None` when no record fits there.
 /// A ZIP64 locator right before the record must point at a ZIP64 record that
 /// ends exactly at the locator; anything else is refused, because the
 /// decoder's own ZIP64 search is laxer and could find a different count.
 fn read_end_record(
     file: &mut std::fs::File,
+    file_pos: &mut u64,
+    buf: &[u8],
+    buf_base: u64,
     position: u64,
     file_length: u64,
 ) -> Result<Option<EndRecord>, NetworkError> {
     if position.checked_add(22).is_none_or(|end| end > file_length) {
         return Ok(None);
     }
-    file.seek(SeekFrom::Start(position))?;
     let mut end_record = [0u8; 22];
-    file.read_exact(&mut end_record)?;
+    read_slice_or_file(file, file_pos, buf, buf_base, position, &mut end_record)?;
     if &end_record[..4] != b"PK\x05\x06" {
         return Ok(None);
     }
@@ -59,9 +87,15 @@ fn read_end_record(
 
     if position >= 20 {
         let locator_position = position - 20;
-        file.seek(SeekFrom::Start(locator_position))?;
         let mut locator = [0u8; 20];
-        file.read_exact(&mut locator)?;
+        read_slice_or_file(
+            file,
+            file_pos,
+            buf,
+            buf_base,
+            locator_position,
+            &mut locator,
+        )?;
         if &locator[..4] == b"PK\x06\x07" {
             let offset = u64::from_le_bytes(locator[8..16].try_into().unwrap());
             if offset
@@ -70,9 +104,8 @@ fn read_end_record(
             {
                 return Err(NetworkError::UnsafeZip("invalid ZIP64 end record".into()));
             }
-            file.seek(SeekFrom::Start(offset))?;
             let mut zip64 = [0u8; 56];
-            file.read_exact(&mut zip64)?;
+            read_slice_or_file(file, file_pos, buf, buf_base, offset, &mut zip64)?;
             if &zip64[..4] != b"PK\x06\x06" {
                 return Err(NetworkError::UnsafeZip("invalid ZIP64 end record".into()));
             }
@@ -103,6 +136,39 @@ fn read_end_record(
         }
     }
     Ok(Some(record))
+}
+
+#[inline]
+fn find_eocd_signature(haystack: &[u8]) -> Option<usize> {
+    let limit = haystack.len().saturating_sub(3);
+    let mut i = 0usize;
+    while i + 67 <= haystack.len() {
+        let c2: &[u8; 64] = haystack[i + 2..i + 66].try_into().unwrap();
+        let c3: &[u8; 64] = haystack[i + 3..i + 67].try_into().unwrap();
+        let mut any = false;
+        for (&b2, &b3) in c2.iter().zip(c3.iter()) {
+            any |= (b2 == 0x05) & (b3 == 0x06);
+        }
+        if any {
+            for (j, (&b2, &b3)) in c2.iter().zip(c3.iter()).enumerate() {
+                if b2 == 0x05
+                    && b3 == 0x06
+                    && haystack[i + j] == b'P'
+                    && haystack[i + j + 1] == b'K'
+                {
+                    return Some(i + j);
+                }
+            }
+        }
+        i += 64;
+    }
+    while i < limit {
+        if &haystack[i..i + 4] == b"PK\x05\x06" {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Finds the archive's EOCD record and checks its entry count against
@@ -136,11 +202,13 @@ pub fn preflight_zip_entries(
         return Err(NetworkError::NotZip);
     }
 
-    const SCAN_CHUNK: usize = 1024 * 1024;
+    const SCAN_CHUNK: usize = 64 * 1024;
     const MAX_EOCD_CANDIDATES: usize = 100_000;
     let mut offset = 0u64;
-    let mut overlap = Vec::<u8>::new();
-    let mut chunk = vec![0u8; SCAN_CHUNK];
+    let mut file_pos = 0u64;
+    file.seek(SeekFrom::Start(0))?;
+    let mut buf = [0u8; SCAN_CHUNK + 3];
+    let mut overlap = 0usize;
     let mut last_candidate = None;
     let mut candidate_count = 0usize;
     let mut archive_end = None;
@@ -148,19 +216,22 @@ pub fn preflight_zip_entries(
         if cancel.is_cancelled() {
             return Err(NetworkError::Cancelled);
         }
-        file.seek(SeekFrom::Start(offset))?;
-        let read = file.read(&mut chunk)?;
+        if file_pos != offset {
+            file.seek(SeekFrom::Start(offset))?;
+            file_pos = offset;
+        }
+        let read = file.read(&mut buf[overlap..overlap + SCAN_CHUNK])?;
         if read == 0 {
             break;
         }
-        let overlap_length = overlap.len();
-        let mut scan = overlap;
-        scan.extend_from_slice(&chunk[..read]);
-        let base = offset.saturating_sub(overlap_length as u64);
-        for index in 0..scan.len().saturating_sub(3) {
-            if &scan[index..index + 4] != b"PK\x05\x06" {
-                continue;
-            }
+        file_pos += read as u64;
+        let total = overlap + read;
+        let scan = &buf[..total];
+        let base = offset.saturating_sub(overlap as u64);
+        let mut cursor = 0usize;
+        while let Some(rel) = find_eocd_signature(&scan[cursor..]) {
+            let index = cursor + rel;
+            cursor = index + 4;
             if cancel.is_cancelled() {
                 return Err(NetworkError::Cancelled);
             }
@@ -173,7 +244,8 @@ pub fn preflight_zip_entries(
             if candidate_count > MAX_EOCD_CANDIDATES {
                 return Err(NetworkError::UnsafeZip("too many ZIP end records".into()));
             }
-            let Some(record) = read_end_record(file, position, length)? else {
+            let Some(record) = read_end_record(file, &mut file_pos, scan, base, position, length)?
+            else {
                 continue;
             };
             if record.comment_end == length {
@@ -182,7 +254,9 @@ pub fn preflight_zip_entries(
                 return Err(NetworkError::UnsafeZip("entry limit exceeded".into()));
             }
         }
-        overlap = scan[scan.len().saturating_sub(3)..].to_vec();
+        let next_overlap = total.min(3);
+        buf.copy_within(total - next_overlap..total, 0);
+        overlap = next_overlap;
         offset += read as u64;
     }
     let Some(last_candidate) = last_candidate else {
@@ -252,7 +326,11 @@ pub fn validate_zip_entry(name: &str, unix_mode: Option<u32>) -> Result<PathBuf,
 
 /// Case-insensitive key matching Windows' per-character simple upcase table.
 fn fold_path(path: &Path) -> String {
-    path.to_string_lossy()
+    let lossy = path.to_string_lossy();
+    if lossy.is_ascii() {
+        return lossy.to_ascii_uppercase();
+    }
+    lossy
         .chars()
         .map(|c| {
             let mut upper = c.to_uppercase();
@@ -275,9 +353,14 @@ fn claim_portable(
     let mut components = relative.components().peekable();
     while let Some(component) = components.next() {
         prefix.push(component);
-        let directory = is_directory || components.peek().is_some();
+        let is_last = components.peek().is_none();
+        let directory = is_directory || !is_last;
         match claimed.entry(fold_path(&prefix)) {
             std::collections::hash_map::Entry::Vacant(slot) => {
+                if is_last {
+                    slot.insert((prefix, directory));
+                    break;
+                }
                 slot.insert((prefix.clone(), directory));
             }
             std::collections::hash_map::Entry::Occupied(slot) => {
@@ -360,7 +443,7 @@ fn remember_paths(
         if !path.starts_with(root) {
             break;
         }
-        if path != root {
+        if path != root && !extracted_paths.contains(path) {
             extracted_paths.insert(path.to_owned());
             if extracted_paths.len() > maximum {
                 return Err(NetworkError::UnsafeZip(
@@ -368,7 +451,7 @@ fn remember_paths(
                 ));
             }
         }
-        if is_directory || path == root {
+        if (is_directory || path == root) && !directories.contains(path) {
             directories.insert(path.to_owned());
         }
         if path == root {
@@ -499,19 +582,24 @@ fn extract_entries(
     limits: ZipLimits,
     cancel: &CancellationToken,
 ) -> Result<HashSet<PathBuf>, NetworkError> {
-    file.seek(SeekFrom::Start(0))?;
     let entries = preflight_zip_entries(&mut file, limits.max_entries, cancel)?;
     if cancel.is_cancelled() {
         return Err(NetworkError::Cancelled);
     }
-    let mut archive = open_preflighted_zip(file, entries)?;
+    let mut archive = zip::ZipArchive::new(io::BufReader::with_capacity(64 * 1024, file))?;
+    if archive.len() as u64 != entries {
+        return Err(NetworkError::UnsafeZip(
+            "ZIP central directory does not match its end record".into(),
+        ));
+    }
     if archive.len() > limits.max_entries {
         return Err(NetworkError::UnsafeZip("entry limit exceeded".into()));
     }
+    let initial_cap = archive.len().min(4096);
     let mut expanded = 0u64;
     let mut directories = HashSet::from([staging.to_owned()]);
-    let mut extracted_paths = HashSet::new();
-    let mut claimed = HashMap::new();
+    let mut extracted_paths = HashSet::with_capacity(initial_cap);
+    let mut claimed = HashMap::with_capacity(initial_cap);
     let mut buffer = [0u8; 64 * 1024];
     for index in 0..archive.len() {
         if cancel.is_cancelled() {
@@ -533,6 +621,7 @@ fn extract_entries(
         }
         let output = staging.join(enclosed);
         if entry.is_dir() {
+            let existed = directories.contains(&output);
             remember_paths(
                 &mut directories,
                 &mut extracted_paths,
@@ -541,9 +630,12 @@ fn extract_entries(
                 true,
                 limits.max_entries,
             )?;
-            std::fs::create_dir_all(&output)?;
+            if !existed {
+                std::fs::create_dir_all(&output)?;
+            }
             continue;
         }
+        let parent_existed = output.parent().is_none_or(|d| directories.contains(d));
         remember_paths(
             &mut directories,
             &mut extracted_paths,
@@ -552,7 +644,7 @@ fn extract_entries(
             false,
             limits.max_entries,
         )?;
-        if let Some(directory) = output.parent() {
+        if !parent_existed && let Some(directory) = output.parent() {
             std::fs::create_dir_all(directory)?;
         }
         // create_new: a name the portable claim missed can never truncate an
