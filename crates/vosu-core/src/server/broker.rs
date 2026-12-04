@@ -124,6 +124,7 @@ impl BrokerToken {
             }),
         )?;
         file.flush()?;
+        file.as_file().sync_all()?;
         // ReplaceFileW fails with a sharing violation while the replacement is still open.
         let file = file.into_temp_path();
         vosu_sys::platform::atomic_replace(&file, &self.path)?;
