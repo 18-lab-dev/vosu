@@ -140,6 +140,21 @@
   overflow-wrap: anywhere;
 }
 
+/* Runtime (and catalog source trust): quiet text after the badges that
+   gives way before the name does. */
+.plugin-row__facts {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--step--2);
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .plugin-row__title .tool-status {
   font-weight: 500;
 }

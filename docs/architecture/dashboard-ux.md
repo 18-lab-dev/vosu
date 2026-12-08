@@ -43,8 +43,10 @@ Overlays, Tools and Plugins share one toolbar (`dashboard-list.js`). Search stay
 ## Row anatomy
 
 A row is one line: status badge, name, version, source, and a one-line reason only when something
-is wrong. It has **one primary action**, chosen by state (Review…, Start, Open, Trust…, Enable,
-Review in Plugins), and a **⋯ menu** (`role="menu"`, arrow keys, Escape returns focus) for
+is wrong. Plugin rows also name where the code runs (Inside vosu or Separate process) and, for a
+catalog plugin, its source's trust, because both are trust signals. It has **one primary
+action**, chosen by state (Review…, Start, Open, Trust…, Enable, Review in Plugins), and a
+**⋯ menu** (`role="menu"`, arrow keys, Escape returns focus) for
 everything else. Destructive actions (Revoke…, Uninstall…, Delete) live only in menus. Details
 (runtime, trust, provenance, full failure text, dependencies) open in one side drawer per item:
 **›** on Plugins, the name on Tools.

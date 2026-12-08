@@ -463,7 +463,7 @@ export function mountPlugins({
   // something is wrong; a dependency summary; the primary action, ⋯ and ›,
   // which opens the details drawer (runtime, trust, provenance, the full
   // state text, what the plugin requires and what uses it).
-  function assemble({ key, attrs, name, rawId, version, source, stateKey, shown, reason, details, plan, searchText, plugin }) {
+  function assemble({ key, attrs, name, rawId, version, source, facts, stateKey, shown, reason, details, plan, searchText, plugin }) {
     state.drawers.set(key, {
       name,
       content: () => [
@@ -487,7 +487,10 @@ export function mountPlugins({
           version ? el('span', { className: 'tool-card__version', text: `v${version}` }) : null,
           source ? el('span', { className: 'badge plugin-row__source', text: source }) : null,
           plugin?.used_by?.length && plugin.used_by.every((user) => user.kind === 'tool')
-            ? el('span', { className: 'badge plugin-row__source', text: 'Serves tools' }) : null),
+            ? el('span', { className: 'badge plugin-row__source', text: 'Serves tools' }) : null,
+          // Where its code runs (and, from a catalog, how far its source is
+          // trusted) is a trust signal, so it stays on the row.
+          facts ? el('span', { className: 'plugin-row__facts', text: facts, attrs: { title: facts } }) : null),
         reason,
         dependencySummary({ name, dependencies: plugin?.dependencies, usedBy: plugin?.used_by, onOpen: open })),
       el('div', { className: 'plugin-row__actions' }, primaryButton(plan.primary), menu, expand));
@@ -533,6 +536,7 @@ export function mountPlugins({
       name: nameOf(plugin),
       version: plugin.version,
       source: plugin.trust === 'bundled' ? null : ({ development: 'Developer', user: 'Local' }[plugin.trust] ?? null),
+      facts: RUNTIME[plugin.runtime],
       stateKey,
       shown,
       reason: reasonText ? el('p', {
@@ -598,6 +602,7 @@ export function mountPlugins({
       rawId: showRawId ? record.id : null,
       version,
       source: 'Catalog',
+      facts: [RUNTIME[runtime], trust].filter(Boolean).join(' · '),
       stateKey,
       shown,
       reason: pending ? el('p', { className: 'plugin-row__line plugin-row__pending plugin-row__reason', text: PENDING_RESTART_TEXT })

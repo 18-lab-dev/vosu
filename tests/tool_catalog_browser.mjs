@@ -164,8 +164,11 @@ try {
   const plugins = page.locator('section.plugins');
   const echoRow = plugins.locator('[data-catalog-plugin="acme.echo"]');
   await echoRow.waitFor({ timeout: 15000 });
-  const echoText = await echoRow.textContent();
-  for (const fact of ['Inside vosu', 'Trusted source', 'Running']) check(echoText.includes(fact), `acme.echo row lacks "${fact}": ${echoText}`);
+  // Runtime and source trust stay visible on the row itself, not only in Details.
+  const echoFacts = echoRow.locator('.plugin-row__facts');
+  check(await echoFacts.isVisible() && await echoFacts.textContent() === 'Inside vosu · Trusted source',
+    `acme.echo row lacks its runtime and source trust: ${await echoRow.textContent()}`);
+  check((await echoRow.locator('.tool-status').textContent()).includes('Running'), `acme.echo row is not Running: ${await echoRow.textContent()}`);
   check(await plugins.locator('[data-catalog-plugin="acme.paths"]').count() === 1, 'the catalog process plugin is not listed under Plugins');
   await plugins.locator('[data-catalog-plugin="acme.paths"][data-state="running"]').waitFor();
   check(await plugins.locator('[data-tool-id]').count() === 0, 'a web tool is listed under Plugins');
@@ -264,9 +267,11 @@ try {
   const pendingRow = page.locator('section.plugins [data-catalog-plugin="acme.echo"][data-state="pending_restart"]');
   await pendingRow.waitFor({ timeout: 15000 });
   const pendingText = await pendingRow.textContent();
-  for (const fact of ['Revocation pending restart', 'still loaded and running inside vosu', 'vosu does not restart for you', 'Untrusted source']) {
+  for (const fact of ['Revocation pending restart', 'still loaded and running inside vosu', 'vosu does not restart for you']) {
     check(pendingText.includes(fact), `pending row lacks "${fact}": ${pendingText}`);
   }
+  check(await pendingRow.locator('.plugin-row__facts').textContent() === 'Inside vosu · Untrusted source',
+    `pending row lacks its runtime and untrusted source: ${pendingText}`);
   await pendingRow.screenshot({ path: `${evidence}/plugin-pending-restart.png` });
   passed('offers, overlay install, truthful untrust notice and the pending-restart banner and row shown');
   if (errors.length) throw new Error(errors.join('\n'));
