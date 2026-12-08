@@ -612,10 +612,15 @@ The dashboard at `/` discovers counters recursively below the static root. A cou
 
 On **Overlays**, **Tools**, or **Plugins**, choose **Import .zip** or drop an archive onto the page. vosu accepts package ZIPs and GitHub-style source ZIPs with a single enclosing folder. The manifest `id` names the package; a legacy overlay with just `index.html` uses the ZIP filename without `.zip`. Imported packages appear without restarting. You can replace a local copy after confirmation, but not a catalog-managed copy. A native plugin ZIP must already include its library for your platform and use the process runtime. Approve imported native plugins on **Plugins** or trust imported web tools on **Tools**, even when replacing a previously trusted copy.
 
-Installed **Overlays**, **Tools**, and **Plugins** show the plugins they
-require or can use optionally, including whether those plugins are running,
-missing, or disabled. On **Plugins**, **Used by** links back to the packages
-that need or optionally use that plugin. Bundled plugins are included.
+Installed **Overlays**, **Tools**, and **Plugins** summarize the plugins they
+require or can use optionally in one line under each entry: one plugin by
+name, more as a count. A required plugin that is missing or disabled stays
+on that line as a warning. On **Plugins**, the line counts the packages that
+need or optionally use that plugin, by kind. Select the line, or a plugin's
+**›**, to open the details panel on the right. It lists each required and
+optional plugin with its state, id, and capabilities, and every user grouped
+into plugins, tools, and overlays. Each entry links to that package. Bundled
+plugins are included.
 
 **Settings → General → Start at login** opts in to starting vosu at the next sign-in; it does not start or stop a daemon now. On Linux, vosu manages its own marked user unit at `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/vosu.service`, following `graphical-session.target`; it will not overwrite an unrelated unit. On Windows the setting uses the current user's `HKCU` Run entry for vosu. Disabling it removes the entry only if it points at this copy. Failed dashboard changes leave the saved setting unchanged and report an error.
 

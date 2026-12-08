@@ -17,7 +17,7 @@
 import { LINUX_USER_NAMESPACES, promote, uninstallFlow } from './dashboard-catalog-flow.js';
 import { mountCatalogBrowser } from './dashboard-catalog-browse.js';
 import { copyText, flashCopied } from './dashboard-pages.js';
-import { arrange, byName, createListToolbar, dependencyLine, el, focusPackage, rowMenu, syncRows, tokensOf, usageLine } from './dashboard-list.js';
+import { arrange, byName, createListToolbar, dependencySections, dependencySummary, el, focusPackage, openDrawer, rowMenu, syncRows, tokensOf } from './dashboard-list.js';
 
 const POLL_MS = 3000;
 
@@ -136,8 +136,9 @@ export function mountPlugins({
   ensureStyles();
   const state = {
     plugins: [], catalog: [], pending: new Set(), timer: 0, loaded: false, query: '', bundledOpen: false,
-    // Keyed rows (dashboard-list.js syncRows) and the rows whose details are open.
-    rows: new Map(), expanded: new Set(), lastPayload: '',
+    // Keyed rows (dashboard-list.js syncRows), each row's drawer content and
+    // the open details drawer.
+    rows: new Map(), drawers: new Map(), details: null, lastPayload: '',
   };
   let followedPackage = false;
   const status = el('p', { className: 'tools-loading', text: 'Reading plugins…', attrs: { role: 'status' } });
@@ -459,22 +460,23 @@ export function mountPlugins({
   }
 
   // One line: status, name, id, version and source; a one-line reason when
-  // something is wrong; the primary action, ⋯ and a Details disclosure for
-  // runtime, trust, provenance and the full state text.
+  // something is wrong; a dependency summary; the primary action, ⋯ and ›,
+  // which opens the details drawer (runtime, trust, provenance, the full
+  // state text, what the plugin requires and what uses it).
   function assemble({ key, attrs, name, rawId, version, source, stateKey, shown, reason, details, plan, searchText, plugin }) {
-    const detailsId = `plugin-details-${key.replace(/[^A-Za-z0-9_-]/g, '-')}`;
-    const open = state.expanded.has(key);
-    const panel = el('div', { className: 'plugin-row__details', attrs: { id: detailsId, hidden: !open } }, ...details);
+    state.drawers.set(key, {
+      name,
+      content: () => [
+        el('div', { className: 'plugin-details__about' }, stateBadge(stateKey, shown), ...details.filter(Boolean)),
+        ...dependencySections({ dependencies: plugin?.dependencies, usedBy: plugin?.used_by }),
+      ],
+    });
+    const open = (opener) => openDetails(key, opener);
     const expand = el('button', {
       className: 'icon-button plugin-row__expand',
-      attrs: { type: 'button', 'aria-expanded': String(open), 'aria-controls': detailsId, 'aria-label': `Details for ${name}`, title: 'Details', 'data-row-control': 'expand' },
+      attrs: { type: 'button', 'aria-haspopup': 'dialog', 'aria-label': `Details for ${name}`, title: 'Details', 'data-row-control': 'details' },
     }, el('span', { attrs: { 'aria-hidden': 'true' }, text: '›' }));
-    expand.addEventListener('click', () => {
-      const next = panel.hidden;
-      panel.hidden = !next;
-      expand.setAttribute('aria-expanded', String(next));
-      if (next) state.expanded.add(key); else state.expanded.delete(key);
-    });
+    expand.addEventListener('click', () => open(expand));
     const menu = rowMenu(`More actions for ${name}`, plan.items);
     return el('li', { className: 'plugin-row', attrs: { ...attrs, 'data-state': stateKey, 'data-search-text': searchText.toLocaleLowerCase(), 'data-attention': String(ATTENTION.has(stateKey)) } },
       el('div', { className: 'plugin-row__main' },
@@ -487,10 +489,28 @@ export function mountPlugins({
           plugin?.used_by?.length && plugin.used_by.every((user) => user.kind === 'tool')
             ? el('span', { className: 'badge plugin-row__source', text: 'Serves tools' }) : null),
         reason,
-        dependencyLine(plugin?.dependencies),
-        usageLine(plugin?.used_by),
-        panel),
+        dependencySummary({ name, dependencies: plugin?.dependencies, usedBy: plugin?.used_by, onOpen: open })),
       el('div', { className: 'plugin-row__actions' }, primaryButton(plan.primary), menu, expand));
+  }
+
+  // One drawer, refreshed by render() while it is open.
+  function openDetails(key, opener) {
+    const drawer = state.drawers.get(key);
+    if (!drawer) return;
+    state.details?.dialog.close();
+    const control = opener.dataset.rowControl;
+    const { dialog, body } = openDrawer({
+      title: drawer.name,
+      className: 'plugin-details',
+      attrs: { 'data-plugin-key': key },
+      content: drawer.content(),
+      opener,
+      restoreFocus: () => state.rows.get(key)?.node.querySelector(`[data-row-control="${CSS.escape(control)}"]`),
+    });
+    dialog.addEventListener('close', () => {
+      if (state.details?.dialog === dialog) state.details = null;
+    }, { once: true });
+    state.details = { dialog, body, key, signature: state.rows.get(key)?.signature };
   }
 
   function row(plugin, key) {
@@ -676,6 +696,14 @@ export function mountPlugins({
     });
     arrange(rows, nodes.slice(0, installed.length));
     arrange(bundledList, nodes.slice(installed.length));
+    for (const key of state.drawers.keys()) if (!state.rows.has(key)) state.drawers.delete(key);
+    const open = state.details;
+    const signature = open && state.rows.get(open.key)?.signature;
+    if (open && !signature) open.dialog.close();
+    else if (open && signature !== open.signature) {
+      open.signature = signature;
+      open.body.replaceChildren(...state.drawers.get(open.key).content());
+    }
     status.textContent = external.length || state.catalog.length
       ? ''
       : `${builtIn.length ? 'No additional plugins installed.' : 'No plugins installed.'} Install one from Available below, or start vosu with --plugin <folder>.`;

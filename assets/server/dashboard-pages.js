@@ -5,7 +5,7 @@
 // spliced into markup.
 
 import { deferPreviews } from './dashboard-overlays.js';
-import { dependencyLine, focusPackage } from './dashboard-list.js';
+import { dependencySections, dependencySummary, focusPackage, openDrawer } from './dashboard-list.js';
 
 const copiedTimers = new WeakMap();
 const copiedIdleLabels = new WeakMap();
@@ -37,6 +37,30 @@ export async function copyText(value) {
     if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
   }
 }
+
+function cardDependencies(card) {
+  try {
+    return JSON.parse(card.dataset.dependencies ?? '[]');
+  } catch (_error) {
+    return [];
+  }
+}
+
+// An installed overlay card's dependency button opens its drawer. Delegated
+// from the document, because a cleared search restores the list from markup.
+document.addEventListener('click', (event) => {
+  const control = event.target instanceof Element ? event.target.closest('[data-action="overlay-dependencies"]') : null;
+  const card = control?.closest('.counter-card');
+  if (!card) return;
+  const folder = card.dataset.overlayId;
+  openDrawer({
+    title: card.dataset.counterTitle || folder,
+    className: 'overlay-dependencies',
+    content: dependencySections({ dependencies: cardDependencies(card) }),
+    opener: control,
+    restoreFocus: () => document.querySelector(`.counter-card[data-overlay-id="${CSS.escape(folder)}"] [data-action="overlay-dependencies"]`),
+  });
+});
 
 // Briefly updates a copy button's visible label and visual state (`Copied`)
 // without clobbering sibling elements inside `.counter-card__url`.
@@ -156,8 +180,13 @@ export async function loadOverlayList({ results, source, csrf, overlayOrigin, em
     if (source !== 'available') {
       deferPreviews(template.content);
       for (const card of template.content.querySelectorAll('[data-dependencies]')) {
-        const line = dependencyLine(JSON.parse(card.dataset.dependencies));
-        if (line) card.querySelector('.counter-card__identity')?.append(line);
+        const summary = dependencySummary({
+          name: card.dataset.counterTitle || card.dataset.overlayId,
+          dependencies: cardDependencies(card),
+          attrs: { 'data-action': 'overlay-dependencies' },
+        });
+        const identity = card.querySelector('.counter-card__identity');
+        if (summary && identity) identity.insertBefore(summary, identity.querySelector(':scope > .counter-card__chips'));
       }
     }
     if (count > 0) {

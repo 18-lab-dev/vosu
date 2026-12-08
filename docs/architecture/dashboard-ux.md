@@ -46,8 +46,19 @@ A row is one line: status badge, name, version, source, and a one-line reason on
 is wrong. It has **one primary action**, chosen by state (Review…, Start, Open, Trust…, Enable,
 Review in Plugins), and a **⋯ menu** (`role="menu"`, arrow keys, Escape returns focus) for
 everything else. Destructive actions (Revoke…, Uninstall…, Delete) live only in menus. Details
-(runtime, trust, provenance, digests, full failure text, logs) open in place on Plugins
-(`aria-expanded`) and in the side drawer on Tools.
+(runtime, trust, provenance, full failure text, dependencies) open in one side drawer per item:
+**›** on Plugins, the name on Tools.
+
+Plugin dependencies take at most one quiet line under a row or card
+(`dashboard-list.js` `dependencySummary`). One provider or user is named; more are counted
+(`Used by 34 (9 plugins, 9 tools, 16 overlays)`). A required plugin that is missing or disabled
+stays on that line as an amber warning, so a problem is never only inside the drawer. A row with
+no dependencies and no users has no line. The line is a button that opens the same drawer (on
+Overlays, a drawer with only the dependency sections), whose sections list Requires and Optional
+(state, linked name, id, folded capabilities) and Used by, grouped by kind with counts. The
+drawer is a labelled modal dialog: Escape, ✕ or the backdrop close it and focus returns to its
+opener. A link to an item on the current page closes the drawer and focuses that row; other
+links navigate.
 
 ## Rendering rules
 

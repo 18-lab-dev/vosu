@@ -1962,7 +1962,6 @@ import {
         absoluteHttpUrl,
         confirmAction: confirmOverlay,
         createActionDialog,
-        showModal,
         currentTheme,
         announce: announceSoon,
         rovingGrid,

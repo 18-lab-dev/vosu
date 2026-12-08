@@ -7,7 +7,9 @@
 // - Plugins with 60 mocked plugins: the attention strip and tab badge list
 //   failed and approval-required plugins, "Show them" applies the page's
 //   filter, the ⋯ menu works from the keyboard and returns focus, and a
-//   row's Details disclosure toggles aria-expanded.
+//   row's › opens its Details drawer. A plugin used by 34 packages shows
+//   only counts on its row and lists them by kind in a scrolling drawer; a
+//   missing requirement stays visible on its row.
 // - Overlays: List view never loads a live preview; Grid loads them as they
 //   come into view; the view is remembered; pinning fills the Pinned chip.
 
@@ -33,6 +35,14 @@ function tool(index) {
   };
 }
 
+// 34 users across every kind, as a bundled game plugin has: 9 plugins (the
+// other scale rows), 9 tools and 16 overlays, every fourth optional.
+const MANY_USERS = [
+  ...Array.from({ length: 9 }, (_, index) => ({ kind: 'plugin', id: `scale.plugin${index + 2}`, name: `Scale plugin ${index + 2}` })),
+  ...Array.from({ length: 9 }, (_, index) => ({ kind: 'tool', id: `scale-tool-${index}`, name: `Scale tool ${index}` })),
+  ...Array.from({ length: 16 }, (_, index) => ({ kind: 'overlay', id: `scale-overlay-${index}`, name: `Scale overlay ${index}` })),
+].map((user, index) => ({ ...user, optional: index % 4 === 3 }));
+
 function plugin(index) {
   const state = index % 15 === 0 ? 'failed' : index % 11 === 0 ? 'approval_required' : index % 7 === 0 ? 'stopped' : 'running';
   return {
@@ -53,12 +63,17 @@ function plugin(index) {
     provides: [],
     requires: [],
     optional: [],
+    used_by: index === 1 ? MANY_USERS : [],
+    dependencies: index === 2 ? [
+      { plugin_id: 'scale.plugin1', name: 'Scale plugin 1', optional: false, satisfied: true, capabilities: ['field:scale.one'] },
+      { plugin_id: null, name: 'field:scale.absent', optional: false, satisfied: false, capabilities: ['field:scale.absent'] },
+    ] : [],
   };
 }
 
 const ATTENTION_TOOL = (view) => ['invalid', 'untrusted', 'blocked'].includes(view.status) || view.update_available;
 
-export async function runScaleChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD }) {
+export async function runScaleChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD, evidence = null }) {
   report.scale = {};
   async function openPage(path, { routes = [], storage = [], initScript } = {}) {
     const context = await browser.newContext({
@@ -203,12 +218,58 @@ export async function runScaleChecks({ browser, watchBrowser, diagnostics, failu
     check(opened.role === 'menuitem' && moved !== opened.text && !closed.open && closed.focus === 'menu',
       `scale plugins: the row menu works from the keyboard ${JSON.stringify({ opened, moved, closed })}`);
 
+    // › opens the Details drawer; Escape closes it and focus returns to ›.
     const expand = row.locator('.plugin-row__expand');
-    const panel = row.locator('.plugin-row__details');
-    check(await panel.isHidden() && await expand.getAttribute('aria-expanded') === 'false', 'scale plugins: details start folded');
     await expand.click();
-    check(await panel.isVisible() && await expand.getAttribute('aria-expanded') === 'true'
-      && (await panel.textContent()).includes('/home/user/local-plugins/plugin1'), 'scale plugins: Details shows the row provenance');
+    const details = page.getByRole('dialog', { name: 'Scale plugin 1' });
+    await details.waitFor({ timeout: 3000 });
+    check((await details.textContent()).includes('/home/user/local-plugins/plugin1'), 'scale plugins: Details shows the row provenance');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog.v-drawer'), null, { timeout: 3000 }).catch(() => {});
+    check(await details.count() === 0 && await expand.evaluate((control) => control === document.activeElement),
+      'scale plugins: Escape closes Details and returns focus to ›');
+
+    // Many users: counts on the row, every user in the drawer by kind.
+    const summary = row.locator('.package-dependencies__open');
+    check(await summary.locator('.package-dependencies__text').textContent() === 'Used by 34 (9 plugins, 9 tools, 16 overlays)',
+      `scale plugins: a widely used plugin shows counts only, got ${JSON.stringify(await summary.textContent())}`);
+    check(await row.locator('.package-dependencies a').count() === 0, 'scale plugins: the row lists no user inline');
+    await summary.click();
+    await details.waitFor({ timeout: 3000 });
+    const drawer = await details.evaluate((dialog) => {
+      const body = dialog.querySelector('.v-drawer__body');
+      const groups = [...dialog.querySelectorAll('[data-section="used-by"] .dep-group')];
+      return {
+        labelled: dialog.getAttribute('aria-labelledby') && document.getElementById(dialog.getAttribute('aria-labelledby'))?.textContent,
+        groups: groups.map((group) => [group.dataset.kind, group.querySelectorAll('.dep-user').length]),
+        titles: groups.map((group) => group.querySelector('.dep-group__title').textContent),
+        optional: dialog.querySelectorAll('.dep-user[data-optional="true"] .dep-user__optional').length,
+        links: [...dialog.querySelectorAll('.dep-user a')].slice(0, 1).map((link) => link.getAttribute('href')),
+        scrolls: body.scrollHeight > body.clientHeight && getComputedStyle(body).overflowY === 'auto',
+        fits: dialog.getBoundingClientRect().right <= window.innerWidth && dialog.scrollWidth <= dialog.clientWidth,
+        focus: document.activeElement?.getAttribute('aria-label'),
+      };
+    });
+    check(drawer.labelled === 'Scale plugin 1' && JSON.stringify(drawer.groups) === '[["plugin",9],["tool",9],["overlay",16]]'
+      && JSON.stringify(drawer.titles) === '["Plugins9","Tools9","Overlays16"]' && drawer.optional === 8
+      && drawer.links[0] === '/plugins?focus=scale.plugin2' && drawer.scrolls && drawer.fits && drawer.focus === 'Close details',
+      `scale plugins: the drawer groups 34 users by kind and scrolls inside ${JSON.stringify(drawer)}`);
+    if (evidence) await page.screenshot({ path: `${evidence}/scale-plugins-used-by-drawer.png` });
+    // A user on this page: the drawer closes and focus moves to its row.
+    await details.getByRole('link', { name: 'Scale plugin 3', exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector('dialog.v-drawer'), null, { timeout: 3000 }).catch(() => {});
+    const revealed = await page.evaluate(() => ({
+      open: Boolean(document.querySelector('dialog[open]')),
+      focus: document.activeElement?.dataset.pluginId,
+      path: window.location.pathname,
+    }));
+    check(!revealed.open && revealed.focus === 'scale.plugin3' && revealed.path === '/plugins',
+      `scale plugins: a same-page user link closes the drawer and focuses its row ${JSON.stringify(revealed)}`);
+
+    // A missing requirement is a warning on the row, not only in the drawer.
+    const problem = page.locator('[data-plugin-id="scale.plugin2"] .package-dependencies__problem');
+    check(await problem.isVisible() && await problem.getAttribute('data-state') === 'missing'
+      && (await problem.textContent()) === 'Missing: field:scale.absent', 'scale plugins: a missing requirement shows on its row');
 
     // Publish the final state before Start replies, as a real daemon can.
     let releaseStart;

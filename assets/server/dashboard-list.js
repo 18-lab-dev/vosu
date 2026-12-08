@@ -4,6 +4,8 @@
 // that rebuilds only rows whose own data changed. Every server string is
 // written with textContent or as an attribute value.
 
+import { showModal } from './homepage-settings.js';
+
 export function el(tag, { className, text, attrs } = {}, ...children) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -17,9 +19,29 @@ export function el(tag, { className, text, attrs } = {}, ...children) {
 }
 
 const PACKAGE_PAGE = { plugin: '/plugins', tool: '/tools', overlay: '/' };
+// The rendered row or card of a package on its own page.
+const PACKAGE_ITEM = {
+  plugin: (id) => `section.plugins .plugin-row[data-plugin-id="${CSS.escape(id)}"]`,
+  tool: (id) => `#tools-root > .tool-card[data-tool-id="${CSS.escape(id)}"]`,
+  overlay: (id) => `.counter-card[data-overlay-package="${CSS.escape(id)}"]`,
+};
+const USER_KINDS = [
+  { kind: 'plugin', one: 'plugin', many: 'plugins', title: 'Plugins' },
+  { kind: 'tool', one: 'tool', many: 'tools', title: 'Tools' },
+  { kind: 'overlay', one: 'overlay', many: 'overlays', title: 'Overlays' },
+];
+const DEPENDENCY_STATES = { running: 'Running', disabled: 'Disabled', missing: 'Missing' };
 
 export function packageLink(kind, id) {
   return `${PACKAGE_PAGE[kind]}?focus=${encodeURIComponent(id)}`;
+}
+
+function revealPackage(target) {
+  const group = target.closest('details.plugins-bundled');
+  if (group) group.open = true;
+  if (!target.hasAttribute('tabindex')) target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'nearest' });
 }
 
 // List contents arrive after the shell loads, so a native hash jump would
@@ -29,46 +51,171 @@ export function focusPackage(root, attribute) {
   if (!id) return false;
   const target = root.querySelector(`[${attribute}="${CSS.escape(id)}"]`);
   if (!target || target.hidden) return false;
-  const group = target.closest('details.plugins-bundled');
-  if (group) group.open = true;
-  if (!target.hasAttribute('tabindex')) target.tabIndex = -1;
-  target.focus({ preventScroll: true });
-  target.scrollIntoView({ block: 'nearest' });
+  revealPackage(target);
   return true;
 }
 
-export function dependencyLine(dependencies) {
-  if (!Array.isArray(dependencies) || !dependencies.length) return null;
-  const line = el('p', { className: 'package-dependencies' });
-  for (const [optional, label] of [[false, 'Requires'], [true, 'Optional']]) {
-    const items = dependencies.filter((dependency) => dependency.optional === optional);
-    if (!items.length) continue;
-    if (line.childNodes.length) line.append(' · ');
-    line.append(el('strong', { text: `${label}: ` }));
-    items.forEach((item, index) => {
-      if (index) line.append(', ');
-      const status = item.satisfied ? 'running' : item.plugin_id ? 'disabled' : 'missing';
-      const title = item.capabilities?.join(', ');
-      line.append(item.plugin_id
-        ? el('a', { text: item.name, attrs: { href: packageLink('plugin', item.plugin_id), title } })
-        : el('span', { text: item.name, attrs: { title } }),
-      el('span', { className: 'package-dependencies__state', text: ` (${status})`, attrs: { 'data-state': status } }));
-    });
-  }
-  return line;
+function listOf(values) {
+  return Array.isArray(values) ? values : [];
 }
 
-export function usageLine(usedBy) {
-  if (!Array.isArray(usedBy)) return null;
-  const line = el('p', { className: 'package-dependencies package-used-by' }, el('strong', { text: 'Used by: ' }));
-  if (!usedBy.length) line.append('None');
-  usedBy.forEach((user, index) => {
-    if (index) line.append(', ');
-    line.append(el('a', { text: user.name, attrs: {
-      href: packageLink(user.kind, user.id), 'data-row-control': `usage:${user.kind}:${user.id}`,
-    } }), ` (${user.kind}${user.optional ? ', optional' : ''})`);
+function counted(count, one, many) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+// `running`, `disabled` (an installed provider that is not running) or
+// `missing` (nothing installed provides it; `name` is the capability id).
+function dependencyState(dependency) {
+  return dependency.satisfied ? 'running' : dependency.plugin_id ? 'disabled' : 'missing';
+}
+
+function knownUsers(usedBy) {
+  return listOf(usedBy).filter((user) => user && PACKAGE_PAGE[user.kind]);
+}
+
+// One quiet line under a row: an unmet requirement stays visible as a
+// warning, everything else is counted (one entry is named) on a button
+// that opens the details drawer, where each entry is listed and linked.
+// Returns null when the package neither needs nor serves anything.
+export function dependencySummary({ name, dependencies, usedBy, attrs = {}, onOpen }) {
+  const needs = listOf(dependencies);
+  const users = knownUsers(usedBy);
+  if (!needs.length && !users.length) return null;
+  const requires = needs.filter((dependency) => !dependency.optional);
+  const optional = needs.filter((dependency) => dependency.optional);
+  const parts = [];
+  if (requires.length) parts.push(`Requires ${requires.length === 1 && requires[0].satisfied ? requires[0].name : requires.length}`);
+  if (optional.length) parts.push(`Optional ${optional.length === 1 ? optional[0].name : optional.length}`);
+  if (users.length) {
+    const kinds = USER_KINDS.map(({ kind, one, many }) => [users.filter((user) => user.kind === kind).length, one, many])
+      .filter(([count]) => count > 0);
+    parts.push(`Used by ${users.length === 1 ? users[0].name
+      : kinds.length === 1 ? counted(...kinds[0])
+        : `${users.length} (${kinds.map((kind) => counted(...kind)).join(', ')})`}`);
+  }
+  const text = parts.join(' · ');
+  const problems = requires.filter((dependency) => !dependency.satisfied).map((dependency) => {
+    const state = dependencyState(dependency);
+    return el('span', { className: 'package-dependencies__problem', attrs: { 'data-state': state } },
+      el('span', { className: 'v-dot', attrs: { 'data-state': 'warn', 'aria-hidden': 'true' } }),
+      `${DEPENDENCY_STATES[state]}: `,
+      el(state === 'missing' ? 'code' : 'span', { text: dependency.name }));
   });
-  return line;
+  const open = el('button', {
+    className: 'package-dependencies__open',
+    attrs: { type: 'button', 'aria-haspopup': 'dialog', 'aria-label': `${text}: details for ${name}`, 'data-row-control': 'dependencies', ...attrs },
+  }, el('span', { className: 'package-dependencies__text', text }),
+  el('span', { className: 'package-dependencies__chevron', text: '›', attrs: { 'aria-hidden': 'true' } }));
+  if (onOpen) open.addEventListener('click', () => onOpen(open));
+  return el('p', { className: 'package-dependencies' }, ...problems, open);
+}
+
+let sectionId = 0;
+function dependencySection(key, label, count, ...content) {
+  const id = `dependency-section-${++sectionId}`;
+  return el('section', { className: 'dep-section', attrs: { 'aria-labelledby': id, 'data-section': key } },
+    el('h4', { className: 'dep-section__title', attrs: { id } }, el('span', { text: label }),
+      count === null ? null : el('span', { className: 'dep-section__count', text: String(count) })),
+    ...content);
+}
+
+function packageAnchor(kind, id, name) {
+  return el('a', {
+    className: 'dep-item__name',
+    text: name,
+    attrs: { href: packageLink(kind, id), 'data-package-kind': kind, 'data-package-id': id },
+  });
+}
+
+function dependencyItem(dependency) {
+  const state = dependencyState(dependency);
+  const optional = Boolean(dependency.optional);
+  const capabilities = listOf(dependency.capabilities);
+  // A missing entry is already named by its one capability.
+  const showCapabilities = capabilities.length > 0 && !(state === 'missing' && capabilities.length === 1 && capabilities[0] === dependency.name);
+  return el('li', { className: 'dep-item', attrs: { 'data-state': state, 'data-optional': String(optional) } },
+    el('span', { className: 'v-dot', attrs: { 'data-state': state === 'running' ? 'ok' : optional ? 'idle' : 'warn', 'aria-hidden': 'true' } }),
+    el('span', { className: 'dep-item__who' },
+      dependency.plugin_id ? packageAnchor('plugin', dependency.plugin_id, dependency.name)
+        : el('code', { className: 'dep-item__name', text: dependency.name }),
+      dependency.plugin_id && dependency.plugin_id !== dependency.name ? el('code', { className: 'dep-item__id', text: dependency.plugin_id }) : null),
+    el('span', { className: 'dep-item__state', text: DEPENDENCY_STATES[state] }),
+    state === 'missing' ? el('p', { className: 'dep-item__note', text: 'No installed plugin provides this.' }) : null,
+    showCapabilities ? el('details', { className: 'dep-item__caps' },
+      el('summary', { text: counted(capabilities.length, 'capability', 'capabilities') }),
+      el('ul', {}, ...capabilities.map((capability) => el('li', {}, el('code', { text: capability }))))) : null);
+}
+
+// The drawer's dependency sections: Requires and Optional (each provider
+// with its state, id and capabilities) and Used by, grouped by kind. A
+// list the API did not send is left out rather than shown as empty.
+export function dependencySections({ dependencies, usedBy }) {
+  const sections = [];
+  if (Array.isArray(dependencies)) {
+    for (const [key, optional, label] of [['requires', false, 'Requires'], ['optional', true, 'Optional']]) {
+      const items = dependencies.filter((dependency) => Boolean(dependency.optional) === optional);
+      if (items.length) sections.push(dependencySection(key, label, items.length, el('ul', { className: 'dep-list' }, ...items.map(dependencyItem))));
+    }
+    if (!dependencies.length) {
+      sections.push(dependencySection('requires', 'Requires', null, el('p', { className: 'dep-section__empty', text: 'No other plugins.' })));
+    }
+  }
+  if (Array.isArray(usedBy)) {
+    const users = knownUsers(usedBy);
+    const groups = USER_KINDS.map(({ kind, title }) => {
+      const members = users.filter((user) => user.kind === kind).sort((a, b) => byName(a.name, b.name));
+      if (!members.length) return null;
+      return el('div', { className: 'dep-group', attrs: { 'data-kind': kind } },
+        el('h5', { className: 'dep-group__title' }, el('span', { text: title }), el('span', { className: 'dep-section__count', text: String(members.length) })),
+        el('ul', { className: 'dep-list dep-list--users' }, ...members.map((user) => el('li', { className: 'dep-user', attrs: { 'data-optional': String(Boolean(user.optional)) } },
+          packageAnchor(kind, user.id, user.name),
+          user.id !== user.name ? el('code', { className: 'dep-item__id', text: user.id }) : null,
+          user.optional ? el('span', { className: 'dep-user__optional', text: 'Optional' }) : null))));
+    }).filter(Boolean);
+    sections.push(dependencySection('used-by', 'Used by', users.length,
+      ...(groups.length ? groups : [el('p', { className: 'dep-section__empty', text: 'Not used by anything installed.' })])));
+  }
+  return sections;
+}
+
+// A side drawer (system.css .v-drawer) opened as a modal dialog. Esc, ✕
+// and the backdrop close it; focus returns to `opener`, or, when a poll
+// rebuilt that row meanwhile, to `restoreFocus()`. A package link whose
+// item is on this page closes the drawer and focuses that item; any other
+// link navigates.
+let drawerId = 0;
+export function openDrawer({ title, className, attrs = {}, content, opener = null, restoreFocus = () => null }) {
+  const titleId = `drawer-title-${++drawerId}`;
+  const dialog = el('dialog', { className: `v-drawer${className ? ` ${className}` : ''}`, attrs: { 'aria-labelledby': titleId, ...attrs } });
+  const close = el('button', { className: 'v-btn v-btn--ghost v-btn--icon', text: '✕', attrs: { type: 'button', 'aria-label': 'Close details' } });
+  const body = el('div', { className: 'v-drawer__body' }, ...content);
+  dialog.append(el('header', { className: 'v-drawer__head' }, el('h3', { text: title, attrs: { id: titleId } }), close), body);
+  let reveal = null;
+  close.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) {
+      dialog.close();
+      return;
+    }
+    const link = event.target.closest('a[data-package-kind]');
+    if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const { packageKind: kind, packageId: id } = link.dataset;
+    if (location.pathname !== PACKAGE_PAGE[kind]) return;
+    const target = document.querySelector(PACKAGE_ITEM[kind](id));
+    if (!target || target.closest('[hidden]')) return;
+    event.preventDefault();
+    reveal = target;
+    dialog.close();
+  });
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    if (reveal) revealPackage(reveal);
+    else (opener?.isConnected ? opener : restoreFocus())?.focus({ preventScroll: true });
+  }, { once: true });
+  document.body.append(dialog);
+  showModal(dialog);
+  close.focus();
+  return { dialog, body };
 }
 
 function stored(key) {

@@ -1185,12 +1185,6 @@ dialog[data-stacked]::backdrop {
   text-overflow: ellipsis;
 }
 
-.tool-dependencies__block {
-  display: grid;
-  gap: var(--space-2);
-  justify-items: start;
-}
-
 .badge[data-source="dev"] {
   color: var(--note);
   border-color: var(--note);
@@ -1229,19 +1223,6 @@ dialog[data-stacked]::backdrop {
   color: var(--fg-dim);
 }
 
-.tool-details .v-facts ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-3);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.tool-details .v-facts code {
-  font-size: 0.85em;
-}
-
 /* API keys: one row per key, permissions as plain choices. */
 .api-key-list {
   display: grid;
@@ -1266,16 +1247,6 @@ dialog[data-stacked]::backdrop {
   color: var(--fg-dim);
   font-size: 0.8125rem;
   font-weight: 500;
-}
-
-.tool-dependency[data-satisfied="false"] {
-  color: var(--danger);
-}
-
-.tool-dependency__state {
-  margin-left: 0.3em;
-  font-family: var(--font-mono);
-  font-size: var(--step--2);
 }
 
 .tool-detail {

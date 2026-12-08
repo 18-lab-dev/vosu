@@ -22,7 +22,7 @@
 
 /* One line per plugin: a fixed status column so states scan down the page,
    then name, id, version and source; a one-line reason only when something
-   is wrong; details fold open under the row. */
+   is wrong; one dependency summary line; details open in the side drawer. */
 .plugin-row {
   --status-column: 9.5rem;
   display: grid;
@@ -98,15 +98,8 @@
 }
 
 .plugin-row .package-dependencies,
-.plugin-row .plugin-row__reason,
-.plugin-row .plugin-row__details {
+.plugin-row .plugin-row__reason {
   margin-left: calc(var(--status-column) + var(--space-3));
-}
-
-@media (max-width: 48rem) {
-  .plugin-row .package-dependencies {
-    margin-left: 0;
-  }
 }
 
 .plugin-row__reason {
@@ -120,13 +113,15 @@
   color: var(--fg-dim);
 }
 
-.plugin-row__details {
+/* The drawer's first block: state, id, runtime, trust, provenance and the
+   full state text, above what the plugin requires and what uses it. */
+.plugin-details__about {
   display: grid;
-  gap: 0.2rem;
-  padding: var(--space-1) 0 var(--space-1);
+  gap: 0.3rem;
+  justify-items: start;
 }
 
-.plugin-row__details .plugin-row__line {
+.plugin-details__about .plugin-row__line {
   overflow-wrap: anywhere;
 }
 
@@ -187,11 +182,6 @@
 .plugin-row__expand > span {
   display: inline-block;
   font-size: 1.1rem;
-  transition: transform 0.15s var(--ease-draft);
-}
-
-.plugin-row__expand[aria-expanded="true"] > span {
-  transform: rotate(90deg);
 }
 
 @media (max-width: 48rem) {
@@ -204,7 +194,7 @@
   }
 
   .plugin-row .plugin-row__reason,
-  .plugin-row .plugin-row__details {
+  .plugin-row .package-dependencies {
     margin-left: 0;
   }
 

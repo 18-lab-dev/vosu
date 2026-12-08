@@ -6,7 +6,7 @@
 import { cardBanner, cardIcon, mountPackageImport } from './dashboard-catalog.js';
 import { mountCatalogBrowser } from './dashboard-catalog-browse.js';
 import { toolAttention } from './dashboard-attention.js';
-import { arrange, byName, createListToolbar, dependencyLine, el, focusPackage, rowMenu, syncRows, tokensOf } from './dashboard-list.js';
+import { arrange, byName, createListToolbar, dependencySections, dependencySummary, el, focusPackage, openDrawer, rowMenu, syncRows, tokensOf } from './dashboard-list.js';
 
 // `running` means servable: valid, enabled, trusted and every `requires`
 // entry resolved.
@@ -76,7 +76,6 @@ export function mountTools({
   absoluteHttpUrl,
   confirmAction,
   createActionDialog,
-  showModal = (dialog) => dialog.showModal(),
   currentTheme,
   announce = () => {},
   rovingGrid = () => null,
@@ -214,11 +213,6 @@ export function mountTools({
     return tokens.every((token) => text.includes(token));
   }
 
-  function idList(items, render, empty) {
-    if (items.length === 0) return document.createTextNode(empty);
-    return el('ul', {}, ...items.map(render));
-  }
-
   function statusValue(view) {
     const status = statusOf(view);
     const value = el('span', {}, el('span', {
@@ -229,14 +223,6 @@ export function mountTools({
     const detail = formatDetail(view.status_detail);
     if (detail) value.append(el('span', { className: 'tool-detail', text: detail }));
     return value;
-  }
-
-  function dependency(requirement) {
-    return el('li', {
-      className: 'tool-dependency',
-      attrs: { 'data-satisfied': String(Boolean(requirement.satisfied)) },
-    }, el('code', { text: requirement.id }), requirement.version ? ` ${requirement.version}` : '',
-    el('span', { className: 'tool-dependency__state', text: requirement.satisfied ? 'OK' : 'Unmet' }));
   }
 
   function actionButton(label, action, { primary = false, danger = false, describe } = {}) {
@@ -316,7 +302,7 @@ export function mountTools({
         card.append(el('p', { className: 'tool-card__error', text: reason, attrs: { title: reason } }));
       }
     }
-    const dependencies = dependencyLine(view.dependencies);
+    const dependencies = dependencySummary({ name, dependencies: view.dependencies, attrs: { 'data-tool-action': 'dependencies' } });
     if (dependencies) card.append(dependencies);
 
     const actions = el('div', { className: 'tool-card__actions' });
@@ -362,17 +348,13 @@ export function mountTools({
     add('Version', view.version ? `v${view.version}` : null);
     add('Author', view.author || null);
     add('Source', sourceLabel(view) ?? null);
-    const requires = list(view.requires);
-    const hasUnmet = requires.some((requirement) => !requirement.satisfied);
-    if (hasUnmet && !legacy) {
-      add('Requires', el('div', { className: 'tool-dependencies__block' },
-        idList(requires, dependency, 'Nothing'),
-        el('a', { className: 'button button--sm', text: 'Review in Plugins', attrs: { href: '/plugins' } })));
-    } else {
-      add('Requires', idList(requires, dependency, 'Nothing'));
-    }
-    if (list(view.optional).length) add('Uses if present', idList(list(view.optional), dependency, 'Nothing'));
     if (homepage) add('Homepage', el('a', { text: new URL(homepage).host, attrs: { href: homepage, target: '_blank', rel: 'noopener noreferrer' } }));
+    // What the tool needs from plugins; an unmet requirement links to Plugins.
+    const sections = legacy ? [] : dependencySections({ dependencies: view.dependencies });
+    if (list(view.dependencies).some((dependency) => !dependency.optional && !dependency.satisfied)) {
+      sections.find((section) => section.dataset.section === 'requires')
+        ?.append(el('a', { className: 'button button--sm tool-details__review', text: 'Review in Plugins', attrs: { href: '/plugins' } }));
+    }
 
     const actions = el('div', { className: 'v-row' });
     if (status !== 'invalid' && view.trusted && view.enabled) {
@@ -385,6 +367,7 @@ export function mountTools({
     return [
       view.description ? el('p', { className: 'tool-details__description', text: view.description }) : null,
       facts,
+      ...sections,
       actions.childElementCount ? actions : null,
     ].filter(Boolean);
   }
@@ -399,26 +382,23 @@ export function mountTools({
   }
 
   // One drawer, refreshed by polling while it is open.
-  function openDetails(view, key = view.id, isCanonical = true) {
+  function openDetails(view, key = view.id, isCanonical = true, opener = null) {
     state.details?.dialog.close();
-    const titleId = `tool-details-${key}`;
-    const dialog = el('dialog', {
-      className: 'v-drawer tool-details',
-      attrs: { 'aria-labelledby': titleId, 'data-tool-id': view.id, 'data-tool-key': key },
+    const control = opener?.dataset.rowControl;
+    const { dialog, body } = openDrawer({
+      title: view.name || view.id,
+      className: 'tool-details',
+      attrs: { 'data-tool-id': view.id, 'data-tool-key': key },
+      content: detailsContent(view, isCanonical),
+      opener,
+      restoreFocus: () => state.rows.get(key)?.node
+        .querySelector(control ? `[data-row-control="${CSS.escape(control)}"]` : '[data-tool-action="details"]'),
     });
-    const close = el('button', { className: 'v-btn v-btn--ghost v-btn--icon', text: '✕', attrs: { type: 'button', 'aria-label': 'Close details' } });
-    const body = el('div', { className: 'v-drawer__body' }, ...detailsContent(view, isCanonical));
-    dialog.append(el('header', { className: 'v-drawer__head' }, el('h3', { text: view.name || view.id, attrs: { id: titleId } }), close), body);
-    close.addEventListener('click', () => dialog.close());
     dialog.addEventListener('click', handleAction);
     dialog.addEventListener('close', () => {
-      dialog.remove();
       if (state.details?.dialog === dialog) state.details = null;
     }, { once: true });
-    document.body.append(dialog);
     state.details = { dialog, body, id: view.id, key, signature: state.rows.get(key)?.signature };
-    showModal(dialog);
-    close.focus();
   }
 
   function emptyState() {
@@ -672,7 +652,7 @@ export function mountTools({
     const { view, isCanonical } = entry;
     const action = button.dataset.toolAction;
     if (action === 'launch') launch(button, view);
-    else if (action === 'details') openDetails(view, entry.key, isCanonical);
+    else if (action === 'details' || action === 'dependencies') openDetails(view, entry.key, isCanonical, button);
     else if (action === 'settings' && isCanonical && statusOf(view) !== 'invalid') {
       openToolSettings(view.id, view.name || view.id);
     } else if (action === 'catalog-uninstall' && isCanonical) {

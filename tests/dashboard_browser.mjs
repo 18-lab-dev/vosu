@@ -17,11 +17,14 @@
 // 8. Tools are 2.0 web tools: Ready, Blocked and legacy Disabled cards, a
 //    launch through the single-use exchange, and no request to a deleted
 //    service-era tool route from any page.
+// 9. Plugin dependencies: summary lines, the drawer and its links
+//    (dashboard_dependencies_browser.mjs).
 import fs from 'node:fs';
 import {browserReceipt, watchBrowser} from './browser_diagnostics.mjs';
 import {rowAction, runUxR2Checks} from './dashboard_ux_r2_browser.mjs';
 import {runImportChecks} from './dashboard_import_browser.mjs';
 import {runScaleChecks} from './dashboard_scale_browser.mjs';
+import {runDependencyChecks} from './dashboard_dependencies_browser.mjs';
 
 const [modulePath, evidence, importFixtures] = process.argv.slice(2);
 if (!modulePath || !evidence || !importFixtures) throw new Error('Usage: node dashboard_browser.mjs <playwright index.mjs> <evidence directory> <ZIP fixture directory>');
@@ -194,10 +197,6 @@ for (const theme of ['dark', 'light']) {
   check(views.find((v) => v.id === 'fixture-v2').status === 'running', `${theme}: fixture-v2 must be servable`);
   check(views.find((v) => v.id === 'fixture-v2-blocked').status === 'blocked', `${theme}: unmet requires must block`);
   check(views.find((v) => v.id === 'fixture').status_detail === 'needs-2.0-update', `${theme}: legacy package must need the 2.0 update`);
-  check((await card('fixture-v2').locator('.package-dependencies').textContent()) === 'Requires: API v1 fixture (running)',
-    `${theme}: tool card must name its required plugin`);
-  check((await card('fixture-v2-blocked').locator('.package-dependencies').textContent()).includes('action:test.api.fixture.missing (missing)'),
-    `${theme}: a missing capability must be distinguished from a disabled plugin`);
   check(await card('fixture-v2-blocked').locator('[data-tool-action="launch"]').count() === 0, `${theme}: a blocked tool must not offer Open`);
   check(await card('fixture').locator('[data-tool-action="launch"], [data-tool-action="enable"], [data-tool-action="trust"]').count() === 0,
     `${theme}: a legacy package offers no launch, enable or trust`);
@@ -220,7 +219,7 @@ for (const theme of ['dark', 'light']) {
   await card('fixture-v2-blocked').locator('[data-tool-action="details"]').click();
   const drawer = page.locator('dialog.tool-details');
   check(await drawer.locator('.tool-status').textContent() === 'Blocked', `${theme}: Details must show the blocked status`);
-  check(await drawer.locator('.tool-dependency[data-satisfied="false"]').count() > 0, `${theme}: Details must list the unmet requirement`);
+  check(await drawer.locator('.dep-item[data-state="missing"]').count() > 0, `${theme}: Details must list the unmet requirement`);
   check(await drawer.locator('a[href="/plugins"]').count() > 0, `${theme}: Details must link to Review in Plugins for unmet requirements`);
   check(await card('fixture-v2-blocked').locator('.tool-card__blocker').isVisible(), `${theme}: blocked card must show 1-line blocker summary`);
   check(await card('fixture-v2-blocked').locator('a[href="/plugins"]').count() === 1, `${theme}: blocked card must show Review in Plugins link`);
@@ -259,12 +258,6 @@ for (const theme of ['dark', 'light']) {
 for (const theme of ['dark', 'light']) {
   const { context, page } = await open('/plugins', { theme, width: 1440, height: 1080 });
   await page.waitForSelector('#plugins-root section.plugins .plugin-row[data-plugin-id="test.api.fixture"]');
-  const fixture = page.locator('.plugin-row[data-plugin-id="test.api.fixture"]');
-  const usedBy = fixture.locator('.package-used-by');
-  const toolLink = usedBy.getByRole('link', { name: 'M3 browser fixture', exact: true });
-  check((await usedBy.textContent()).includes('Used by: M3 browser fixture (tool)'), `${theme}: plugin names its tool`);
-  check(await toolLink.getAttribute('href') === '/tools?focus=fixture-v2', `${theme}: tool usage links to its card`);
-  check((await usedBy.textContent()).includes('Overlay 0 (overlay, optional)'), `${theme}: plugin marks optional overlay users`);
   check(await page.locator('.nav-link[data-page="plugins"][aria-current="page"]').count() === 1,
     `${theme}: /plugins must mark the Plugins nav tab current`);
   check(await page.locator('#tools-root').count() === 0, `${theme}: /plugins must not render #tools-root`);
@@ -281,17 +274,6 @@ for (const theme of ['dark', 'light']) {
   check(await bundled.isHidden(), `${theme}: plugin search must hide non-matching bundled plugins`);
   await page.locator('#counter-search').fill('');
   await page.screenshot({ path: `${evidence}/plugins-${theme}-1440.png`, fullPage: true });
-  if (theme === 'dark') {
-    await usedBy.getByRole('link', { name: 'Overlay 0' }).click();
-    await page.waitForURL('**/?focus=fixture-overlay');
-    const overlay = page.locator('[data-overlay-package="fixture-overlay"]');
-    check((await overlay.locator('.package-dependencies').textContent()) === 'Requires: osu! (running) · Optional: API v1 fixture (running)',
-      'Overlay shows required bundled and optional installed plugin');
-    check(await overlay.evaluate((card) => card === document.activeElement), 'Overlay usage link focuses the named card');
-    await page.screenshot({ path: `${evidence}/overlays-dependencies.png` });
-    await overlay.getByRole('link', { name: 'osu!', exact: true }).click();
-    await page.locator('details.plugins-bundled .plugin-row[data-plugin-id="vosu.osu"]').waitFor({ state: 'visible' });
-  }
   await context.close();
 }
 
@@ -978,7 +960,8 @@ async function openRouted(path, routes) {
 }
 
 await runUxR2Checks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD });
-await runScaleChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD });
+await runScaleChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD, evidence });
+await runDependencyChecks({ open, check, evidence });
 await runImportChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD, importFixtures });
 
 await browser.close();

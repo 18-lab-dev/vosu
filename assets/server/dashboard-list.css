@@ -352,25 +352,272 @@
   text-overflow: ellipsis;
 }
 
+/* ------------------------------------------------------- dependencies */
+
+/* One quiet line under a row: an unmet requirement as a warning, then the
+   counted summary on a button that opens the details drawer. */
 .package-dependencies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem var(--space-3);
+  align-items: baseline;
+  min-width: 0;
   margin: 0;
-  color: var(--fg-dim);
+  color: var(--muted);
   font-size: var(--step--1);
+}
+
+.package-dependencies__problem {
+  display: inline-flex;
+  gap: 0.4em;
+  align-items: baseline;
+  min-width: 0;
+  color: var(--caution);
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
-.package-dependencies a {
-  text-decoration: underline;
-  text-underline-offset: 0.15em;
+.package-dependencies__problem > .v-dot {
+  align-self: center;
 }
 
-.package-dependencies__state[data-state="missing"] {
-  color: var(--caution);
+.package-dependencies__problem code {
+  font-size: 0.92em;
+  font-weight: 400;
+}
+
+.package-dependencies__open {
+  display: inline-flex;
+  gap: 0.3em;
+  align-items: baseline;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  background: none;
+  cursor: pointer;
+}
+
+.package-dependencies__text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.package-dependencies__chevron {
+  font-size: 1.05em;
+  line-height: 1;
+}
+
+.package-dependencies__open:hover {
+  color: var(--fg);
+}
+
+.package-dependencies__open:hover > .package-dependencies__text {
+  text-decoration: underline;
+  text-decoration-color: var(--muted);
+  text-underline-offset: 0.2em;
 }
 
 .tools-root[data-view="list"] .tool-card > .package-dependencies {
   grid-column: 1 / -1;
   grid-row: 2;
+  padding-left: calc(2rem + var(--space-3));
+}
+
+/* Drawer sections: Requires, Optional and Used by (grouped by kind). */
+.dep-section {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-3);
+  border-top: var(--hair) solid var(--rule);
+}
+
+.v-drawer__body > .dep-section:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.dep-section__title,
+.dep-group__title {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  margin: 0;
+}
+
+.dep-section__title {
+  color: var(--muted);
+  font: 400 var(--step--2) / 1.7 var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.dep-group__title {
+  color: var(--fg);
+  font-size: var(--step--1);
+  font-weight: 600;
+}
+
+.dep-section__count {
+  color: var(--muted);
+  font: 400 var(--step--2) var(--font-mono);
+  letter-spacing: 0;
+}
+
+.dep-section__empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--step--1);
+}
+
+.dep-group {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.dep-group + .dep-group {
+  margin-top: var(--space-2);
+}
+
+.dep-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dep-item {
+  display: grid;
+  grid-template-columns: 0.5rem minmax(0, 1fr) auto;
+  gap: 0.15rem var(--space-2);
+  align-items: baseline;
+  padding: var(--space-1) 0;
+}
+
+.dep-item > .v-dot {
+  align-self: center;
+}
+
+.dep-item + .dep-item {
+  border-top: var(--hair) solid var(--rule);
+}
+
+.dep-item__who,
+.dep-user {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: baseline;
+  min-width: 0;
+}
+
+.dep-item__name {
+  font-size: var(--step--1);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* Many links in a row read as a list, not a wall of accent: plain text
+   with a quiet underline that takes the accent on hover. */
+a.dep-item__name {
+  color: var(--fg);
+  text-decoration-color: var(--rule-strong);
+  text-underline-offset: 0.2em;
+}
+
+a.dep-item__name:hover {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}
+
+code.dep-item__name {
+  color: var(--fg);
+  font-weight: 400;
+}
+
+.dep-item__id {
+  color: var(--muted);
+  font: 400 var(--step--2) var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.dep-item__state {
+  color: var(--fg-dim);
+  font: 500 var(--step--2) var(--font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.dep-item[data-state="running"] .dep-item__state {
+  color: var(--ok);
+}
+
+.dep-item[data-optional="false"]:not([data-state="running"]) .dep-item__state {
+  color: var(--caution);
+}
+
+.dep-item__note,
+.dep-item__caps {
+  grid-column: 2 / -1;
+  margin: 0;
+  font-size: var(--step--2);
+}
+
+.dep-item__note {
+  color: var(--fg-dim);
+}
+
+.dep-item__caps summary {
+  width: max-content;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+
+.dep-item__caps summary:hover {
+  color: var(--fg);
+}
+
+.dep-item__caps ul {
+  display: grid;
+  gap: 0.15rem;
+  margin: var(--space-1) 0 0;
+  padding: 0 0 0 var(--space-3);
+  list-style: none;
+  border-left: var(--hair) solid var(--rule);
+}
+
+.dep-item__caps code {
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
+.dep-user {
+  padding: 0.2rem 0;
+}
+
+.dep-user__optional {
+  color: var(--muted);
+  font: 400 var(--step--2) var(--font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.counter-card__identity > .package-dependencies {
+  margin-top: var(--space-1);
+}
+
+.results[data-view="list"] .counter-card__identity > .package-dependencies {
+  margin-top: 0;
+}
+
+.tool-details__review {
+  justify-self: start;
 }
 
 .tools-root[data-view="list"] .tool-card__actions {
@@ -501,6 +748,7 @@
 
   .tools-root[data-view="list"] .tool-card > .package-dependencies {
     grid-row: auto;
+    padding-left: 0;
   }
 
   .tools-root[data-view="list"] .tool-card__actions {
