@@ -37,7 +37,7 @@ kind = "tool"
 id = "hello-web"
 name = "Hello web"
 version = "0.1.0"
-host = ">=2.0.0-alpha.1, <3.0.0"
+host = ">=2.0.0-alpha.2, <3.0.0"
 
 [ui]
 root = "web"

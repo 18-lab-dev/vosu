@@ -18,7 +18,7 @@ The [Hello web example](../../examples/tools/hello-web/) is a complete tool with
 
 ## Manifest walkthrough
 
-`manifest.toml` needs `manifest_version = 1`, `kind = "tool"`, a lowercase `id` matching `^[a-z0-9][a-z0-9-]{0,31}$`, a display `name`, a semver `version`, a `host` requirement on the vosu version, and `[ui]` with its static `root` (and `entry`, default `index.html`). Alpha hosts need the prerelease in the range, for example `host = ">=2.0.0-alpha.1, <3.0.0"`. The [catalog v2 manifest](../v2/catalog-v2.md#package-manifest-v2-manifesttoml) is the field reference.
+`manifest.toml` needs `manifest_version = 1`, `kind = "tool"`, a lowercase `id` matching `^[a-z0-9][a-z0-9-]{0,31}$`, a display `name`, a semver `version`, a `host` requirement on the vosu version, and `[ui]` with its static `root` (and `entry`, default `index.html`). Alpha hosts need the prerelease in the range, for example `host = ">=2.0.0-alpha.2, <3.0.0"`. The [catalog v2 manifest](../v2/catalog-v2.md#package-manifest-v2-manifesttoml) is the field reference.
 
 `[[requires]]` and `[[optional]]` list the capabilities the tool uses, with semver requirements:
 

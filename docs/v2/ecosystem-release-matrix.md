@@ -89,7 +89,7 @@ be invented for an overlay without its source.
 
 | Axis | Value |
 | --- | --- |
-| Application (`host` ranges match this) | `2.0.0-alpha.N` prereleases, then `2.0.0`. The first published prerelease declares `2.0.0-alpha.1`; the tree declares `2.0.0-alpha.2`, not yet released. |
+| Application (`host` ranges match this) | `2.0.0-alpha.N` prereleases, then `2.0.0`. The first prerelease was `2.0.0-alpha.1`; the second is `2.0.0-alpha.2`, with the native process runtime, web tools, job artifacts and the Linux runtime opt-in. |
 | Alpha host range | `>=2.0.0-alpha.1, <3.0.0` by default; `>=2.0.0-alpha.2, <3.0.0` for packages that need later contracts such as B0 artifacts or the ADR 0025 Linux runtime table. The SDK pin does not set the host minimum. |
 | Stable host range | `>=2.0.0, <3.0.0` unless the owner explicitly asks to keep an alpha-compatible range (A8.5). |
 | SDK crate `vosu-plugin-api` | `1.0.0-alpha.N`, then `1.0.0`; major equals ABI major 1. Published `1.0.0-alpha.1` predates B0; published `1.0.0-alpha.2` adds B0's artifact opcodes and codecs. Published `1.0.0-alpha.3` is the first SDK whose checker supports ADR 0025. Consumers pin one exact registry version. Artifact APIs require alpha.2 or later; `[runtime.linux]` packaging requires alpha.3 or later. Each publication is separately owner-approved (S1). |
@@ -364,10 +364,10 @@ operations; unit agents only prepare them.
 | Operation | Prepared by | Exact command and target (filled at approval) | Status |
 | --- | --- | --- | --- |
 | Land F vosu units onto `v2/main` | AF, R0, S0, B0, P0, D0 | `python scripts/prepush.py --base v2/main`, then `python scripts/land.py --base v2/main --topic <approved-topic>` at the exact HEAD | owner-blocked |
-| Tag, draft, sign and publish `v2.0.0-alpha.1` as a prerelease, `make_latest=false` | R0 | release workflow for tag `v2.0.0-alpha.1` on the approved `v2/main` commit; `sign-release.py` (uploads signatures) | owner-blocked; R0 trigger |
+| Tag, draft, sign and publish `v2.0.0-alpha.1` as a prerelease, `make_latest=false` | R0 | release workflow for tag `v2.0.0-alpha.1` on the approved `v2/main` commit; `sign-release.py` (uploads signatures) | published 2026-11-25 |
 | Publish `vosu-plugin-api` `1.0.0-alpha.N` to crates.io | S0 | `cargo publish --locked -p vosu-plugin-api` from the approved commit, after rechecking that the version is unoccupied | owner-blocked; S1 |
 | Each later host alpha (B0 artifacts, P0 header asset) | R0/B0/P0 | as for alpha.1, new tag | owner-blocked |
-| Each later SDK alpha (B0 codecs, ADR 0025 manifest validation) | B0 / ADR 0025 | as for the first SDK alpha, new version | alpha.2 published; alpha.3 owner-blocked |
+| Each later SDK alpha (B0 codecs, ADR 0025 manifest validation) | B0 / ADR 0025 | as for the first SDK alpha, new version | alpha.2 and alpha.3 published |
 | Ecosystem prerelease tags and draft uploads (vosu-tools, vosulay, vosu-overlays, quickstart) | C0, V2, O0, Q0 | each repository's own release workflow at the approved tag | owner-blocked |
 | Make `18-lab-dev/vosu-overlay-quickstart` public | Q0 | repository visibility change (AF.5 approves the outcome; the operation is still separately confirmed) | owner-blocked |
 | Stable latest releases of vosu-tools, vosulay, vosu-overlays with both catalogs; quickstart `v2.0.0` latest | R1 | each repository's own release workflow; then unauthenticated `/releases/latest` readback | owner-blocked |
@@ -467,6 +467,7 @@ M8 E0/G0 consume these receipts inside its candidate evidence manifest
 - Exact ecosystem tags for vosu-tools and vosu-overlays.
 - Porting the 18 remaining `v0.4.0` overlays to v2 entries (O0; decided 2026-11-25, all ported, none retired; [section 2](#2-repositories-and-frozen-1x-sources)).
 - The vosulay runtime's minimum compatible version (V0).
-- T0's action ledger, T2's timeline point bound, and the owner publication of
-  a host alpha carrying B0's artifact contract and ADR 0025.
+- T0's action ledger and T2's timeline point bound. Host `2.0.0-alpha.2`
+  carries the artifact contract and ADR 0025; use this or a newer host for
+  ecosystem packages that require them.
 - The 1.x support-window end (AF.4).

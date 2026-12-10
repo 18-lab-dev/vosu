@@ -38,10 +38,10 @@ The daemon does not render in-game overlays. Use [vosulay](https://github.com/18
 
 ### 2.0 alpha builds
 
-This branch builds the **2.0.0-alpha.2** application version; the published
-plugin SDK has its own `1.0.0-alpha.N` version. `vosu --version` reports
-`2.0.0-alpha.2`; the Windows file version is `2.0.0.0`. The stable 1.x
-install below is separate. Alpha writes to its own `prerelease/` roots by
+Download [**2.0.0-alpha.2**](https://github.com/18-lab-dev/vosu/releases/tag/v2.0.0-alpha.2)
+to try the second 2.0 prerelease. The published plugin SDK has its own
+`1.0.0-alpha.N` version. `vosu --version` reports `2.0.0-alpha.2`; the Windows
+file version is `2.0.0.0`. The stable 1.x install below is separate. Alpha writes to its own `prerelease/` roots by
 default and imports recognized 1.x settings once, read-only. It does not
 import your overlays, plugins or credentials. Configure spare ports to run both
 instances at once, and do not point alpha at a live 1.x overlay directory.
@@ -50,7 +50,8 @@ first-start migration, and changes to tools and overlays.
 
 ### Portable archive
 
-The current release is **1.2.5**. Download `vosu-linux-v1.2.5.zip` or `vosu-windows-v1.2.5.zip` from the [v1.2.5 release](https://github.com/18-lab-dev/vosu/releases/tag/v1.2.5), then:
+For the stable 1.x channel, download `vosu-linux-v1.2.6.zip` or
+`vosu-windows-v1.2.6.zip` from the [v1.2.6 release](https://github.com/18-lab-dev/vosu/releases/tag/v1.2.6), then:
 
 1. Extract the complete archive into a writable directory. Its root contains `vosu` or `vosu.exe`, plus `LICENSE`.
 2. On Linux, restore the executable bit if your archive tool removed it: `chmod +x vosu`.
@@ -91,11 +92,11 @@ Download the package for your distribution from the matching
 
 ```sh
 # Debian 12+ / Ubuntu 22.04+
-sudo apt install ./vosu_1.2.5_amd64.deb
+sudo apt install ./vosu_1.2.6_amd64.deb
 # Fedora
-sudo dnf install ./vosu-1.2.5-1.x86_64.rpm
+sudo dnf install ./vosu-1.2.6-1.x86_64.rpm
 # Arch Linux
-sudo pacman -U vosu-1.2.5-1-x86_64.pkg.tar.zst
+sudo pacman -U vosu-1.2.6-1-x86_64.pkg.tar.zst
 ```
 
 Arch users can build the source `vosu-git` package from the AUR once it is
@@ -184,7 +185,11 @@ For a later manual upgrade, stop vosu, replace the executable and `LICENSE` with
 
 ### Automatic updates
 
-`ENABLE_AUTOUPDATE=true` follows stable `18-lab-dev/vosu` releases. The updater verifies the selected platform archive against its published SHA-256 digest, stages exactly one root executable, and uses a crash-recoverable helper and rollback flow.
+`ENABLE_AUTOUPDATE=true` follows `18-lab-dev/vosu` releases. Stable builds
+follow stable releases only; prerelease builds also discover newer
+prereleases. The updater verifies the selected platform archive against its
+published SHA-256 digest, stages exactly one root executable, and uses a
+crash-recoverable helper and rollback flow.
 
 `POST /api/runUpdates` starts the same update path from the same-origin dashboard. Set `ENABLE_AUTOUPDATE=false` or launch with `--update=false` to stop startup installation; `--update=true` enables it for one launch. Release builds still check GitHub for the latest release at every start so the dashboard can offer the update. The [privacy policy](PRIVACY.md) lists that and every other network request.
 

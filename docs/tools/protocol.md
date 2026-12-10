@@ -52,7 +52,7 @@ author = "18-LAB"                 # optional
 homepage = "https://…"            # optional
 icon = "web/icon.svg"             # optional, inside the package
 banner = "web/banner.svg"         # optional, inside the package
-host = ">=2.0.0-alpha.1, <3.0.0"  # semver requirement on the running vosu
+host = ">=2.0.0-alpha.2, <3.0.0"  # semver requirement on the running vosu
 
 [ui]                              # required
 root = "web"                      # static directory served at /tools/<id>/

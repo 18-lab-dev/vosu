@@ -247,8 +247,8 @@ replaces = []                     # optional, default []; grammar matches `id`'s
   (`abi_version`, below) or to any package's own `version`.
 - `host` is matched against the daemon application version, not the independent
   SDK or ABI version. Alpha packages must explicitly include the prerelease,
-  for example `host = ">=2.0.0-alpha.1, <3.0.0"` for this alpha. A stable-only
-  range such as `>=2.0.0` does not match `2.0.0-alpha.1`. **A8.5 (adopted
+  for example `host = ">=2.0.0-alpha.2, <3.0.0"` for this alpha. A stable-only
+  range such as `>=2.0.0` does not match `2.0.0-alpha.2`. **A8.5 (adopted
   2026-11-24):** for stable `2.0.0` releases, bundled and official manifests
   and catalogs default to `host = ">=2.0.0, <3.0.0"`, retaining
   alpha-compatible ranges only where the owner explicitly requests them;

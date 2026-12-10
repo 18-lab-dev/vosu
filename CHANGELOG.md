@@ -2,431 +2,281 @@
 
 All notable user-visible changes to vosu are documented here. Older sections are retained release history and use the product names and artifact names that were current at the time.
 
-## Unreleased — 2.0 authoring and migration
+## 2.0.0-alpha.2 — prerelease
 
-- Linux process plugins now require kernel 5.8 or later so timed channel
-  waits and shutdown can drain wakeups without blocking. This does not affect
-  core or in-process plugins.
-- The dashboard stays scannable with tens of overlays, tools and plugins. One
-  **Needs attention** strip replaces the stacked banners; Overlays, Tools and
-  Plugins gain filter chips with counts (**All**, **Needs attention** and
-  state), a sort and, on Overlays and Tools, a remembered **Grid**/**List**
-  view. Tool and plugin rows show one action for their state and move the
-  rest into a **⋯** menu, plugin details fold open per row, and overlay
-  previews load only as cards come into view. See
-  [Dashboard at scale](docs/architecture/dashboard-ux.md).
-- **Plugins** can trust a local process-plugin folder across rebuilds. Approval
-  is still required for a different folder or new capabilities, and folder
-  trust can be revoked from the plugin card.
-- Web-tool authors can list exact local development-server origins with
-  `DEV_TOOL_ORIGINS` in `vosu.toml`. A new
-  [Hello plugin](examples/plugins/hello-plugin/) demonstrates building,
-  loading, configuring and checking a native plugin.
-- Windows offers an optional per-user installer with a Start Menu shortcut and
-  Start at login. A fresh copy in OneDrive or in a read-only folder uses Windows
-  profile storage; existing portable data stays in place. Installed copies
-  still update automatically from the portable ZIP.
+The second vosu 2.0 development prerelease brings the native plugin runtime,
+web tools, catalog v2, a more scalable dashboard, and extensive performance
+improvements. It is intended for testers and plugin, tool and overlay authors.
+It remains a GitHub prerelease, not the repository's latest stable release.
+Your 1.x installation stays separate. The 2.0 contracts may still change
+before the stable release.
+
+### Dashboard
+
+- **Plugins** has its own tab, separate from web-only Tools. A compact
+  **Needs attention** strip replaces stacked banners; Overlays, Tools and
+  Plugins gain filter chips with counts and sorting, and Overlays and Tools
+  remember your Grid/List preference. Rows have a primary action and a
+  **⋯** menu; overlay previews load as cards come into view.
+- Installed overlays, web tools and plugins show their **Requires** and
+  **Optional** plugin dependencies, while plugins also show **Used by**.
+  Missing or disabled requirements remain visible as warnings. The details
+  drawer lists providers, their states and capabilities, and consumers
+  grouped by kind, with links between items. The plugin **›** opens this
+  drawer rather than expanding its row.
+- See plugin source trust, runtime, approval, load errors and current
+  status; review blocked web tools and failed plugin installs directly from
+  their cards. Open plugin logs (including process stdout/stderr), open
+  package folders and rescan local installs. Invalid manifests have
+  actionable errors rather than silently hiding packages.
+- Edit per-plugin settings, including the bundled game and overlay hosts,
+  on the Plugins page. Defaults are applied, password settings are
+  write-only (blank preserves the existing value, **Clear** removes it),
+  and an invalid save changes nothing. Corrupt or unsupported plugin
+  settings stores are left untouched with a warning.
+- Better update feedback, manual **Check for updates**, and a **Clear failed
+  update** control if an update was quarantined. The Settings page clarifies
+  unsaved changes, restart requirements, API key and catalog source controls.
+  A stale dashboard session offers a reload instead of leaving actions unusable.
+- You can disable the dashboard with `ENABLE_DASHBOARD = false` in
+  `vosu.toml` or `VOSU_DASHBOARD=off` at startup. This takes effect on restart;
+  the dashboard listener and redirects are disabled, but overlays, API v1,
+  and tool hosting keep running. Logs and Quit remain available in the tray.
+  A second launch still detects the running daemon with the dashboard off.
+
+### Catalogs, installation and plugins
+
+- Catalog v2 installs overlays, web tools and plugins together through one
+  reviewed plan. It resolves required versioned capabilities, displays
+  dependencies, native runtimes, source trust, approvals and any install-path
+  access before confirmation, and reports package-by-package job outcomes.
+  Optional capabilities never cause automatic installations.
+  Plans expire after ten minutes and must be reviewed again when the
+  catalog or installed dependencies have changed.
+- **Settings → Catalog sources** supports GitHub (including release/tag
+  URLs), GitLab, Gitea/Forgejo and static HTTPS catalogs with per-source
+  fetch status, reorder, enable/disable, trust, private-network access and
+  write-only credentials. Credentials stay scoped to their exact source,
+  are cleared when it is removed and are never sent to package downloads.
+  They are stored in restricted local files, not an encrypted keyring.
+  Malformed catalog stores are not overwritten. Failed sources contribute
+  no candidates; installed packages remain in place.
+- Catalog packages are size- and SHA-256-verified, checked against their
+  declared manifests and schemas, and installed transactionally with
+  crash recovery. ZIP checks reject unsafe paths, duplicates and
+  incompatible Windows names while preserving safe Unix executable bits.
+  Review a plan before uninstalling: required providers cannot be removed
+  while a kept package needs them; unused dependency-only plugins are
+  removed automatically, unless explicitly kept. Data and settings are
+  retained by default.
+- Running games can offer installation of matching game-support plugins
+  through the ordinary review and approval flow. No download or trust
+  grant happens automatically.
 - Import or drop a local ZIP on **Overlays**, **Tools**, or **Plugins**.
-  GitHub-style enclosing folders are accepted; local conflicts offer replacement.
-  Catalog-managed packages are protected. Imported tools and plugins need
-  fresh trust or approval, even when replacing a trusted local copy.
-- Stable upgrades can review official 1.x replacements from the migration
-  banner. Check the catalogs, then review and confirm the usual install plan.
-  Supported legacy data and settings transfer before the new plugin starts;
-  existing 2.0 data is kept and a collision is shown rather than blocking
-  startup.
-- **Plugins** reports the supervised vosulay runtime separately from the loaded
-  plugin and offers **Start**, **Stop**, and **Restart**. Its default backend
-  follows vosu's overlay listener; the vosulay tray opens the editor directly.
-- New [plugin](docs/plugins/authoring.md) and [overlay](docs/overlays/authoring.md)
-  authoring guides and a [1.x → 2.0 migration guide](docs/migration/2.0.md)
-  cover the web-only tool model, the native approval boundary, alpha's
-  read-only settings import, dual catalogs and the approved stable
-  data/settings transfer. Adapting an overlay does not require native
-  permissions or access to private paths.
-- The independent `vosu-plugin-api` SDK versions `1.0.0-alpha.1` and
-  `1.0.0-alpha.2` are published on crates.io. Both use ABI v1; alpha.2
-  adds job artifacts. The application's version and package `host`
-  requirement are separate.
-- The [API field differences reference](docs/v2/field-differences.md) explains
-  compatibility quirks, 1.x removals and API v1 replacements for overlay and tool authors.
-- API v1 reports stable osu!standard's combo-end bonus counts as `legacyGeki`
-  and `legacyKatu` in live and result statistics. Compatible feeds are unchanged.
-- Game-file requests with a stale `If-Range` validator return the full file
-  instead of a partial response.
-- Live osu! performance calculations and state updates for overlays and tools
-  do less CPU work without changing the published data.
-- Calculating performance without supplying precomputed difficulty now respects
-  `passed_objects`, so the result uses the requested prefix instead of the full map.
+  GitHub-style enclosing folders are accepted; local conflicts offer
+  replacement and catalog-managed packages are protected. Imported tools
+  and plugins need fresh trust or approval, including replacements.
+- Native process plugins can now run from both catalog installs and local
+  development packages. Review the exact manifest, library and requested
+  capabilities; untrusted native packages need explicit approval, and
+  catalog approvals are separate from local ones. Plugins are supervised
+  and can be stopped, restarted or revoked.
+  Repeated crashes latch the plugin as failed until manual restart. Updates
+  and uninstalls stop the old host before moving its files.
+- Local process plugins can be loaded with `--plugin <directory>` or placed
+  in the local plugins folder. For a development folder you control, you can
+  opt to trust that folder across rebuilds; a different folder or new
+  capabilities still need approval, and trust can be revoked.
+- Trusted catalog web tools can be trusted automatically. Revoking tool
+  trust ends its launch sessions. Revoking native source trust clears
+  process approvals; already-running in-process code is clearly marked as
+  **revocation pending restart** rather than claiming it stopped. vosu does
+  not restart automatically.
+- The vosulay integration reports its supervised runtime separately from
+  the loaded plugin, with **Start**, **Stop** and **Restart** controls.
+  Its default backend follows the overlay listener, and its tray opens
+  the editor directly.
 
-## Unreleased — 2.0 M8
+### Performance and calculation
 
-The in-tree application version remains `2.0.0-alpha.2` until the stable `2.0.0` release cutover.
+- Much faster osu!stable and osu!lazer memory capture and brokered reads,
+  with fewer native read calls and less copying and allocation. Live
+  reducers, plugin state publication and state-bus subscriptions do less
+  work on each update while preserving published values.
+- Substantially faster JSON encoding and filtering for the compatibility
+  APIs, including gosuMemory, streamCompanion and the legacy v2 feeds.
+  HTTP and WebSocket transport reuse more work across subscribers and
+  reduce CPU overhead, while retaining the existing wire contracts and
+  latest-state delivery behavior.
+- Catalog dependency resolution, ZIP preflight and extraction perform less
+  CPU work. Startup is faster, with fewer threads, redundant reads and
+  writes. On Linux, a native tray implementation and fewer dependencies
+  reduce executable size and idle memory usage.
+- Faster beatmap decoding, difficulty, progressive calculations and pp
+  across osu!, taiko, catch and mania. Optimized engines are checked
+  bit-for-bit against the pinned reference calculators in debug and
+  release, including partial and converted maps; fallback paths are
+  retained. See [the calculator decision](docs/decisions/0027-fast-calculator-reference-oracle.md)
+  and [benchmark guide](docs/testing/benchmarks.md).
+- Performance calculations without precomputed difficulty now honor
+  `passed_objects` rather than using the full map.
 
-- **Hardened plugin settings store (M8-L1):** `PluginSettingsStore` (`<config>/plugins/settings.json`, format v1, 4 MiB cap) now publishes via `atomic_replace`/`read_published`, enters a fail-closed state with redacted diagnostics on corruption or unsupported versions instead of overwriting data, and provides schema-validated `import_missing_overrides` preserving existing valid overrides and explicit `false`/`0`/`""` values.
-- **Normal-root 1.x → 2.0 migration and settings cutover (M8-L2):** Added the crash-recoverable offline migration engine (`crates/vosu-core/src/migration/`, `<config>/migration-v2-journal.json`) for release roots (prerelease roots remain isolated). Deleted Bridge B2 and core's M7 `STATIC_FOLDER_PATH` seeding: `vosu.osu`'s five settings (`CALCULATE_PP`, `POLL_RATE`, `PRECISE_DATA_POLL_RATE`, `SHOW_MP_COMMANDS`, `READ_MANIA_SCROLL_SPEED`) and `vosu.overlayhost`'s `static_folder_path` now live exclusively in `<config>/plugins/settings.json` (edited under **Tools → Plugins** via `GET`/`POST /api/plugins/<id>/settings`). Migration strips the 6 moved keys and 4 retired keys (`ENABLE_KEY_OVERLAY`, `ENABLE_MANIA_KEY_HIT_ERRORS`, `ENABLE_HIT_OFFSETS`, `V2_SUBSCRIPTION_DEBOUNCE`) from canonical `vosu.toml`, copies 1.x catalog sources verbatim with exact-official-only trust, disables 1.x `tool.toml`-only user tools (`needs-2.0-update`) while leaving durable data/settings and user overlays intact, and records offline official replacement `pending_intents` plus closed AF.2 copy-only data/settings transfers. Covered by the 27-test native `migration_compat` corpus.
-- **Fail-closed day-0 release gate (M8-L3 G0):** Added `scripts/check-day0.py` and `scripts/day0_evidence.py`, wired into `.github/workflows/release.yml` and `scripts/sign-release.py` for stable `>= 2.0.0` tags. Verifies unauthenticated latest releases for `18-lab-dev/vosu-tools`, `18-lab-dev/vosulay`, `18-lab-dev/vosu-overlays` (`catalog-v2.json`), and `18-lab-dev/vosu-overlay-quickstart` (SemVer major 2), strictly validates `tests/fixtures/upstream/DIVERGENCES.md` (rejecting any `temporary` or malformed row), and verifies the candidate-bound format-1 release evidence manifest.
-- **Standalone C ABI header asset and 2.0 release smoke (M8-L4 R0):** `scripts/package-release.py` and the release workflow now publish `vosu_plugin.h` (`include/vosu_plugin.h`) as a standalone signed release asset alongside the unchanged two-entry daemon ZIPs and Linux packages. Modernized `vosu-release-smoke` to validate vosu 2.0 production binaries (all 7 bundled plugins, absence of `test-harness` endpoints, `vosu plugin-host` argument rejection, `/api/ingame` 404 policy, and Windows job process cleanup).
+### Platform, desktop and updates
 
-## Unreleased — 2.0 M7
+- Prerelease builds can now discover newer prereleases as well as stable
+  upgrades; stable builds still do not offer prereleases. Major-version
+  upgrades require consent.
+- Windows offers an optional per-user installer with a Start Menu shortcut
+  and **Start at login**. Fresh copies in OneDrive or read-only folders use
+  Windows profile storage, and existing portable data stays in place.
+  Profile storage persists across updates and moves. Installed copies
+  self-update using the portable ZIP, not the installer.
+- Windows GUI startup errors are shown in a dialog; running from an existing
+  terminal retains output and exit codes. The tray shows useful status and
+  links to the overlay and config folders when the dashboard is enabled.
+  Linux adds native tray support, desktop actions for Dashboard and Logs,
+  better terminal selection for logs and a dashboard warning if memory-read
+  capabilities are missing.
+- The native broker publishes `broker.json` before the API accepts requests,
+  avoiding a startup race for native clients.
+- **Linux process plugins require kernel 5.8 or later and seccomp.** They
+  do not inherit vosu's file capabilities and do not require `--setup` to
+  start. This kernel floor does not apply to core or in-process plugins.
+  Process hosts are not a sandbox. On Windows, their job and inherited
+  handles are isolated from unrelated daemon children.
+- Unknown command-line flags and positional commands now return a usage
+  error. `vosux` supports help and listing plugin actions and reports
+  broker/HTTP/connection failures more clearly.
 
-- Catalog-installed process plugins now start in supervised plugin hosts
-  after approval, including after vosu restarts. Manage their approval and
-  lifecycle from the Plugins section. Updates and uninstalls stop the old
-  host before moving its files; changed bytes require new approval.
-  Development approvals and catalog-installed approvals are kept
-  separately. On Linux, process hosts require kernel 5.8 or later and
-  seccomp, but do not require `--setup`; they never inherit its file
-  capabilities. The fifth unexpected loss in five minutes latches that
-  host as failed until a manual restart.
-- Plugins can subscribe to session events from `create`; vosu replays existing
-  sessions once the plugin is ready. Demand-driven providers such as Map
-  analysis can now see sessions without waiting for a direct action.
+### Migration and breaking changes
 
-- Process plugins can request Linux user namespaces, with explicit
-  per-artifact approval. This lets plugins such as the replay renderer use
-  Chromium's sandbox. The install plan and approval prompt disclose the
-  request; other plugins and Windows launch behavior are unchanged.
-  Packaging an opt-in requires the published `vosu-plugin-api`
-  `1.0.0-alpha.3` checker or later; older checkers reject the runtime table.
-  The native ABI remains v1. The in-tree application is now `2.0.0-alpha.2`.
-  Plugins using `[runtime.linux]` must declare `host = ">=2.0.0-alpha.2, <3.0.0"`;
-  the published `2.0.0-alpha.1` does not support that table.
+- Prereleases still use isolated `prerelease/` roots and a one-time read-only
+  import of recognized 1.x settings. They do not copy normal-root overlays,
+  plugins or credentials. Stable 2.0's first-start migration is now
+  crash-recoverable: it preserves existing user overlays, catalog source
+  order and enabled flags, grants initial trust only to exact official
+  sources, and leaves legacy tools and data in place but disabled.
+- Stable upgrades can check official replacements from the migration
+  banner and review the ordinary install plan. Supported legacy data and
+  settings transfer before the replacement plugin starts. Existing 2.0 data
+  is kept and collisions are reported instead of blocking startup. See the
+  [1.x → 2.0 migration guide](docs/migration/2.0.md).
+- The osu! settings `CALCULATE_PP`, `POLL_RATE`, `PRECISE_DATA_POLL_RATE`,
+  `SHOW_MP_COMMANDS`, `READ_MANIA_SCROLL_SPEED`, and the overlay host's
+  `static_folder_path` (formerly `STATIC_FOLDER_PATH`) now belong to their
+  respective plugins, not core `vosu.toml`. Stable migration moves them
+  without overwriting existing valid plugin values. The old
+  `ENABLE_KEY_OVERLAY`, `ENABLE_MANIA_KEY_HIT_ERRORS`, `ENABLE_HIT_OFFSETS`
+  and `V2_SUBSCRIPTION_DEBOUNCE` keys are retired.
+- Tools are now web-only packages (`manifest.toml`, `kind = "tool"`).
+  Legacy `tool.toml`-only tools are disabled as needing a 2.0 update; they
+  cannot be trusted, launched, served or proxied. Their service processes,
+  readiness, ports, service tokens, autostart, logs, and
+  `/tools/<id>/api/*` proxy are removed. Native functionality belongs in a
+  separately packaged plugin. Disabling, removing or replacing a web tool
+  ends its launch sessions and requests cancellation of their jobs.
+- Use `/tools/_host/v2/bridge.js` and API v1 instead of the removed v1 bridge,
+  `vosu.fetch`, old tool host settings/context/self/overlay APIs and CLI
+  routes. The old tool service management APIs and immediate catalog
+  install/update/uninstall APIs are gone; use the dashboard catalog plans.
+  `GET /api/tools[/<id>]` no longer returns service-era fields.
+  Dashboard management APIs for catalogs and plugin settings require
+  dashboard-origin authorization and CSRF.
+  `vosux <plugin-id> <action>` replaces the old tool command form and
+  `vosux --sources`, `--install`, `--update`, `--uninstall` are removed.
+  See the [tool protocol](docs/tools/protocol.md#deleted-404).
+- `/api/ingame` is not served by 2.0; it returns 404, not a redirect.
+  Use standalone vosulay or its official `vosulay-editor` web tool and
+  `vosu.vosulay` plugin. The dashboard reports attempted uses of removed
+  routes (`/api/ingame`, `/websocket/v2/subscribe`, `/files/skin/`) for 24
+  hours after the last request or until restart. It identifies the overlay
+  when possible and links to migration help without disabling the overlay
+  or automatically installing a replacement.
+- API v1 lives on the overlay listener, not the dashboard listener.
+  Dashboard counter search is only on the dashboard listener.
+  Counter routes with missing folder or URL components return 404; overlay
+  HTML needing `COUNTER_PATH` injection is capped at 64 MiB rather than
+  serving large pages without the injected script.
 
-- Fixed a process-plugin disconnect when concurrent sends published acknowledgement IDs out of order.
+### Authors and SDK
 
-- Session-bound actions can now run against sessions owned by another plugin.
-  The provider learns the session handle before the action is invoked.
-  The provider can subscribe to that session's state from the action handler.
+- The independent `vosu-plugin-api` SDK is available on crates.io in
+  `1.0.0-alpha.1`, `1.0.0-alpha.2` (job artifacts) and `1.0.0-alpha.3`
+  (Linux runtime manifest validation). The ABI remains v1. The daemon
+  version and the package `host` requirement are independent; packages
+  using the new artifact or `[runtime.linux]` contracts require
+  `host = ">=2.0.0-alpha.2, <3.0.0"`.
+- The SDK builds independently of the workspace. Its public
+  `export_plugin!` forms support serialized and concurrent `cdylib`s;
+  bundled-only glue, `PlanMemory` and `HostServices::submit_read_plan_sync`
+  are no longer part of the public SDK. `HostServices::send_flat`, `StageRef`
+  and `encode_read_plan_submit_into` are available for streamlined
+  publishing and asynchronous reads.
+- `vosu-package-check` validates catalogs, packages, manifests, settings
+  and action schemas using the same rules as the host. Invalid settings
+  schemas are rejected at installation, not just when loading.
+  Catalog package size can be configured with `MAX_PACKAGE_MIB`
+  (1–4096, default 512).
+- Release assets include the standalone signed `vosu_plugin.h` C ABI
+  header for native authors, in addition to the daemon archives and
+  platform packages.
+- Plugins may opt in to Linux user namespaces (for example, Chromium's
+  sandbox), with explicit per-artifact approval even from a trusted
+  catalog. Use SDK checker `1.0.0-alpha.3` or later for this runtime table.
+- Plugins can subscribe to session events during creation and receive
+  existing sessions when ready. Session-bound actions may target another
+  plugin's session; the provider gets the session handle and can subscribe
+  to its state. Plugins can publish plain values in their own declared
+  namespace on other plugins' sessions after attachment. They cannot
+  publish into core/other namespaces or publish guest resource references;
+  these fields disappear when the publishing plugin unloads.
+- Plugin actions can return job-owned files such as exports, rendered
+  videos and replays, streamed only to the authorized launch session or
+  broker. The job lists `artifacts`; `vosux` prints the list on stderr.
+  Web tools can use `handle.artifacts()` or `vosu.artifacts(jobId)` with
+  `fetch` and `download`, including byte ranges and HEAD. Files are
+  released when jobs fail, expire or their launch session ends.
+- Native plugins with the declared capability can query installed overlays
+  using `vosu.overlayhost.overlays.query`. It returns paginated overlay IDs,
+  names, page URLs, package versions when available, non-password settings
+  and the current overlay listener origin, never private file paths.
+  Web tools and `vosux` cannot call this action.
+  See the [overlay query contract](docs/v2/catalog-v2.md#overlay-query-action).
+- API v1 gains `GET /api/v1/schema` and `GET /api/v1/actions` for schema and
+  action introspection. The web tool bridge confines launch credentials to
+  its action/job requests, strips the launch fragment immediately and keeps
+  direct visits, reloaded pages and replayed launch links read-only. Tool UI
+  directories serve their `index.html` with canonical trailing-slash URLs.
+  The shared design guide is served at `/tools/_host/v1/design`; the old
+  `/assets/tool-bridge.js` and `/assets/design.html` copies are removed.
+- Use `DEV_TOOL_ORIGINS` in `vosu.toml` for exact local development server
+  origins. See the build-free [Hello web tool](examples/tools/hello-web/),
+  [Hello plugin](examples/plugins/hello-plugin/), [plugin authoring guide](docs/plugins/authoring.md),
+  [overlay authoring guide](docs/overlays/authoring.md) and
+  [API field differences reference](docs/v2/field-differences.md) for
+  examples, compatibility quirks, removals and replacements.
 
-- Shutdown closes the overlay command and API v1 subscription WebSockets and
-  waits for their workers before destroying plugin instances. Slow plugin
-  cleanup no longer leaves these connections open.
+### Fixes
 
-- Isolated test-harness discovery detaches fixture sessions when their processes
-  exit and does not attach to a recycled PID.
-
-- Plugin settings: the Tools page has a **Settings** dialog for every
-  non-bundled plugin, catalog-installed ones included, served by the new
-  dashboard-only `GET`/`POST /api/plugins/<id>/settings`. Values come from
-  the plugin's validated `settings.schema.json` with its defaults applied;
-  `password` values are never shown again (blank keeps the stored one,
-  **Clear** removes it, and a failed save clears what was typed). A save is
-  validated as a whole: an unknown setting or wrong type changes nothing,
-  and a valid one reaches the plugin as one complete `SETTINGS_CHANGED`.
-  vosu stores them in `plugins/settings.json` in its config directory.
-- The Tools page lists **Plugins** (native code vosu loads) apart from
-  **Web tools** (pages it serves). Catalog plugins show their source trust,
-  runtime, approval and load outcome, and a plugin whose trust was revoked
-  while it runs inside vosu says *revocation pending restart*: it keeps
-  running until you restart vosu, which vosu never does for you. Untrusting
-  a source names such plugins instead of claiming they stopped. Web tool
-  cards show **Update available** when the tool's own catalog source lists
-  a newer installable version (`ToolView.update_available`).
-- Uninstalling the last web tool closes its Details drawer instead of
-  blocking the rest of the Tools page.
-- Installed tools and plugins that require a core resource kind
-  (`resource:chart.file`, `.audio`, `.background`, `.set` or
-  `resource:skin`) now see it as always available at the `vosu.chart` /
-  `vosu.skin` schema version, as the install resolver already did. Before,
-  the tool host reported them as missing and blocked such tools.
-- Plugins can list installed overlays again: the bundled overlay host
-  provides the sessionless action `vosu.overlayhost.overlays.query`, which
-  a plugin calls after declaring it in `requires` or `optional`. Each page
-  (up to 50, resumed with `after`) gives every overlay's folder id, display
-  name, entry page URL, version when the package states one and its current
-  settings values, with no file path and no `password` value. Tools and
-  `vosux` cannot call it; it replaces 1.x's `/tools/_host/v1/overlays` for
-  plugins such as the replay renderer, which no longer need their own
-  overlay-folder setting. Each page also names `origin`, the overlay
-  listener's base URL as vosu actually serves it (for example
-  `http://127.0.0.1:24050`), so a plugin can load overlay pages without
-  asking a browser; it follows a listener rebind and is `null` while the
-  overlay listener is not bound.
-
-- Job artifacts (AF.12): a plugin action run by a tool or `vosux` can
-  declare protected or sessionless output files (an export, a stored replay,
-  a rendered video) owned by that one job. `GET`/`HEAD
-  /api/v1/jobs/{job}/artifacts/{artifact}` serves them only to the launch
-  session or broker that can read the job, with one byte range,
-  `Cache-Control: no-store` and `Content-Disposition: attachment`, streamed
-  without buffering and released when the job expires, fails, or its launch
-  session ends. A succeeded job lists them as `artifacts`; `vosux` prints that
-  list on stderr. A tool reads them through the bridge: `handle.artifacts()`
-  or `vosu.artifacts(jobId)` return each artifact with `fetch` (whole, one
-  byte range or `HEAD`) and `download`, which streams into the file the user
-  picks where the browser supports it. Public resources are unchanged. The
-  plugin SDK gains the `ARTIFACT_DECLARE`/`DECLARED`/`OPEN`/`RELEASE` opcodes
-  in `vosu-plugin-api` `1.0.0-alpha.2`.
-- vosu 2.0 does not serve `/api/ingame`, and the clean-room reimplementation
-  that ADR 0021 had planned is dropped (owner decision, 2026-11-25). Every
-  request gets the ordinary 404 that other removed routes return, as in 1.x
-  since the in-game overlay was removed. Use vosulay standalone or with the
-  separately installed vosulay runtime and the official `vosulay-editor`
-  tool and `vosu.vosulay` plugin. The daemon logs one warning per run on the
-  first `/api/ingame` request.
-- The dashboard shows a notice when an overlay, or an unidentified client,
-  still requests a route 2.0 removed: the selected-field feed
-  `/websocket/v2/subscribe`, the skin folder listing `/files/skin/` or
-  `/api/ingame`. It names an overlay only when vosu can tell which installed
-  overlay sent the request, shows how many requests and how long ago, and
-  links the new [migration guide](docs/v2/migration-from-1x.md#overlays-that-used-removed-apis).
-  The overlay stays enabled. For `/api/ingame` the notice offers to install
-  vosulay through the normal install plan and its approvals, or to launch
-  it when it is installed. Notices are kept in memory for 24 hours after the
-  last request and cleared on restart; dashboard previews are not counted.
-  `GET /api/dashboard/status` gains `removed_routes`, and a removed route on
-  the dashboard listener is an ordinary unknown route that is not recorded.
-- The dashboard can be turned off: set `ENABLE_DASHBOARD = false` in
-  `vosu.toml` or start vosu with `VOSU_DASHBOARD=off` (any other value of
-  that variable stops startup). Off, vosu binds no dashboard listener, opens
-  no browser, skips the second-launch dashboard check and shows only **Show
-  logs** and **Quit** in the tray; `GET /api/dashboard` and the overlay
-  listener's dashboard redirects return 404, while overlays, API v1 and tool
-  hosting keep running. `/api/settingsSave` rejects `ENABLE_DASHBOARD`, and
-  a live edit of the key takes effect only after a restart.
-- The dashboard uses overlay-origin API v1 session summaries without a
-  live state subscription. API v1 is not served or proxied on the
-  dashboard listener. **Show logs** and `vosu logs` still read local
-  logs with the dashboard off; there is no network log endpoint.
-- Overlays are hosted by the bundled `vosu.overlayhost` plugin: discovery,
-  the community catalog and its cards, download, update and delete, names
-  and aliases, settings and profiles, `/websocket/commands` and overlay
-  static serving. Core still checks API keys, the native broker, dashboard
-  origin and `X-Vosu-CSRF` before any of these runs, and keeps opening the
-  overlay folder or root. Routes, methods, payloads and key scopes are
-  unchanged except as listed below.
-- `GET /api/counters/search/<query>` is served on the dashboard listener
-  only, like the other dashboard reads; the overlay listener answers 404.
-  An empty query (`/api/counters/search/?source=installed|available`)
-  returns the whole list, which the dashboard's Overlays and Available pages
-  load.
-- A counter route whose folder or URL is empty (for example
-  `POST /api/counters/delete/` or `GET /api/counters/settings/`) is 404
-  instead of a `{"error":"no folder name"}` body.
-- An overlay HTML page larger than 64 MiB that needs the injected
-  `COUNTER_PATH` script returns 500 instead of streaming without it.
-- Tools are web-only 2.0 packages (`manifest.toml`, `kind = "tool"`). The
-  bundled `vosu.toolhost` plugin serves each tool's static UI, icon, banner
-  and password-filtered `_settings`, the v2 bridge and the theme and design
-  assets; core keeps tool state, settings, launch codes, launch sessions and
-  action authority.
-- A 1.x package with only `tool.toml` is listed as `disabled` with
-  `status_detail: "needs-2.0-update"`. It is never parsed, started, proxied or
-  served; enabling, trusting or launching it returns 400. Its files, settings,
-  trust record and data are kept unchanged for the 2.0 migration.
-- Removed tool services and everything around them: process supervision,
-  readiness, ports, service tokens, autostart and logs, the
-  `/tools/<id>/api/*` proxy (every method is now 404 and never falls through
-  to a static file), `GET /tools/_host/v1/{self,settings,context,overlays}`,
-  `GET /tools/_host/v1/bridge.js`, the `/tools/_host/v1/cli*` routes,
-  `POST /api/tools/<id>/{start,stop,restart,open-data,clear-cache}`,
-  `GET /api/tools/<id>/logs` and `PUT /api/tools/<id>/autostart` (all 404).
-  Disabling, removing or replacing a tool now ends its open tabs' sessions
-  and requests cancellation of the jobs they started.
-- `GET /api/tools[/<id>]` returns the 2.0 `ToolView`. The service-era
-  fields (`kind`, `startup`, `autostart`, `cli`, `api`, `permissions`,
-  `process`, `required_by`, `path` and others) are gone.
-  `update_available` reflects newer installable versions from the tool's
-  own catalog source.
-- A request for a directory inside a tool's UI, such as `/tools/<id>/docs/`,
-  serves that directory's `index.html`; `/tools/<id>/docs` redirects to it.
-- `vosux` keeps only the plugin action form
-  (`vosux <plugin-id> <action> …`). The tool form and its `--list`, `--json`,
-  `--open` and `--autostart` options exit with usage status 2.
-- Removed `docs/tools/tool.schema.json`, the 1.x `tool.toml` editor schema.
-- `/tools/_host/v2/bridge.js` is the only tool bridge. `vosu.fetch` and
-  `assets/server/tool-bridge-v1.js` (with its `/websocket/v2/subscribe`
-  client) are removed; `/assets/tool-bridge-v1.js` is 404, and so are the
-  `/assets/tool-bridge.js` and `/assets/design.html` copies (use
-  `/tools/_host/v2/bridge.js` and `/tools/_host/v1/design`).
-- The shared design files under `/assets/` and `/favicon.ico` are served by
-  `vosu.toolhost` on both listeners (the overlay listener only while the
-  dashboard is off); `/assets/` names outside the design and dashboard sets
-  are 404.
-- The bridge removes the launch fragment before any asynchronous work, sends
-  the session only on the API v1 action and job requests it builds, and
-  rejects `.` and `..` as a session target. A reload, bookmark or replayed
-  launch URL stays read-only.
-- The tool protocol, authoring reference, tutorial, design guide and README
-  describe 2.0 web tools only: package, frozen routes, launch sessions, API
-  v1 pointers, resources and actions. `examples/tools/hello-python` is
-  replaced by the build-free web example `examples/tools/hello-web`.
-- A plugin can publish its own namespace into a game session another plugin
-  owns (plugin ABI §6.6 amendment, 2026-11-26), so tool plugins such as
-  `vosu.tools.map-analysis` and `vosu.tools.server-pp` can serve their fields
-  for every client. The plugin must have received `SESSION_ATTACHED` for the
-  session as a `vosu.sessions` subscriber, and may publish only plain values
-  in the namespace its `provides` names; common and core namespaces, the
-  owner's namespace, other plugins' namespaces and resource references stay
-  refused with `VOSU_ERR_PERMISSION_DENIED`. These fields are read through
-  API v1 like any plugin namespace, count against the usual commit budgets,
-  produce `DEMAND_CHANGED` for that plugin limited to its own namespace, and
-  are removed when the plugin unloads, crashes or is disabled.
-
-## Unreleased — 2.0 F (SDK packaging)
-
-- Make the `vosu-plugin-api` SDK crate packageable on its own (AF.9): it
-  declares no Cargo features and no workspace dependency, ships a README and
-  its MIT/Apache-2.0 license texts, and its tests build from the packaged
-  crate. `export_plugin!` keeps the `cdylib` forms (`export_plugin!(MyPlugin)`,
-  `export_plugin!(concurrent MyPlugin)`); its bundled form, `PlanMemory`
-  synchronous reads and the read-plan profiler moved to the unpublished
-  workspace crate `vosu-plugin-internal`. `HostServices::send_flat`,
-  `StageRef` and `encode_read_plan_submit_into` are now always available for
-  allocation-free publishing and asynchronous read plans;
-  `HostServices::submit_read_plan_sync` is removed.
-- Add `vosu-package-check`, an example of the SDK crate that runs the SDK's
-  own manifest, schema and catalog-mirror validation over a publisher's
-  catalog and extracted packages against an explicit registry context
-  (AF.10), and `scripts/sdk-package.py verify`, which checks the packaged
-  `.crate` from outside the workspace with an isolated serialized and
-  concurrent consumer. No crate is published by either.
-- The SDK now owns the bounded action-schema compiler
-  (`manifest::action_schema`), the `settings.schema.json` parser
-  (`manifest::settings`) and the package-path and byte-bound rules
-  (`manifest::files`, `catalog::MAX_CATALOG_BYTES`). vosu's installer, plugin
-  loader and archive extractor and `vosu-package-check` all call these, so the
-  checker refuses what the host refuses. Catalog install now also refuses a
-  settings schema that is valid JSON but not the settings array the loader
-  requires.
-
-## Unreleased — 2.0 M6b
-
-- Manage catalogs through catalog v2 in the dashboard. Settings › Catalog
-  sources edits the ordered source list (all source forms), shows each
-  source's fetch status, and has per-source **Trusted** (the exact trust
-  warning before every grant), **Private network** and write-only
-  **Credential…** controls. Tools and plugins on the Tools page and overlays
-  on the Available page install only through a reviewed install plan
-  confirmed once: native code, runtime, trust, required approvals, the
-  install-path disclosure and plan errors are shown first, then the job
-  outcome with each package's load result. Catalog-installed packages can be
-  uninstalled after a preview of the dependencies that go with them, or kept
-  when nothing needs them. Game-support offers for a running game open the
-  same plan. A "Restart vosu to finish" notice names in-process plugins
-  whose removal or revoked trust takes effect only after a restart.
-- Add the dashboard-only `/api/catalog/*` routes (sources, credentials,
-  trust, private network, refresh, entries, install plans and confirmation,
-  jobs, installed packages, uninstall preview/start, promote, offers, art,
-  status); every `POST`/`DELETE` requires dashboard provenance and CSRF.
-- Remove the 1.x immediate catalog install path: `/api/tools/catalog*`,
-  `POST /api/tools/<id>/install|update|uninstall`, the overlay catalog
-  install routes and the `vosux --sources`, `--install`, `--update` and
-  `--uninstall` options. Tools installed by 1.x keep loading; the 1.x
-  source list is no longer rewritten at startup. Test-harness builds use
-  `VOSU_CATALOG_TEST_SOCKET` instead of `VOSU_TOOL_CATALOG_TEST_SOCKET`.
-- Add the D15 catalog-forge gate (`scripts/test-catalog-forge.py`, required in
-  `prepush.py` and CI): a pinned Forgejo behind a throwaway internal CA that is
-  installed only in the test container's OS trust store, exercising private
-  exact-host access, token/Basic receipt and storage, real-forge redirects,
-  foreign-host and same-host package/art denial, and missing-CA/wrong-name
-  failures through the production client. Native Windows store and owner
-  live-forge evidence remain pending.
-- Compose the catalog services once at daemon startup: source/credential and
-  install-journal recovery run before discovery, installed catalog plugins load
-  under current source trust, and catalog game offers follow discovery.
-  Official catalog plugins now register their namespace schemas with official
-  provenance instead of failing as untrusted. Untrusting or removing a source
-  durably clears revoked approvals first and keeps running in-process code
-  "revocation pending restart" until vosu restarts, even after re-trust.
-  Corrupt catalog stores disable their feature without being rewritten.
-- Fetch catalog-v2 release assets through bounded GitHub API, nested-project
-  GitLab, Gitea/Forgejo and literal static protocols with exact asset selection,
-  initial-origin rejection and request-local credentials. Reconcile credential
-  membership before exposing the core fetch service; disabled/failed sources
-  contribute no candidates. Real-CA/owner-forge D15 evidence remains pending.
-- Classify credential kind through the shared source parser, including uppercase
-  HTTPS static URLs, without normalizing exact credential identities.
-- Add exact-identity catalog source settings and HTTPS source parsing, with
-  dedicated trust/private-network mutations and journaled credential-purge
-  recovery. Preserve legacy source lists and migration markers for M8.
-- Add a bounded exact-source credential store in the channel-aware config root,
-  with write-only inputs, redacted presence/errors, serialized durable mutation
-  generations and source-removal purge hooks. Malformed stores are disabled
-  without rewriting; explicit validated replacement repairs them. Persistence
-  follows existing same-directory atomic writes, Unix 0600 temporary/final files
-  and inherited Windows directory ACLs, not a keyring or encrypted secret store.
-  Native Windows ACL/replacement evidence remains pending.
-- Add pure current-source native trust policy and exact artifact approvals.
-  Revocation clears process approvals and reports running in-process code as
-  disabled pending user restart; actual runtime handoff remains M5/W4 work.
-- Resolve catalog capability graphs with bounded deterministic ranked backtracking,
-  retained installed consumers, one version per plugin, dependency-first output,
-  and optional grants that never initiate installation.
-- Detect unknown catalog forges through bounded unauthenticated origin-pinned
-  probes; cache success for the source lifetime and retry failures only on
-  refresh or relevant edits. Publish generation-checked SDK-validated candidate
-  snapshots without discarding alternatives or reusing failed-source entries.
-- Review immutable bounded catalog plans before single-use confirmation, with
-  artifact-bound approvals, stale snapshot refusal, lazy ten-minute expiry,
-  serialized catalog operations and the existing catalog-job polling envelope.
-  Add the dashboard/config `MAX_PACKAGE_MIB` integer setting (1–4096, default
-  512), pinning the same checked byte cap for resolution and executor downloads.
-  Package installation is handed to M6b I0, not implemented by plan creation.
-- Offer "add support" for running games matched by uninstalled catalog game
-  plugins from enabled sources, using the existing discovery service and the
-  runtime process matcher (catalog hints alone never match; overlapping catalog
-  alternatives are allowed). Offers are bounded, never download, approve or
-  trust anything, and vanish on process exit, PID reuse, source changes or
-  install; accepting one builds a normal requested install plan for its exact
-  source. Catalog entries add at most 64 bounded pre-filter hint names and
-  never widen or displace the Linux process-event filter, so path-only entries
-  detect only processes already observed. Native Windows observation evidence
-  remains pending.
-- Install confirmed catalog plans through the core executor: every package is
-  downloaded public-only and credential-free, checked for exact size and
-  SHA-256 from the same handle, ZIP-preflighted into same-filesystem staging
-  (now also refusing duplicate entries and Windows case/device-name/trailing-dot
-  collisions), and verified against its catalog entry with the SDK
-  (manifest, schemas, lanes, target library/UI) before anything is published.
-  The dependency-first graph and its provenance/approval/`installed_for` records
-  commit through a journal with all-or-rollback recovery before discovery/load.
-  The initial handoff deferred process plugins until the M5 runtime was
-  wired in. Native Windows rename/reparse/locked-file
-  and crash-recovery evidence remains pending; root composition, routes and the
-  legacy catalog-v1 install cutover are not part of this change.
-- Uninstall catalog packages through a core uninstall service. The installed
-  provider graph is rebuilt from the committed packages' current manifests with
-  the resolver's own provider selection; no reference count is stored. Removing
-  a provider that a kept package still requires is refused, and the refusal
-  names every dependent; resolved optional grants are dropped instead.
-  Dependency-only plugins that nothing references any more are removed
-  recursively. Built-ins and requested plugins are never removed automatically.
-  Runtime activity stops before the removal is committed. The whole removal
-  commits or rolls back through the install journal, including recovery after a
-  crash. Data and settings are kept unless the user explicitly chooses to remove
-  the uninstalled package's own data. Explicitly requesting an installed
-  dependency promotes it to requested without downloading it again. Native
-  Windows removal evidence is still pending, and routes and root composition are
-  not part of this change.
-
-## Unreleased — 2.0 M5
-
-- Add the internal `vosu plugin-host` command, which core starts once per
-  `runtime = "process"` plugin instance. It runs before any daemon service,
-  drops privileges (Linux) or runs inside a kill-on-close job (Windows)
-  before loading the plugin, and loads only a library whose SHA-256 matches.
-  A malformed or foreign command line exits at once without starting the
-  daemon.
-- Prerelease builds now accept `--plugin <dir>` for `runtime = "process"`
-  plugins. Such a plugin stays unloaded until you approve it in the
-  dashboard's new Plugins section (Tools page), which shows its id, folder,
-  manifest and library SHA-256, capabilities, and that it runs with your
-  account's rights. The approval covers exactly those bytes: a changed
-  library or manifest is refused on the next start or restart until you
-  approve it again. The section also lists each plugin's state (starting,
-  running, restarting, failed, stopped) with restart, stop and revoke. An
-  `in-process` request from `--plugin` is refused in release builds, and
-  stable releases still refuse `--plugin`.
-- Child processes the daemon starts now go through one creation path, so a
-  plugin host's inherited channel handles never leak into other children on
-  Windows.
-- A plugin now always learns that a game session ended, even when its
-  message queue was full at that moment or it was being stopped or
-  restarted (2026-11-25). Previously the session-ended message could be
-  lost in that case. Plugins that follow sessions of other plugins get the
-  same guarantee.
+- API v1 now exposes stable osu!standard combo-end bonus counts as
+  `legacyGeki` and `legacyKatu` in live and result statistics. Compatible
+  feeds are unchanged. Legacy feeds better match expected play clock,
+  pause, FC, skin, settings and calculator responses.
+- Game-file requests honor stale `If-Range` validators by returning the
+  entire file; HEAD responses mirror range headers without sending a body.
+  Media/file types are correctly reported, with unknown bytes served inertly.
+- Lazer clears stale menu and calculation state if no map file is selected.
+  Stable replay capture retries frames torn by a managed-heap move.
+- Core chart, audio, background, map-set and skin resource capabilities
+  are recognized as available by the tool host. Official catalog plugins'
+  declared namespace schemas are registered with their source provenance.
+- Fixed process-plugin disconnects on concurrent acknowledgements and
+  guaranteed delivery of game-session detach events even during a full
+  queue or plugin shutdown. Overlay command and API v1 subscription
+  WebSockets close before plugin instances are destroyed at shutdown.
+- Fixed the dashboard drawer staying open when the last web tool was
+  removed, stale plugin rows and cross-tab counts, duplicate cards and
+  actions, and filtering of available community overlays.
 
 ## 2.0.0-alpha.1 — prerelease
 
