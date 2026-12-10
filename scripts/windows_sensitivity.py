@@ -74,8 +74,22 @@ def _path_is_sensitive(path):
     return False
 
 
+# The diff markers are Rust source constructs. The same words in prose or in
+# other languages' string literals (release notes, this script's own tests)
+# don't change what compiles; Windows-relevant non-Rust files are caught by
+# the path rules above.
+_MARKER_SUFFIXES = (".rs",)
+
+
 def _diff_lines_are_sensitive(diff_text):
+    # Lines before any file header (hand-written fragments) count as Rust.
+    scanned = True
     for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            scanned = line.rsplit(" b/", 1)[-1].endswith(_MARKER_SUFFIXES)
+            continue
+        if not scanned:
+            continue
         if not line or line[0] not in "+-" or line.startswith("+++") or line.startswith("---"):
             continue
         content = line[1:]

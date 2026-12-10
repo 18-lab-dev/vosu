@@ -15,6 +15,18 @@ PORTABLE_DIFF = (
     "+fn load(name: &str, timeout: u64) -> Plugin {\n"
 )
 
+
+def file_diff(path, body):
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n{body}"
+
+
+CHANGELOG_PROSE = file_diff("CHANGELOG.md", "+  ZIP checks reject unsafe paths; see target_os notes.\n")
+PYTHON_LITERAL = file_diff("scripts/test_example.py", '+    ("x", "+#[cfg(windows)]\\n"),\n')
+PROSE_THEN_RUST = CHANGELOG_PROSE + file_diff(
+    "crates/vosu-core/src/plugin/host.rs", "+    unsafe { ffi_call() };\n"
+)
+RUST_THEN_PROSE = file_diff("crates/vosu-core/src/plugin/host.rs", "+#[cfg(windows)]\n") + CHANGELOG_PROSE
+
 CASES = (
     ("crate boundary", ["crates/vosu-sys/src/lib.rs"], PORTABLE_DIFF, True),
     ("windows substring in path", ["src/counters/windows_catalog.rs"], PORTABLE_DIFF, True),
@@ -66,6 +78,20 @@ CASES = (
         False,
     ),
     ("api projection change", ["src/api/v2/payload.rs"], "+    field: u32,\n", False),
+    ("markdown prose naming markers", ["CHANGELOG.md"], CHANGELOG_PROSE, False),
+    ("python string literal naming markers", ["scripts/test_example.py"], PYTHON_LITERAL, False),
+    (
+        "rust unsafe after a markdown hunk",
+        ["CHANGELOG.md", "crates/vosu-core/src/plugin/host.rs"],
+        PROSE_THEN_RUST,
+        True,
+    ),
+    (
+        "rust cfg(windows) before a markdown hunk",
+        ["crates/vosu-core/src/plugin/host.rs", "CHANGELOG.md"],
+        RUST_THEN_PROSE,
+        True,
+    ),
 )
 
 
