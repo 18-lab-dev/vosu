@@ -348,7 +348,18 @@ async fn command_transport_replies_without_state_publication() {
     assert!(bounded!(connection.send_text(reply.clone())));
     assert_eq!(bounded!(frames.recv()), Some(Outbound::Reply(reply)));
 
+    assert!(connection.try_send_text(Bytes::from_static(b"queued")));
     connection.cleanup();
+    bounded!(hub.close_all(GOING_AWAY));
+    assert_eq!(
+        bounded!(frames.recv()),
+        Some(Outbound::Close {
+            code: 1000,
+            reason: "",
+        })
+    );
+    connection.cleanup();
+    assert_eq!(bounded!(frames.recv()), None);
     hub.shutdown();
     bounded!(runner).unwrap();
 }
@@ -745,7 +756,7 @@ async fn fragmented_limit_ping_pong_and_cleanup_are_exact() {
 fn concurrent_close_error_cleanup_unregisters_once() {
     let provider = Provider::new(true);
     let hub = WebSocketHub::new(Schema::V1, provider);
-    let (connection, _frames) = hub.connect();
+    let (connection, mut frames) = hub.connect();
     let connection = Arc::new(connection);
     std::thread::scope(|scope| {
         for _ in 0..16 {
@@ -756,6 +767,27 @@ fn concurrent_close_error_cleanup_unregisters_once() {
     assert_eq!(hub.client_count(), 0);
     drop(connection);
     assert_eq!(hub.client_count(), 0);
+    assert_eq!(
+        frames.try_recv(),
+        Some(Outbound::Close {
+            code: 1000,
+            reason: "",
+        })
+    );
+    assert_eq!(frames.try_recv(), None);
+}
+
+#[tokio::test]
+async fn transport_termination_does_not_invent_a_second_close() {
+    let hub = WebSocketHub::new(Schema::V1, Provider::new(true));
+    for frame in [Inbound::Close, Inbound::Error] {
+        let (mut connection, mut frames) = hub.connect();
+        assert!(connection.try_send_text(Bytes::from_static(b"queued")));
+        assert_eq!(bounded!(connection.receive(frame)), None);
+        connection.cleanup();
+        assert_eq!(bounded!(frames.recv()), None);
+        assert_eq!(hub.client_count(), 0);
+    }
 }
 
 #[tokio::test]

@@ -150,23 +150,19 @@ struct Client {
 }
 
 impl Client {
-    fn terminate(&self, terminal: Outbound) {
+    fn terminate(&self, terminal: Option<Outbound>) {
         if !self.cleaned.swap(true, Ordering::AcqRel) {
             self.state.store(CLIENT_CLOSED, Ordering::Release);
-            *self.terminal.lock() = Some(terminal);
+            *self.terminal.lock() = terminal;
             drop(self.demand.lock().take());
             self.cancellation.cancel();
         }
     }
     fn terminate_for_shutdown(&self, code: u16) {
-        self.cleaned.store(true, Ordering::Release);
-        drop(self.demand.lock().take());
-        self.state.store(CLIENT_CLOSED, Ordering::Release);
-        *self.terminal.lock() = Some(Outbound::Close {
+        self.terminate(Some(Outbound::Close {
             code,
             reason: "Server shutting down",
-        });
-        self.cancellation.cancel();
+        }));
     }
 
     fn set_filters(&self, filters: Vec<Filter>) {
@@ -402,7 +398,8 @@ impl OutboundReceiver {
 
 impl Drop for OutboundReceiver {
     fn drop(&mut self) {
-        self.connection.cleanup();
+        // There is no transport writer left to deliver a Close frame.
+        self.connection.finish(None);
         let mut state = self.connection.client.data.state.lock();
         state.closed = true;
         state.waiting = false;
@@ -567,6 +564,16 @@ impl WebSocketHub {
         )
     }
 
+    fn finish_client(&self, id: ClientId, client: &Client, terminal: Option<Outbound>) {
+        client.terminate(terminal);
+        let mut clients = self.0.clients.lock();
+        if clients.remove(&id).is_some() {
+            self.publish_groups_locked(&clients);
+            drop(clients);
+            self.wake();
+        }
+    }
+
     pub fn client_count(&self) -> usize {
         self.0.groups.load().total
     }
@@ -681,11 +688,7 @@ impl WebSocketHub {
             clients
         };
         for client in clients.values() {
-            if !client.cleaned.swap(true, Ordering::AcqRel) {
-                client.state.store(CLIENT_CLOSED, Ordering::Release);
-                drop(client.demand.lock().take());
-                client.cancellation.cancel();
-            }
+            client.terminate(None);
         }
     }
 

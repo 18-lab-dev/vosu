@@ -55,6 +55,15 @@ async fn surface_feeds_keep_filters_acknowledgements_and_latest_only_state_per_c
     assert_eq!(text(&mut second).await, echo(3, &second_plan));
     first.state.close();
     assert!(first.state.is_closed());
+    assert_eq!(
+        bounded!(first.receiver.recv()),
+        Some(Outbound::Close {
+            code: 1000,
+            reason: "",
+        })
+    );
+    first.state.close();
+    assert_eq!(bounded!(first.receiver.recv()), None);
     assert_eq!(hub.client_count(), 1);
     drop(second);
     assert_eq!(hub.client_count(), 0);

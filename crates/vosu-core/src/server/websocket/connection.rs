@@ -1,5 +1,11 @@
 //! Connection lifecycle, filter demand and write acknowledgements.
 use super::*;
+
+const NORMAL_CLOSE: Outbound = Outbound::Close {
+    code: 1000,
+    reason: "",
+};
+
 impl Connection {
     pub fn id(&self) -> ClientId {
         self.id
@@ -57,7 +63,9 @@ impl Connection {
             }
             Inbound::Pong(_) => None,
             Inbound::Close | Inbound::Error => {
-                self.cleanup();
+                // The transport answers a peer Close itself (and may be
+                // unable to write at all after a transport error).
+                self.finish(None);
                 None
             }
             Inbound::Text { data, finished } => {
@@ -70,28 +78,13 @@ impl Connection {
         }
     }
 
+    /// Initiates a normal WebSocket close, discarding queued application frames.
     pub fn cleanup(&self) {
-        self.finish(None);
+        self.finish(Some(NORMAL_CLOSE));
     }
 
     fn finish(&self, terminal: Option<Outbound>) {
-        if !self.client.cleaned.load(Ordering::Acquire) {
-            match terminal {
-                Some(terminal) => self.client.terminate(terminal),
-                None => {
-                    if !self.client.cleaned.swap(true, Ordering::AcqRel) {
-                        self.client.state.store(CLIENT_CLOSED, Ordering::Release);
-                        drop(self.client.demand.lock().take());
-                        self.client.cancellation.cancel();
-                    }
-                }
-            }
-            let mut clients = self.hub.0.clients.lock();
-            clients.remove(&self.id);
-            self.hub.publish_groups_locked(&clients);
-            drop(clients);
-            self.hub.wake();
-        }
+        self.hub.finish_client(self.id, &self.client, terminal);
     }
 
     fn start_fragment(&mut self, kind: FragmentKind, data: Bytes, finished: bool) -> Option<Bytes> {
@@ -156,17 +149,13 @@ impl ConnectionControl {
         self.client.try_send_control(Outbound::Reply(bytes))
     }
 
+    /// Initiates a normal WebSocket close, even if the reader is busy.
     pub fn cleanup(&self) {
-        if !self.client.cleaned.swap(true, Ordering::AcqRel) {
-            self.client.state.store(CLIENT_CLOSED, Ordering::Release);
-            drop(self.client.demand.lock().take());
-            self.client.cancellation.cancel();
-        }
-        let mut clients = self.hub.0.clients.lock();
-        clients.remove(&self.id);
-        self.hub.publish_groups_locked(&clients);
-        drop(clients);
-        self.hub.wake();
+        self.finish(Some(NORMAL_CLOSE));
+    }
+
+    pub(super) fn finish(&self, terminal: Option<Outbound>) {
+        self.hub.finish_client(self.id, &self.client, terminal);
     }
 }
 

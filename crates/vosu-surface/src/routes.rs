@@ -136,6 +136,8 @@ pub enum Outbound {
         reason: &'static str,
     },
 }
+/// `Close` acknowledges a peer Close already handled by the transport;
+/// `Error` reports transport failure. Neither requires a new Close frame.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inbound {
     Text { data: Bytes, finished: bool },
@@ -155,6 +157,9 @@ pub trait FeedControl: Send + Sync {
     fn write_completed(&self);
     fn send_text(&self, bytes: Bytes) -> ResponseFuture<'_, bool>;
     fn try_send_text(&self, bytes: Bytes) -> bool;
+    /// Initiates normal closure. If still live, the receiver yields one
+    /// terminal Close ahead of any queued traffic; an earlier termination
+    /// decision is retained. The transport sends it if usable.
     fn close(&self);
     fn is_closed(&self) -> bool;
 }

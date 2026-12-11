@@ -4,25 +4,35 @@ enum SocketTerminal {
 }
 
 async fn bridge_socket(
-    socket: WebSocket,
+    mut socket: WebSocket,
     feed: vosu_surface::routes::SurfaceFeed,
     composition: Arc<dyn OverlayComposition>,
     client_namespace: u64,
     (query, mutation, key_grant): (Option<&str>, crate::server::auth::MutationAuthorization, Option<crate::server::api_keys::KeyGrant>),
 ) {
     let vosu_surface::routes::SurfaceFeed { state: connection, receiver: mut outbound } = feed;
-    let Some(client_id) = namespaced_client_id(client_namespace, connection.id()) else {
-        connection.close();
-        return;
-    };
     let overlay = query.and_then(|query| decoded_query_value(query, "l"));
-    let Some(session) = composition.command_session(
-        client_namespace,
-        client_id,
-        overlay.as_deref(),
-        Arc::new(Arc::clone(&connection)),
-    ) else {
+    let Some(session) =
+        namespaced_client_id(client_namespace, connection.id()).and_then(|client_id| {
+            composition.command_session(
+                client_namespace,
+                client_id,
+                overlay.as_deref(),
+                Arc::new(Arc::clone(&connection)),
+            )
+        })
+    else {
         connection.close();
+        // The HTTP upgrade has already completed. Deliver the feed's
+        // terminal frame even though no command session could be established.
+        if let Some(Outbound::Close { code, reason }) = outbound.recv().await {
+            let _ = socket
+                .send(Message::Close(Some(CloseFrame {
+                    code,
+                    reason: Utf8Bytes::from(reason),
+                })))
+                .await;
+        }
         return;
     };
     let (mut sink, mut stream) = socket.split();
@@ -86,6 +96,10 @@ async fn bridge_socket(
                 })),
             };
             if sink.send(message).await.is_err() {
+                // If the reader has just received the peer's Close, the
+                // websocket library may already have queued its response.
+                // Flush it once even if it rejected this application send.
+                let _ = sink.flush().await;
                 break;
             }
             if state_frame {
@@ -112,6 +126,8 @@ async fn bridge_socket(
                 },
                 Ok(Message::Ping(data)) => Inbound::Ping(data),
                 Ok(Message::Pong(data)) => Inbound::Pong(data),
+                // Tungstenite has queued the reply to an inbound Close.
+                // Only flush it; do not enqueue a second Close.
                 Ok(Message::Close(_)) => return Some(SocketTerminal::FlushPeerClose),
                 Err(error) => {
                     let message = error.to_string().to_ascii_lowercase();
@@ -168,7 +184,9 @@ async fn bridge_socket(
             match session.process(text) {
                 CommandReply::Reply(bytes) => {
                     if !reader_connection.send_text(bytes).await {
-                        break;
+                        // The writer owns the terminal frame. A cancelled
+                        // control send must not race it to exit the bridge.
+                        return std::future::pending().await;
                     }
                 }
                 CommandReply::ApplyFilters(filters) => reader_connection.apply_filters(filters),
@@ -189,6 +207,8 @@ async fn bridge_socket(
             }
         }
     }
+    // The writer has finished, or the peer transport has disappeared.
+    // No further frame can be delivered here.
     connection.close();
 }
 
