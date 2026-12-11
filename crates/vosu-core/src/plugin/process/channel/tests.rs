@@ -448,6 +448,77 @@ fn a_peer_exit_wakes_a_parked_receiver() {
     ));
 }
 
+/// Both ring readers are parked independently. Closing the other endpoint
+/// must not interfere with the first endpoint's pending local wake.
+#[test]
+fn closing_both_ends_wakes_both_readers() {
+    check_both_closes(false);
+}
+
+#[test]
+fn closing_both_ends_then_reaping_the_peer_wakes_both_readers() {
+    check_both_closes(true);
+}
+
+fn check_both_closes(reap: bool) {
+    bounded(move || {
+        let mut readers = Vec::new();
+        for child_first in [false, true] {
+            for _ in 0..16 {
+                let Pair { core, child, .. } = pair();
+                let core_reader = service(core.receiver);
+                let child_reader = service(child.receiver);
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !lock(&core.closer.shared.producer)
+                    .consumer_parked()
+                    .unwrap()
+                    || !lock(&child.closer.shared.producer)
+                        .consumer_parked()
+                        .unwrap()
+                {
+                    assert!(Instant::now() < deadline, "readers did not park");
+                    thread::yield_now();
+                }
+                let (first, second, second_reader) = if child_first {
+                    (&child.closer, &core.closer, &core_reader)
+                } else {
+                    (&core.closer, &child.closer, &child_reader)
+                };
+                first.close().unwrap();
+                second.close().unwrap();
+                if reap {
+                    // The peer closed and its reader exited; the first
+                    // endpoint must still wake if its original wake was lost.
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while !second_reader.is_finished() {
+                        assert!(Instant::now() < deadline, "peer reader did not exit");
+                        thread::yield_now();
+                    }
+                    first.peer_exited().unwrap();
+                }
+                readers.push((core_reader, core.closer));
+                readers.push((child_reader, child.closer));
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while readers.iter().any(|(reader, _)| !reader.is_finished()) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let mut missed = 0;
+        for (reader, closer) in readers {
+            if !reader.is_finished() {
+                missed += 1;
+                // Release a stranded reader before reporting the failure.
+                closer.shared.inbound_bell.ring().unwrap();
+            }
+            let (frames, error) = reader.join().unwrap();
+            assert!(frames.is_empty());
+            assert!(matches!(error, RecvError::Terminated(Termination::Closed)));
+        }
+        assert_eq!(missed, 0, "{missed} readers did not wake out of 64");
+    });
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn closing_while_the_peer_drains_the_outbound_wake_releases_the_receiver() {

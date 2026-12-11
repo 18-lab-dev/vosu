@@ -633,11 +633,12 @@ without its sandbox. Windows is unchanged.
 A failure at any of these steps is startup stage `spawn` (§7.6), reported to core with the step and `errno`. The §7.3 sequence below still runs in full after the exec and still verifies every set: it must not rely on these pre-exec steps, and with them its steps 4–5 are no-ops that must still succeed.
 
 **Kernel requirement.** Process plugins on Linux require kernel 5.8 or later.
-Timed waits and shutdown must be able to drain a channel's `eventfd` without
-blocking, even if the peer has changed the descriptor flags; this requires
-`RWF_NOWAIT` support on `eventfd`. Core checks that support before spawning the
-host and holds the child through a pidfd (`pidfd_open`, `waitid(P_PIDFD)`) so
-killing it can never reach a reused PID and exit can be awaited without polling.
+Timed waits and cleanup after a peer exits must be able to drain a channel's
+`eventfd` without blocking, even if the peer changed the descriptor flags;
+this requires `RWF_NOWAIT` support on `eventfd`. Core checks that support before
+spawning the host and holds the child through a pidfd (`pidfd_open`,
+`waitid(P_PIDFD)`) so killing it can never reach a reused PID and exit can be
+awaited without polling.
 A missing kernel capability fails startup at stage `spawn`, is not retried, and
 is not a crash. In-process plugins and core are unaffected.
 
