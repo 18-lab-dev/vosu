@@ -144,7 +144,7 @@ impl Shared {
     /// reader first drains what the child completed (its `FAILED` or
     /// `READY` names the outcome better than the bare exit), then
     /// [`Self::drained`] settles it.
-    fn exited(&self, status: i64) {
+    fn exited(&self, status: i64, reaped: bool) {
         let (report, starting) = {
             let mut state = lock(&self.state);
             state.exit = Some(status);
@@ -160,10 +160,20 @@ impl Shared {
                 status: Some(status),
             });
         }
-        let _ = if starting {
-            self.closer.peer_exited()
+        let _ = if reaped {
+            if starting {
+                self.closer.peer_exited()
+            } else {
+                self.closer.close_after_peer_exit()
+            }
         } else {
-            self.closer.close()
+            // A failed OS wait is not proof that the peer stopped accessing
+            // the rings. End our channel without draining its doorbell.
+            let closed = self.closer.close();
+            if starting {
+                self.drained();
+            }
+            closed
         };
     }
 
@@ -201,8 +211,10 @@ impl Shared {
         };
         self.changed.notify_all();
         tracing::warn!(plugin = %self.plugin_id, reason, "plugin-host channel failed");
-        let _ = self.closer.close();
+        // Start the kill before waking the channel: the exit watcher can
+        // release a write already blocked on a shared Linux doorbell.
         self.kill();
+        let _ = self.closer.close();
         if report {
             self.loss.report(cause);
         }
@@ -480,11 +492,13 @@ fn spawn_thread(
 
 /// The one reaper: waits for the exit and records it.
 fn watch(shared: &Shared) {
-    let status = shared.process.wait().unwrap_or_else(|error| {
-        tracing::warn!(plugin = %shared.plugin_id, %error, "waiting on a plugin host failed");
-        i64::MIN
-    });
-    shared.exited(status);
+    match shared.process.wait() {
+        Ok(status) => shared.exited(status, true),
+        Err(error) => {
+            tracing::warn!(plugin = %shared.plugin_id, %error, "waiting on a plugin host failed");
+            shared.exited(i64::MIN, false);
+        }
+    }
 }
 
 /// The ring reader: lifecycle frames, and every public frame handed to the

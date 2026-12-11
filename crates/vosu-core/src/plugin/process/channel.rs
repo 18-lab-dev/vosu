@@ -181,8 +181,8 @@ impl Shared {
     }
 
     /// Records `cause` unless another cause already ended the channel, and
-    /// wakes everything parked on this side.
-    fn terminate(&self, cause: Termination) -> io::Result<()> {
+    /// releases all senders parked for space.
+    fn record_termination(&self, cause: Termination) {
         let code = match cause {
             Termination::Closed => 1,
             Termination::Stalled => 2,
@@ -193,15 +193,44 @@ impl Shared {
         if self
             .termination
             .compare_exchange(OPEN, code, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
+            .is_ok()
         {
-            return Ok(());
+            self.announce_space();
         }
-        self.announce_space();
-        // Releases a local ring the peer made block on its saturated
-        // counter (Linux), then wakes this side's receiver.
-        self.outbound_bell.consume()?;
+    }
+
+    /// Only the reader consumes its inbound bell while both sides live.
+    /// In particular, consuming our outbound bell to release a blocked
+    /// writer could steal the peer reader's own shutdown wake.
+    fn terminate(&self, cause: Termination) -> io::Result<()> {
+        self.record_termination(cause);
         self.inbound_bell.ring()
+    }
+
+    /// After the peer exits, nothing can fill the shared bell counters
+    /// again. A Linux writer that raced the peer's saturation of a bell
+    /// after its writability check can now safely be released: nobody on
+    /// the peer needs a pending ring. Drain before re-ringing our inbound
+    /// bell to restore any local wake consumed by this drain.
+    fn terminate_after_peer_exit(&self, cause: Termination) -> io::Result<()> {
+        self.record_termination(cause);
+        #[cfg(target_os = "linux")]
+        {
+            let drained = self
+                .outbound_bell
+                .consume()
+                .and(self.inbound_bell.consume())
+                .map(|_| ());
+            // Wake even if an earlier close recorded the first cause,
+            // and even if a drain failed.
+            drained.and(self.inbound_bell.ring())
+        }
+        #[cfg(windows)]
+        {
+            // Waiting on an auto-reset event consumes a wake; SetEvent
+            // cannot block, so Windows never needs the shutdown drains.
+            self.inbound_bell.ring()
+        }
     }
 
     /// [`terminate`](Self::terminate) on a failure path that already reports
@@ -445,6 +474,9 @@ impl Sender {
     }
 
     fn ring_peer(&self) -> Result<(), SendError> {
+        if let Some(cause) = self.shared.termination() {
+            return Err(SendError::Terminated(cause));
+        }
         self.shared.outbound_bell.ring().map_err(|error| {
             self.shared.fail(Termination::Os);
             SendError::Os(error)
@@ -578,12 +610,20 @@ impl Closer {
         self.shared.terminate(Termination::Closed)
     }
 
-    /// Ends the channel because the peer process exited: senders fail at
+    /// Ends the channel after the peer process exited: senders fail at
     /// once, and the receiver drains the frames the peer completed before
-    /// failing with [`Termination::PeerExited`]. Idempotent; a cause
-    /// already recorded wins.
+    /// failing with [`Termination::PeerExited`]. Even after a previous
+    /// local close, this releases any remaining blocked reader or writer;
+    /// the first termination cause wins.
     pub fn peer_exited(&self) -> io::Result<()> {
-        self.shared.terminate(Termination::PeerExited)
+        self.shared
+            .terminate_after_peer_exit(Termination::PeerExited)
+    }
+
+    /// The peer has exited, but supervision no longer needs its completed
+    /// frames. Like `peer_exited`, safe only after the peer actually exited.
+    pub(super) fn close_after_peer_exit(&self) -> io::Result<()> {
+        self.shared.terminate_after_peer_exit(Termination::Closed)
     }
 
     /// Why the channel ended, if it has.

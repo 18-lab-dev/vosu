@@ -2,7 +2,7 @@
 //!
 //! Blocking `eventfd` descriptors let indefinite waits park and consume a
 //! wake in one `read`. The peer can change the shared descriptor's flags,
-//! so timed waits and shutdown drain via `RWF_NOWAIT`, which is independent
+//! so timed waits and drains after peer exit use `RWF_NOWAIT`, independent
 //! of `O_NONBLOCK`. We check that Linux supports this operation before
 //! handing the doorbell to a peer. Writes check readiness first because
 //! the peer can saturate the counter. The mapping's size is sealed so a
@@ -181,8 +181,10 @@ impl Doorbell {
         self.fd.as_fd()
     }
 
-    /// Wakes the waiter. Never waits for the counter: a counter the peer has
-    /// saturated already guarantees a pending wake, so it is left as is.
+    /// Wakes the waiter. A saturated counter already guarantees a pending
+    /// wake, so skip the write in that case. A peer that saturates the
+    /// counter after the readiness check can still block a write; channel
+    /// supervision drains the counters after it confirms peer exit.
     pub fn ring(&self) -> io::Result<()> {
         if !self.poll(libc::POLLOUT, Some(Duration::ZERO))? {
             return Ok(());
@@ -255,8 +257,8 @@ impl Doorbell {
         }
     }
 
-    /// Consumes a pending ring without waiting. Also releases a local
-    /// writer the peer has made block on a saturated counter.
+    /// Consumes a pending ring without waiting. In a channel, only the
+    /// reader may consume while its peer is alive.
     pub fn consume(&self) -> io::Result<bool> {
         self.consume_with(|fd, iov| {
             // SAFETY: one iovec over a live 8-byte local buffer; offset -1

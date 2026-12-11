@@ -976,6 +976,11 @@ fn a_write_stalled_for_the_backpressure_window_is_one_pressure_loss() {
     assert_eq!(harness.handler.wait_for(&harness.handler.losses, 1), 1);
     assert_eq!(harness.losses(), vec![LossCause::Stalled]);
     assert_eq!(harness.losses()[0].reason(), "pressure_timeout");
+    assert_eq!(
+        harness.process.kills(),
+        1,
+        "a stalled peer is killed without another caller"
+    );
     endpoint.terminate();
     assert_eq!(harness.losses().len(), 1, "the kill was a second loss");
 }
