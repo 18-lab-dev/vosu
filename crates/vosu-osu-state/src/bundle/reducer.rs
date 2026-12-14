@@ -627,7 +627,7 @@ impl StateBundle {
                     ) {
                         self.calculation_failures = 0;
                     }
-                    if outcome != CalculationApplyOutcome::AppliedRetryable {
+                    if outcome == CalculationApplyOutcome::Applied {
                         helpers::write_state_key(
                             &mut self.previous_state_key,
                             &key.checksum,
