@@ -16,7 +16,7 @@ impl BeatmapEngine for MetadataTestEngine {
     }
 }
 
-fn native_mania_map(label: &str) -> (String, Arc<ParsedBeatmap>) {
+pub(super) fn native_mania_map(label: &str) -> (String, Arc<ParsedBeatmap>) {
     native_mania_map_with_identity(label, None)
 }
 

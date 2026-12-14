@@ -322,5 +322,6 @@ fn raw_leaderboard_player() -> LeaderboardPlayer {
 
 mod calculation;
 mod epochs;
+mod mania_metadata;
 mod resources;
 mod transitions;
