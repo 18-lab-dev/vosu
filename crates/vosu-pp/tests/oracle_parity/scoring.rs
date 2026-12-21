@@ -352,9 +352,36 @@ fn committed_csharp_taiko_and_osu_performance_branch_scores_replay_exactly() {
         ).unwrap(),
         "scores": osu.expected["scores"],
     });
+    // The recorded attributes stop early on this map (see `STOPPED_EARLY`). These three values
+    // per score depend on them and come from osu!'s own 2026.702.1 package instead.
+    let mut expected_osu = osu.expected.clone();
+    for (score, pp, aim, speed) in [
+        (
+            "effectiveMiss",
+            95.378_232_012_403_05,
+            51.765_965_964_918_36,
+            0.908_728_620_677_283_1,
+        ),
+        (
+            "legacyTail",
+            66.040_384_480_857_7,
+            23.777_561_905_010_43,
+            0.908_728_620_677_283_1,
+        ),
+        (
+            "lazerTick",
+            56.070_012_687_849_3,
+            14.108_302_885_158_212,
+            0.585_191_954_036_614_8,
+        ),
+    ] {
+        for (key, value) in [("pp", pp), ("aim", aim), ("speed", speed)] {
+            expected_osu[score][key] = json!(value);
+        }
+    }
     compare_oracle(
         &actual_osu,
-        &osu.expected,
+        &expected_osu,
         "/osu-performance-miss-branches",
         &mut mismatches,
     );

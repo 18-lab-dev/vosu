@@ -623,6 +623,28 @@ SliderTickRate:1
         }
     }
 
+    /// Stars from osu!'s own `ppy.osu.Game.Rulesets.Mania` 2026.702.1 package.
+    #[test]
+    fn notes_after_a_long_note_that_outlasts_them_count_as_in_osu() {
+        use std::fmt::Write;
+        let mut map = String::from(
+            "osu file format v14\n[General]\nMode: 3\n[Difficulty]\nCircleSize: 7\nOverallDifficulty: 8\n[TimingPoints]\n0,300,4,1,0,100,1,0\n[HitObjects]\n",
+        );
+        for index in 0..40 {
+            let x = [36, 109, 182, 255, 328, 402, 475][index * 3 % 7];
+            writeln!(map, "{x},192,{},1,0,0:0:0:0:", 1_000 + index * 150).unwrap();
+        }
+        map += "36,192,7000,128,0,10000:0:0:0:0:\n";
+        for index in 0..24 {
+            let x = [109, 182, 255, 328, 402, 475][index % 6];
+            writeln!(map, "{x},192,{},1,0,0:0:0:0:", 7_075 + index * 75).unwrap();
+        }
+        let result = LegacyRosuEngine
+            .calculate(map.as_bytes(), &LegacyPerformanceRequest::default())
+            .unwrap();
+        assert!((result.difficulty.stars - 1.797_534_889_242_022).abs() < 1e-9);
+    }
+
     #[test]
     fn maps_without_such_long_notes_are_not_copied() {
         let map = with_hold_separators(MAP);

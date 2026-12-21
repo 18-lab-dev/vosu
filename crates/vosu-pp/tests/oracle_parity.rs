@@ -357,6 +357,37 @@ fn gradual_point(
     Value::Object(point)
 }
 
+/// Vectors whose map has an object that outlasts the ones after it. The recorded calculator
+/// stops its direct calculation at the last object's end time and leaves those out. osu! does
+/// not, and neither does the recorded calculator when stepped object by object.
+const STOPPED_EARLY: [&str; 5] = [
+    "osu-reading-fl-hidden-reading",
+    "osu-reading-fl-flashlight-branch",
+    "osu-aggregate-skills-base",
+    "osu-aggregate-skills-branch-rich",
+    "osu-aggregate-skills-dt125",
+];
+
+/// The recorded values, with the stepped result in place of a direct one that stopped early.
+fn osu_expected(vector: &FixtureVector) -> Value {
+    let mut expected = vector.expected.clone();
+    let stepped = expected["gradual"]["full"].clone();
+    let stars = |value: &Value| value["difficulty"]["stars"].as_f64().unwrap();
+    let stopped_early = (stars(&expected) - stars(&stepped)).abs() > ABS_TOLERANCE;
+    assert_eq!(
+        stopped_early,
+        STOPPED_EARLY.contains(&vector.id.as_str()),
+        "{}",
+        vector.id
+    );
+    if stopped_early {
+        for key in ["difficulty", "performance"] {
+            expected[key] = stepped[key].clone();
+        }
+    }
+    expected
+}
+
 fn calculate_vector(vector: &FixtureVector) -> Value {
     let engine = LiveLazerEngine;
     let parsed = engine.parse(vector_map(&vector.map)).unwrap();
@@ -709,7 +740,7 @@ fn committed_csharp_vectors_match_full_and_gradual_rust_outputs() {
     for vector in &fixtures.vectors {
         compare_oracle(
             &calculate_vector(vector),
-            &vector.expected,
+            &osu_expected(vector),
             &format!("/{}", vector.id),
             &mut mismatches,
         );

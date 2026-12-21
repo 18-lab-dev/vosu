@@ -114,6 +114,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
   after their end time, as in most O2Jam conversions. vosu dropped them, so
   such maps showed far too few stars. This also applies to
   `/api/calculate/pp`.
+- Stars, pp and strain graphs now include every object on osu! and mania maps
+  where a slider or long note ends after the last object. vosu left out the
+  objects after it, which lowered the values by up to 0.4 stars on real maps.
 - osu!stable tournament client: the first search for multiplayer chat no
   longer holds back the other tournament values.
 

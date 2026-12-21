@@ -158,3 +158,88 @@ fn benchmark_corpus_matches_reference_bitwise_through_rewinds_and_mod_changes() 
         }
     }
 }
+
+/// The object at 2,000 ms lasts until about 5,000 ms, past everything after it.
+#[test]
+fn a_perfect_play_ends_on_the_full_calculation() {
+    let general = |mode| {
+        format!(
+            "osu file format v14\n[General]\nMode: {mode}\n[Difficulty]\nCircleSize: 4\nOverallDifficulty: 8\nApproachRate: 9\nSliderMultiplier: 1.4\nSliderTickRate: 1\n[TimingPoints]\n0,300,4,1,0,100,1,0\n[HitObjects]\n64,192,1000,1,0,0:0:0:0:\n448,64,1300,1,0,0:0:0:0:\n"
+        )
+    };
+    let tail: String = (0..20)
+        .map(|index| {
+            let (x, y) = ([448, 192, 320][index % 3], [300, 60][index % 2]);
+            format!("{x},{y},{},1,0,0:0:0:0:\n", 2_100 + index * 100)
+        })
+        .collect();
+    for (map_mode, mode, long) in [
+        (
+            MapRuleset::Osu,
+            Ruleset::Osu,
+            "60,60,2000,2,0,L|460:60,4,400\n",
+        ),
+        (
+            MapRuleset::Mania,
+            Ruleset::Mania,
+            "64,192,2000,128,0,5400:0:0:0:0:\n",
+        ),
+    ] {
+        let content = general(map_mode.id()) + long + &tail;
+        let output = LiveBeatmapEngine
+            .calculate(EngineRequest {
+                content: &content,
+                original_mode: map_mode,
+                effective_mode: map_mode,
+                mods: &[],
+                clock_rate: 1.0,
+                scoring_mode: ScoringMode::Lazer,
+            })
+            .unwrap();
+        let live = PreparedLive::new(output.live_prepared.unwrap());
+        let mut play = LiveGameplayState::default();
+        let best = live.max_score;
+        let mania = mode == Ruleset::Mania;
+        let two_notes = HitStatistics {
+            perfect: if mania { 2 } else { 0 },
+            great: if mania { 0 } else { 2 },
+            ..HitStatistics::default()
+        };
+        let every_object = HitStatistics {
+            perfect: best.perfects,
+            great: best.greats,
+            slider_tail_hit: best.slider_end_hits,
+            large_tick_hit: best.large_tick_hits,
+            ..HitStatistics::default()
+        };
+        let mut stars = Vec::new();
+        for (play_time, max_combo, statistics) in [
+            (1_400.0, 2, two_notes),
+            (6_000.0, best.max_combo, every_object),
+        ] {
+            let outcome = play.update(
+                &live,
+                GameplayTick {
+                    gate: GameplayGate::Active,
+                    reset_fc_pp: 0.0,
+                    beatmap_checksum: "outlasting",
+                    mods_checksum: "",
+                    mp3_length: 7_000.0,
+                    play_time,
+                    mode,
+                    client: ClientScoring::Lazer,
+                    score: best.total_score,
+                    combo: max_combo,
+                    max_combo,
+                    statistics,
+                },
+            );
+            assert_eq!(outcome, CalculationOutcome::Updated, "{mode:?}");
+            stars.push(play.attributes().stars);
+        }
+        assert!(stars[0] < output.difficulty.stars, "{mode:?}");
+        assert_eq!(stars[1], output.difficulty.stars, "{mode:?}");
+        assert_eq!(play.attributes().pp, output.performance.pp, "{mode:?}");
+        assert_eq!(play.attributes().fc_pp, output.performance.pp, "{mode:?}");
+    }
+}

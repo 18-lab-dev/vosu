@@ -74,6 +74,20 @@ fn check_core_with_batches<B: IntoIterator<Item = usize>>(
         .current_strains()
         .compare_bits(&reference.current_strains(), label);
 
+    // Upstream's one-pass calculation is independent of source stepping: the last step, one
+    // batch over everything, and the full calculation must all reach it.
+    let full = difficulty.calculate(map);
+    if !map.hit_objects.is_empty() {
+        let context = format!("{label} last step against the one-pass calculation");
+        actual.attributes().unwrap().compare_bits(&full, &context);
+        let mut fast = GradualCore::new(difficulty.clone(), map, false);
+        fast.finish(None);
+        let context = format!("{label} full against the one-pass calculation");
+        fast.attributes().unwrap().compare_bits(&full, &context);
+        fast.into_strains()
+            .compare_bits(&difficulty.strains_csharp_compat(map), &context);
+    }
+
     // Rewind to a genuinely shorter prefix, then run to completion again. This
     // also catches stale counters, section peaks, caches, and evaluator state.
     actual.reset(&difficulty, map);
@@ -92,9 +106,11 @@ fn check_core_with_batches<B: IntoIterator<Item = usize>>(
             .compare_bits(&replay.current_strains(), &context);
     }
     actual.skip_batch_to_end();
-    // An overlapping slider may end after the last object in a batch, so
-    // compare identical batch operations rather than single-object steps.
     replay.skip_batch_to_end();
+    actual.attributes().compare_bits(
+        &reference.attributes(),
+        &format!("{label} batches against single steps"),
+    );
     actual
         .attributes()
         .compare_bits(&replay.attributes(), &format!("{label} replay"));
@@ -116,6 +132,76 @@ fn check_core_with_batches<B: IntoIterator<Item = usize>>(
     }
 }
 
+/// A chart whose object at 7,000 ms lasts longer than everything after it.
+fn outlasting_chart(mode: u8) -> String {
+    use std::fmt::Write;
+    let mut map = format!(
+        "osu file format v14\n[General]\nMode: {mode}\n[Difficulty]\nHPDrainRate:5\nCircleSize:{}\nOverallDifficulty:8\nApproachRate:9\nSliderMultiplier:1.4\nSliderTickRate:1\n[TimingPoints]\n0,300,4,1,0,100,1,0\n[HitObjects]\n",
+        if mode == 3 { 7 } else { 4 },
+    );
+    for index in 0..40 {
+        let x = [36, 109, 182, 255, 328, 402, 475][index * 3 % 7];
+        let y = if mode == 3 {
+            192
+        } else {
+            [60, 300, 140, 220][index % 4]
+        };
+        writeln!(map, "{x},{y},{},1,0,0:0:0:0:", 1_000 + index * 150).unwrap();
+    }
+    if mode == 3 {
+        map += "36,192,7000,128,0,10000:0:0:0:0:\n";
+        for index in 0..24 {
+            let x = [109, 182, 255, 328, 402, 475][index % 6];
+            writeln!(map, "{x},192,{},1,0,0:0:0:0:", 7_075 + index * 75).unwrap();
+        }
+    } else {
+        map += "60,60,7000,2,0,L|460:60,4,400\n";
+        for index in 0..20 {
+            let (x, y) = ([400, 80, 256][index % 3], [300, 200][index % 2]);
+            writeln!(map, "{x},{y},{},1,0,0:0:0:0:", 7_100 + index * 100).unwrap();
+        }
+    }
+    map
+}
+
+/// Stars from osu!'s own calculators in the `ppy.osu.Game.Rulesets.*` 2026.702.1 packages.
+#[test]
+fn objects_after_one_that_outlasts_them_count_as_in_osu() {
+    let engine = LiveLazerEngine;
+    for (source, mode, stars) in [
+        (0, Ruleset::Osu, 7.609_391_156_531_184),
+        (0, Ruleset::Taiko, 2.057_358_049_872_345),
+        (0, Ruleset::Mania, 3.560_121_134_657_945_3),
+        (1, Ruleset::Taiko, 3.527_460_074_210_544_4),
+        (3, Ruleset::Mania, 1.797_534_889_242_022),
+    ] {
+        let label = format!("outlasting {source} as {mode:?}");
+        let mut map = engine.parse_str(&outlasting_chart(source)).unwrap();
+        if map.mode() != mode {
+            map = engine.convert(&map, mode).unwrap();
+        }
+        let config = DifficultyConfig::default();
+        let full = engine.difficulty_data(&map, &config).unwrap();
+        assert!((full.stars - stars).abs() < 1e-9, "{label}: {}", full.stars);
+
+        let mut live = engine.gradual_difficulty(&map, &config).unwrap();
+        for time in [2_500.0, 7_050.0, 8_200.0, 10_500.0] {
+            live.skip_to_time(time);
+        }
+        live.current()
+            .unwrap()
+            .compare_bits(&engine.difficulty(&map, &config).unwrap(), &label);
+        for rate in [1.0, 1.5, 0.75, 1.37] {
+            let difficulty = Difficulty::new().clock_rate(rate);
+            check_core(
+                &map.state.playable,
+                difficulty,
+                &format!("{label} at {rate}"),
+            );
+        }
+    }
+}
+
 fn check_benchmark_corpus(mode: u8) {
     let manifest: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../benches/fixtures/calculation/MANIFEST.json"
@@ -131,14 +217,7 @@ fn check_benchmark_corpus(mode: u8) {
         assert_eq!(map.hit_objects.len(), chart::OBJECTS);
         let difficulty = Difficulty::new();
         let label = format!("benchmark seed={seed} mode={mode}");
-        check_core(map, difficulty.clone(), &label);
-        let mut fast = GradualCore::new(difficulty.clone(), map, false);
-        fast.finish(None);
-        fast.attributes()
-            .unwrap()
-            .compare_bits(&difficulty.calculate(map), &label);
-        fast.into_strains()
-            .compare_bits(&difficulty.strains_csharp_compat(map), &label);
+        check_core(map, difficulty, &label);
     }
 }
 

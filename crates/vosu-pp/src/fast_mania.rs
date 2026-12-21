@@ -192,7 +192,13 @@ impl FastManiaGradual {
             return;
         }
 
-        let final_end_time = self.objects[target - 1].end_time;
+        // Stepping object by object reaches the latest end among them, not that of the last one:
+        // a long note can outlast the notes after it.
+        let batch_end_time = self.objects[self.idx..target]
+            .iter()
+            .fold(f64::NEG_INFINITY, |latest, object| {
+                latest.max(object.end_time)
+            });
 
         while self.idx < target {
             let object = self.objects[self.idx];
@@ -209,10 +215,10 @@ impl FastManiaGradual {
         let max_diff = self.object_limit.saturating_sub(1);
         while self.diff_idx < max_diff {
             let curr = self.objects[self.diff_idx + 1];
-            let end_time_scaled = curr.end_time / self.clock_rate;
-            if end_time_scaled * self.clock_rate > final_end_time {
+            if curr.end_time > batch_end_time {
                 break;
             }
+            let end_time_scaled = curr.end_time / self.clock_rate;
             let prev = self.objects[self.diff_idx];
             self.process_diff_object(self.diff_idx, curr, prev, end_time_scaled);
             self.diff_idx += 1;

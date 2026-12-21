@@ -23,10 +23,12 @@ floating-point code has differed even when debug results matched. Compare
 non-NaN results bit-for-bit, including signed zero. NaN is its own category
 because its payload is platform-unspecified.
 
-For osu!, the pinned gradual engine advances skills only up to the end time
-of the batch's destination object. If a slider ends after that object, one
-batch may not produce the same result as stepping through every prefix.
-Compare the same skip sequence on both engines, and also compare single
+The forks add source stepping that rosu-pp does not have: a step advances the
+skills up to its object's end time. A slider or long note can outlast the
+objects after it, so a batch advances to the latest end time among its objects,
+and the last step, any sequence of batches and the full calculation agree. For
+every map, compare that result with the fork's own one-pass
+`Difficulty::calculate`, which does not use source stepping, as well as single
 steps at every prefix.
 
 CI and the local gates run the calculator library tests in release on Linux and

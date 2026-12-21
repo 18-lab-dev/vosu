@@ -304,9 +304,14 @@ impl OsuGradual {
             self.attrs.nested_score_per_object = self.nested_score.calculate();
         }
 
-        if let Some(&object_end_time) = self.object_end_times.get(end.saturating_sub(1)) {
+        if take > 0 {
+            // Stepping object by object reaches the latest end among them, not that of the last
+            // one: a slider or spinner can outlast the objects after it.
+            let batch_end_time = self.object_end_times[self.idx..end]
+                .iter()
+                .fold(f64::NEG_INFINITY, |latest, &end_time| latest.max(end_time));
             while let Some(curr) = self.diff_objects.get(self.skill_idx)
-                && curr.base_end_time <= object_end_time
+                && curr.base_end_time <= batch_end_time
             {
                 self.skills.process(curr, &self.diff_objects);
                 self.skill_idx += 1;

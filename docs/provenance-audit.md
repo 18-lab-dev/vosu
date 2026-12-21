@@ -394,6 +394,17 @@ branch, so keep this change when the fork is next updated. The expected values
 in `src/beatmap/parse_tests.rs` were recorded from osu!'s own
 `ppy.osu.Game.Rulesets.Mania` 2026.702.1 package.
 
+**Local change to batched source stepping (2026-12-21).** The per-source
+stepping vosu added to the fork copied an early stop from the recorded wrapper
+calculator: a batch ended at its last object's end time, so a full calculation
+left out every object after a slider or long note that outlasts the last one.
+osu!'s `DifficultyCalculator.Calculate` processes every object, and so does
+rosu-pp's own one-pass calculation. The fork's and the optimized osu! and mania
+engines now advance a batch to the latest end time among its objects. Taiko and
+catch step by index and were not affected. Five recorded difficulty vectors and
+one performance contract contain the early stop. The fixture is unchanged; the
+tests use its stepped results and values from osu!'s 2026.702.1 packages there.
+
 The pinned Rust forks are the direct oracle for the new implementations.
 [ADR 0027](decisions/0027-fast-calculator-reference-oracle.md) requires changes
 to both implementations in the same upstream forward-port. The in-process
