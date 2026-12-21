@@ -2,7 +2,7 @@
 //! no single-package update that resolves: the updated consumer needs the new
 //! provider, and the kept consumers need the old one. This pass asks for both
 //! sides at once, so they reach the user as one reviewed plan.
-use super::{Failure, Request, RequirementSite, Resolution, Snapshot, resolve};
+use super::{Failure, Node, Request, RequirementSite, Resolution, Snapshot, resolve};
 use semver::Version;
 use vosu_plugin_api::manifest::Requirement;
 
@@ -57,22 +57,26 @@ fn update_for(
     let requirement = Requirement::parse(&site.capability, &site.range).ok()?;
     // Newer same-source versions of installed packages not requested yet.
     let updates = || {
-        snapshot.installed.iter().filter_map(|installed| {
-            let fields = installed.manifest.fields();
-            let kind = installed.manifest.kind();
-            if requests.iter().any(|r| r.kind == kind && r.id == fields.id) {
-                return None;
-            }
-            let index = snapshot.candidates.iter().position(|candidate| {
-                candidate.kind == kind
-                    && candidate.entry.id == fields.id
-                    && candidate.source == installed.source
-            })?;
-            let candidate = &snapshot.candidates[index];
-            let newer = Version::parse(&candidate.entry.version).ok()?
-                > Version::parse(fields.version).ok()?;
-            (newer && candidate.eligibility(snapshot).is_ok()).then_some((fields, index))
-        })
+        snapshot
+            .installed
+            .iter()
+            .enumerate()
+            .filter_map(|(node, installed)| {
+                let fields = installed.manifest.fields();
+                let kind = installed.manifest.kind();
+                if requests.iter().any(|r| r.kind == kind && r.id == fields.id) {
+                    return None;
+                }
+                let index = snapshot.candidates.iter().position(|candidate| {
+                    candidate.kind == kind
+                        && candidate.entry.id == fields.id
+                        && candidate.source == installed.source
+                })?;
+                let candidate = &snapshot.candidates[index];
+                let newer = Version::parse(&candidate.entry.version).ok()?
+                    > Version::parse(fields.version).ok()?;
+                (newer && candidate.eligibility(snapshot).is_ok()).then_some((node, index))
+            })
     };
     updates()
         .find(|(_, index)| {
@@ -83,11 +87,11 @@ fn update_for(
                 .any(|provide| requirement.satisfied_by(&provide.id, &provide.version))
         })
         .or_else(|| {
-            updates().find(|(fields, _)| {
-                fields.id == site.consumer
-                    && fields
-                        .requires
-                        .iter()
+            updates().find(|(node, _)| {
+                let node = Node::Installed(*node);
+                node.id(snapshot) == site.consumer
+                    && node
+                        .requirements(snapshot, false)
                         .any(|cap| cap.id == site.capability && cap.version == site.range)
             })
         })

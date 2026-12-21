@@ -2,7 +2,7 @@
 //! when a requirement is missing and never considers uninstalled candidates.
 use super::BuiltinProviders;
 use std::{collections::BTreeMap, sync::Arc};
-use vosu_plugin_api::manifest::{Capability, PackageKind, Requirement};
+use vosu_plugin_api::manifest::{Capability, PackageKind, Requirement, ToolManifest};
 use vosu_surface::dependencies::PluginDependency;
 
 pub type DependencySource = Arc<dyn Fn() -> DependencyIndex + Send + Sync>;
@@ -84,37 +84,55 @@ impl DependencyIndex {
             .map(|(_, index, _)| &self.plugins[index])
     }
 
-    pub fn resolve(
+    /// The plugins one tool uses, through its page or through its backend.
+    pub fn resolve_tool(&self, tool: &ToolManifest) -> Vec<PluginDependency> {
+        let (requires, optional): (&[_], &[_]) = tool
+            .backend
+            .as_ref()
+            .map_or((&[], &[]), |b| (&b.requires, &b.optional));
+        self.resolve(
+            None,
+            tool.shared.requires.iter().chain(requires),
+            tool.shared.optional.iter().chain(optional),
+        )
+    }
+
+    pub fn resolve<'c>(
         &self,
         consumer_plugin: Option<&str>,
-        requires: &[Capability],
-        optional: &[Capability],
+        requires: impl IntoIterator<Item = &'c Capability>,
+        optional: impl IntoIterator<Item = &'c Capability>,
     ) -> Vec<PluginDependency> {
         let mut groups = BTreeMap::new();
         // A required capability makes the supplying plugin required even
         // when the same plugin also supplies optional capabilities.
-        for (optional, capabilities) in [(false, requires), (true, optional)] {
-            for cap in capabilities {
-                let Ok(requirement) = Requirement::parse(&cap.id, &cap.version) else {
-                    continue;
-                };
-                if self.core.satisfies(&requirement) {
-                    continue;
-                }
-                let provider = self.provider(&requirement, consumer_plugin);
-                let name = provider.map_or(cap.id.as_str(), |p| p.name.as_str());
-                let key = provider.map_or((true, cap.id.as_str()), |p| (false, p.id.as_str()));
-                groups
-                    .entry(key)
-                    .or_insert_with(|| PluginDependency {
-                        plugin_id: provider.map(|p| p.id.clone()),
-                        name: name.to_owned(),
-                        optional,
-                        satisfied: provider.is_some_and(|p| p.enabled),
-                        capabilities: Vec::new(),
-                    })
-                    .capabilities
-                    .push(cap.id.clone());
+        let capabilities = requires
+            .into_iter()
+            .map(|cap| (false, cap))
+            .chain(optional.into_iter().map(|cap| (true, cap)));
+        for (optional, cap) in capabilities {
+            let Ok(requirement) = Requirement::parse(&cap.id, &cap.version) else {
+                continue;
+            };
+            if self.core.satisfies(&requirement) {
+                continue;
+            }
+            let provider = self.provider(&requirement, consumer_plugin);
+            let name = provider.map_or(cap.id.as_str(), |p| p.name.as_str());
+            let key = provider.map_or((true, cap.id.as_str()), |p| (false, p.id.as_str()));
+            let capabilities = &mut groups
+                .entry(key)
+                .or_insert_with(|| PluginDependency {
+                    plugin_id: provider.map(|p| p.id.clone()),
+                    name: name.to_owned(),
+                    optional,
+                    satisfied: provider.is_some_and(|p| p.enabled),
+                    capabilities: Vec::new(),
+                })
+                .capabilities;
+            // A page and its backend may both use one capability.
+            if !capabilities.contains(&cap.id) {
+                capabilities.push(cap.id.clone());
             }
         }
         groups.into_values().collect()

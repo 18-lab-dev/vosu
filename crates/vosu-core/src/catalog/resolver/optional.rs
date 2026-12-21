@@ -95,14 +95,15 @@ pub fn optional_providers(
             })
     };
     let unmet = resolution.adds.iter().flat_map(|&add| {
-        let optional = &snapshot.candidates[add].entry.optional;
-        optional
-            .iter()
+        Node::Catalog(add)
+            .requirements(snapshot, true)
             .filter(move |capability| {
+                // A page and its backend may ask for different versions.
                 !resolution.edges.iter().any(|edge| {
                     edge.optional
                         && edge.consumer == Node::Catalog(add)
                         && edge.requirement.id == capability.id
+                        && edge.requirement.raw_version == capability.version
                 })
             })
             .map(move |capability| (add, capability))

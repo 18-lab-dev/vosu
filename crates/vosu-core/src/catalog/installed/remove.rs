@@ -136,15 +136,21 @@ pub fn plan_removal(
             removals.push(removal(i, RemovalReason::Unreferenced));
         }
     }
-    let dropped_optional = full
+    let mut dropped_optional: Vec<DroppedOptional> = Vec::new();
+    for edge in full
         .iter()
         .filter(|e: &&GraphEdge| e.optional && !kept[e.provider] && kept[e.consumer])
-        .map(|e| DroppedOptional {
-            consumer: nodes[e.consumer].record.id.clone(),
-            provider: nodes[e.provider].record.id.clone(),
-            capability: e.requirement.id.clone(),
-        })
-        .collect();
+    {
+        let dropped = DroppedOptional {
+            consumer: nodes[edge.consumer].record.id.clone(),
+            provider: nodes[edge.provider].record.id.clone(),
+            capability: edge.requirement.id.clone(),
+        };
+        // A tool's page and backend may both lose one grant.
+        if !dropped_optional.contains(&dropped) {
+            dropped_optional.push(dropped);
+        }
+    }
     Ok(RemovalPlan {
         removals,
         dropped_optional,

@@ -91,3 +91,50 @@ fn running_non_bundled_plugin_takes_precedence_over_disabled_bundled_and_self() 
     assert_eq!(disabled[0].plugin_id.as_deref(), Some("demo.bundled"));
     assert!(!disabled[0].satisfied);
 }
+
+#[test]
+fn a_tool_uses_what_its_page_or_its_backend_names() {
+    let mut index = DependencyIndex::default();
+    for (id, capability) in [
+        ("demo.library", "field:demo.library"),
+        ("demo.page", "field:demo.page"),
+    ] {
+        index.add_plugin(id, id, true, false, &[cap(capability, "1.0.0")]);
+    }
+    let text = r#"
+kind = "tool"
+manifest_version = 1
+id = "studio"
+name = "Studio"
+version = "1.0.0"
+host = "^2"
+[ui]
+root = "web"
+[[optional]]
+id = "field:demo.page"
+version = "^1"
+[[optional]]
+id = "field:demo.library"
+version = "^1"
+[backend]
+root = "backend"
+abi_version = 1
+[backend.targets.x86_64-unknown-linux-gnu]
+library = "lib.so"
+[[backend.requires]]
+id = "field:demo.library"
+version = "^1"
+"#;
+    let vosu_plugin_api::manifest::PackageManifest::Tool(tool) =
+        vosu_plugin_api::manifest::PackageManifest::parse_with_backends(text).unwrap()
+    else {
+        panic!("not a tool");
+    };
+    assert_eq!(
+        json!(index.resolve_tool(&tool)),
+        json!([
+            {"plugin_id":"demo.library","name":"demo.library","optional":false,"satisfied":true,"capabilities":["field:demo.library"]},
+            {"plugin_id":"demo.page","name":"demo.page","optional":true,"satisfied":true,"capabilities":["field:demo.page"]},
+        ])
+    );
+}

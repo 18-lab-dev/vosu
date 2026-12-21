@@ -4,7 +4,7 @@ use super::{
 };
 use vosu_plugin_api::{
     covers,
-    manifest::{Capability, PackageKind, Requirement},
+    manifest::{Capability, PackageKind, PackageManifest, Requirement},
 };
 
 const INLINE_CAP: usize = 256;
@@ -250,29 +250,38 @@ impl Node {
             Self::Installed(i) => snapshot.installed[i].manifest.kind(),
         }
     }
+    /// What the package itself and then a tool's backend declare. The backend
+    /// is no node of its own: whatever it uses, its tool uses.
     pub(super) fn requirements<'a>(
         self,
         snapshot: &Snapshot<'a>,
         optional: bool,
-    ) -> &'a [Capability] {
-        match self {
+    ) -> impl Iterator<Item = &'a Capability> + use<'a> {
+        let (own, backend): (&'a [Capability], &'a [Capability]) = match self {
             Self::Catalog(i) => {
                 let entry = snapshot.candidates[i].entry;
+                let backend = entry.backend.as_ref();
                 if optional {
-                    &entry.optional
+                    (&entry.optional, backend.map_or(&[], |b| &b.optional))
                 } else {
-                    &entry.requires
+                    (&entry.requires, backend.map_or(&[], |b| &b.requires))
                 }
             }
             Self::Installed(i) => {
-                let fields = snapshot.installed[i].manifest.fields();
+                let manifest = snapshot.installed[i].manifest;
+                let fields = manifest.fields();
+                let backend = match manifest {
+                    PackageManifest::Tool(tool) => tool.backend.as_ref(),
+                    _ => None,
+                };
                 if optional {
-                    fields.optional
+                    (fields.optional, backend.map_or(&[], |b| &b.optional))
                 } else {
-                    fields.requires
+                    (fields.requires, backend.map_or(&[], |b| &b.requires))
                 }
             }
-        }
+        };
+        own.iter().chain(backend)
     }
     pub(super) fn satisfies(self, snapshot: &Snapshot<'_>, requirement: &Requirement) -> bool {
         match self {

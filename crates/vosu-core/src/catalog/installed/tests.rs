@@ -52,6 +52,8 @@ struct Pkg {
     provides: Vec<&'static str>,
     requires: Vec<&'static str>,
     optional: Vec<&'static str>,
+    /// What a tool's native backend requires, and what it can use.
+    backend: Option<(Vec<&'static str>, Vec<&'static str>)>,
 }
 fn plugin(id: &'static str, origin: InstalledFor) -> Pkg {
     Pkg {
@@ -61,6 +63,7 @@ fn plugin(id: &'static str, origin: InstalledFor) -> Pkg {
         provides: Vec::new(),
         requires: Vec::new(),
         optional: Vec::new(),
+        backend: None,
     }
 }
 fn tool(id: &'static str) -> Pkg {
@@ -104,6 +107,11 @@ impl Pkg {
             InstalledKind::Tool => {
                 manifest["kind"] = json!("tool");
                 manifest["ui"] = json!({"root":"web"});
+                if let Some((requires, optional)) = &self.backend {
+                    manifest["backend"] = json!({"root":"backend","abi_version":1,
+                        "targets":{TARGET:{"library":"lib.so"}},
+                        "requires":caps(requires),"optional":caps(optional)});
+                }
             }
             InstalledKind::Overlay => manifest["kind"] = json!("overlay"),
         }
@@ -865,4 +873,41 @@ async fn windows_locked_dependency_rolls_back_the_whole_closure() {
         ["acme.base", "acme.left", "acme.right", "acme.root"]
     );
     assert!(!fixture.layout.state.join(JOURNAL_FILE).exists());
+}
+
+#[tokio::test]
+async fn a_tool_keeps_the_plugins_its_backend_uses() {
+    let studio = || Pkg {
+        backend: Some((vec!["field:acme.native"], vec!["field:acme.library"])),
+        ..tool("studio").optional(&["field:acme.library"])
+    };
+    let fixture = Fixture::new(&[
+        plugin("acme.native", Dep).provides(&["field:acme.native"]),
+        plugin("acme.library", Dep).provides(&["field:acme.library"]),
+        studio(),
+        plugin("acme.other", Req),
+    ]);
+    // Neither is unused, although the page does not need the first one.
+    fixture.remove("acme.other").await;
+    assert_eq!(fixture.ids(), ["acme.native", "acme.library", "studio"]);
+    let native = fixture.request(InstalledKind::Plugin, "acme.native");
+    let Err(UninstallError::Required { dependents, .. }) = fixture.service.preview(&native).await
+    else {
+        panic!("the backend still requires it");
+    };
+    assert_eq!(dependents.len(), 1);
+    assert_eq!(
+        (&*dependents[0].id, &*dependents[0].capability),
+        ("studio", "field:acme.native")
+    );
+    // An optional one can go. The page and the backend lose it together.
+    let library = fixture.request(InstalledKind::Plugin, "acme.library");
+    let preview = fixture.service.preview(&library).await.unwrap();
+    assert_eq!(preview.plan.dropped_optional.len(), 1);
+    // With the tool, its backend's plugins go too.
+    fixture
+        .uninstall(fixture.request(InstalledKind::Tool, "studio"))
+        .await
+        .unwrap();
+    assert!(fixture.ids().is_empty());
 }
