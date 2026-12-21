@@ -183,6 +183,106 @@
       ],
       "additionalProperties": false
     },
+    "backendAction": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}(\\.[a-z0-9][a-z0-9-]{0,31})*$"
+        },
+        "title": {
+          "$ref": "#/$defs/text"
+        },
+        "args_schema": {
+          "$ref": "#/$defs/path"
+        },
+        "result_schema": {
+          "$ref": "#/$defs/path"
+        },
+        "session": {
+          "enum": [
+            "required",
+            "optional",
+            "none"
+          ]
+        },
+        "cli": {
+          "type": "boolean",
+          "default": false
+        },
+        "page": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "name",
+        "title",
+        "args_schema",
+        "result_schema",
+        "session"
+      ],
+      "additionalProperties": false
+    },
+    "backend": {
+      "type": "object",
+      "properties": {
+        "linux_user_namespaces": {
+          "type": "boolean",
+          "default": false
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/backendAction"
+          },
+          "default": []
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/requirement"
+          },
+          "default": []
+        },
+        "optional": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/requirement"
+          },
+          "default": []
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "backendPackage": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "$ref": "#/$defs/https"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "backend_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
+        }
+      },
+      "required": [
+        "url",
+        "sha256",
+        "size",
+        "backend_sha256"
+      ],
+      "additionalProperties": false
+    },
     "resource": {
       "type": "object",
       "properties": {
@@ -540,17 +640,11 @@
               }
             ]
           },
+          "backend": {
+            "$ref": "#/$defs/backend"
+          },
           "packages": {
-            "type": "object",
-            "properties": {
-              "any": {
-                "$ref": "#/$defs/package"
-              }
-            },
-            "required": [
-              "any"
-            ],
-            "additionalProperties": false
+            "type": "object"
           }
         },
         "required": [
@@ -560,6 +654,38 @@
           "host",
           "packages"
         ],
+        "if": {
+          "required": [
+            "backend"
+          ]
+        },
+        "then": {
+          "properties": {
+            "packages": {
+              "propertyNames": {
+                "pattern": "^[a-z0-9_]+(?:-[a-z0-9_]+){2,}$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/backendPackage"
+              }
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "packages": {
+              "properties": {
+                "any": {
+                  "$ref": "#/$defs/package"
+                }
+              },
+              "required": [
+                "any"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
         "additionalProperties": false
       },
       "default": []

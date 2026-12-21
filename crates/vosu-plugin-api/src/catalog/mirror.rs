@@ -11,6 +11,8 @@ fn mismatch(pointer: impl Into<String>) -> ValidationError {
 /// reconstructed from this catalog. Every manifest schema declaration needs exactly one result;
 /// omission is an error, not partial verification. Package-local art/UI/library/schema paths
 /// are intentionally not compared to remote catalog URLs or invented catalog fields.
+/// A package's `backend_sha256` needs the package's file bytes, so the caller checks it
+/// against `BackendManifest::digest_input`.
 pub fn compare_package(
     kind: PackageKind,
     entry: &CatalogEntry,
@@ -105,7 +107,25 @@ pub fn compare_package(
             }
         }
         PackageManifest::Overlay(overlay) => equal!(resolution, overlay.resolution),
-        PackageManifest::Tool(_) => {}
+        PackageManifest::Tool(tool) => match (&entry.backend, &tool.backend) {
+            (None, None) => {}
+            (Some(catalog), Some(backend)) => {
+                for (equal, member) in [
+                    (
+                        catalog.linux_user_namespaces == backend.linux_user_namespaces(),
+                        "linux_user_namespaces",
+                    ),
+                    (catalog.actions == backend.actions, "actions"),
+                    (catalog.requires == backend.requires, "requires"),
+                    (catalog.optional == backend.optional, "optional"),
+                ] {
+                    if !equal {
+                        return Err(mismatch(format!("/backend/{member}")));
+                    }
+                }
+            }
+            _ => return Err(mismatch("/backend")),
+        },
     }
     Ok(())
 }

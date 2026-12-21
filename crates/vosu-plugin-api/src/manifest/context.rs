@@ -138,11 +138,20 @@ impl PackageManifest {
             index.insert(fields.id, context.official)?;
         }
         validate_replacements(self, context)?;
-        for (list, caps) in [
+        let mut lists = vec![
             ("provides", fields.provides),
             ("requires", fields.requires),
             ("optional", fields.optional),
-        ] {
+        ];
+        if let Self::Tool(super::ToolManifest {
+            backend: Some(backend),
+            ..
+        }) = self
+        {
+            lists.push(("backend/requires", &backend.requires));
+            lists.push(("backend/optional", &backend.optional));
+        }
+        for (list, caps) in lists {
             for (i, cap) in caps.iter().enumerate() {
                 let pointer = format!("/{list}/{i}");
                 let parsed = parse_capability(&cap.id).map_err(|_| {

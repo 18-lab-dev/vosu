@@ -469,3 +469,119 @@ fn catalog_lane_canonical_order_distinct_contributions_and_escapes() {
         "/plugins/0/provides/0/lanes",
     );
 }
+
+mod backends {
+    use crate::catalog::{Catalog, compare_package};
+    use crate::manifest::{PackageKind, PackageManifest};
+    use serde_json::{Value, json};
+
+    const LINUX: &str = "x86_64-unknown-linux-gnu";
+    const WINDOWS: &str = "x86_64-pc-windows-msvc";
+
+    fn package() -> Value {
+        json!({"url":"https://example.org/t.zip","sha256":"a".repeat(64),"size":1,
+            "backend_sha256":"b".repeat(64)})
+    }
+    fn catalog() -> Value {
+        json!({"catalog_version":2,"name":"C","published":"now","tools":[{
+            "id":"dl","name":"DL","version":"1.0.0","host":">=2.0.0, <3.0.0",
+            "backend":{"actions":[{"name":"add","title":"Add","args_schema":"a.json",
+                "result_schema":"r.json","session":"none"}],
+                "requires":[{"id":"field:vosu.osu.internal.paths","version":"^1"}]},
+            "packages":{LINUX:package(),WINDOWS:package()}}]})
+    }
+    fn rule(value: &Value) -> (&'static str, String) {
+        let error = Catalog::parse_with_backends(&value.to_string()).unwrap_err();
+        (error.rule, error.pointer)
+    }
+
+    #[test]
+    fn a_tool_with_a_backend_is_native_and_refused_by_hosts_without_support() {
+        let text = catalog().to_string();
+        let parsed = Catalog::parse_with_backends(&text).unwrap();
+        let entry = &parsed.tools[0];
+        assert!(entry.has_native_code(PackageKind::Tool));
+        let app = semver::Version::new(2, 0, 0);
+        for (target, supported) in [(LINUX, true), ("aarch64-apple-darwin", false)] {
+            let support = entry.support(PackageKind::Tool, &app, target).unwrap();
+            assert_eq!(support.supported(), supported, "{target}");
+        }
+        let error = Catalog::parse(&text).unwrap_err();
+        assert_eq!(error.rule, "catalog.backend-unsupported");
+        assert_eq!(error.pointer, "/tools/0/backend");
+    }
+
+    #[test]
+    fn backend_and_package_shape_must_agree() {
+        let mut value = catalog();
+        value["tools"][0]["packages"] = json!({"any":package()});
+        assert_eq!(rule(&value).0, "catalog.target");
+        let mut value = catalog();
+        value["tools"][0]["packages"] = json!({});
+        assert_eq!(
+            rule(&value),
+            ("manifest.target", "/tools/0/backend/targets".into())
+        );
+        for digest in [None, Some("zz")] {
+            let mut value = catalog();
+            let package = value["tools"][0]["packages"][LINUX]
+                .as_object_mut()
+                .unwrap();
+            package.remove("backend_sha256");
+            if let Some(digest) = digest {
+                package.insert("backend_sha256".into(), json!(digest));
+            }
+            assert_eq!(rule(&value).0, "catalog.backend-sha256");
+        }
+        // A web-only tool claims no backend digest.
+        let mut value = catalog();
+        value["tools"][0].as_object_mut().unwrap().remove("backend");
+        value["tools"][0]["packages"] = json!({"any":package()});
+        assert_eq!(rule(&value).0, "catalog.backend-sha256");
+        let mut value = catalog();
+        value["overlays"] = value["tools"].take();
+        value["tools"] = json!([]);
+        assert_eq!(
+            rule(&value),
+            ("catalog.kind-field", "/overlays/0/backend".into())
+        );
+    }
+
+    #[test]
+    fn the_catalog_mirrors_the_backend_a_user_reviews() {
+        let entry = Catalog::parse_with_backends(&catalog().to_string())
+            .unwrap()
+            .tools
+            .remove(0);
+        let manifest = |backend: &str| {
+            PackageManifest::parse_with_backends(&format!(
+                "manifest_version=1\nkind='tool'\nid='dl'\nname='DL'\nversion='1.0.0'\nhost='>=2.0.0, <3.0.0'\n[ui]\nroot='web'\n{backend}"
+            ))
+            .unwrap()
+        };
+        let backend = format!(
+            "[backend]\nroot='b'\nabi_version=1\n[backend.targets.{LINUX}]\nlibrary='l'\n\
+             [[backend.actions]]\nname='add'\ntitle='Add'\nargs_schema='a.json'\nresult_schema='r.json'\nsession='none'\n\
+             [[backend.requires]]\nid='field:vosu.osu.internal.paths'\nversion='^1'\n"
+        );
+        let compare = |text: &str| compare_package(PackageKind::Tool, &entry, &manifest(text), &[]);
+        compare(&backend).unwrap();
+        for (text, pointer) in [
+            (String::new(), "/backend"),
+            (
+                backend.replace("title='Add'", "title='Other'"),
+                "/backend/actions",
+            ),
+            (
+                backend.replace("internal.paths", "beatmap"),
+                "/backend/requires",
+            ),
+            (
+                backend.clone() + "[backend.linux]\nuser_namespaces=true\n",
+                "/backend/linux_user_namespaces",
+            ),
+        ] {
+            assert_eq!(compare(&text).unwrap_err().pointer, pointer);
+        }
+    }
+}

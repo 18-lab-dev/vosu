@@ -294,3 +294,83 @@ fn catalog_schema_semantic_only_limits() {
     assert!(!catalog_ok(&value));
     assert!(schema.is_valid(&value));
 }
+
+/// A tool's `[backend]`, structurally: the schemas and the SDK agree on every
+/// shape row. `parse` itself refuses backends until the host runs them.
+#[test]
+fn tool_backend_schema_parity() {
+    let target = "x86_64-unknown-linux-gnu";
+    let action = json!({"name":"queue.add","title":"Queue","args_schema":"a.json",
+        "result_schema":"r.json","session":"none"});
+    let schemas = (schema("manifest"), schema("catalog"));
+    let manifest_ok = |value: &Value| {
+        let sdk = PackageManifest::parse_with_backends(&toml::to_string(value).unwrap()).is_ok();
+        assert_eq!(sdk, schemas.0.is_valid(value), "{value}");
+        sdk
+    };
+    let catalog_ok = |entry: Value| {
+        let mut value = catalog();
+        value["tools"] = json!([entry]);
+        let sdk = Catalog::parse_with_backends(&value.to_string()).is_ok();
+        assert_eq!(sdk, schemas.1.is_valid(&value), "{value}");
+        sdk
+    };
+
+    let mut package = manifest("tool");
+    package["backend"] = json!({"root":"backend","abi_version":1,
+        "targets":{target:{"library":"lib/dl.so"}}});
+    assert!(manifest_ok(&package));
+    package["backend"]["concurrent_dispatch"] = json!(true);
+    package["backend"]["settings_schema"] = json!("settings.schema.json");
+    package["backend"]["linux"] = json!({"user_namespaces":true});
+    package["backend"]["actions"] = json!([action]);
+    package["backend"]["requires"] =
+        json!([{"id":"action:vosu.osu.beatmap.import","version":"^1.0.0"}]);
+    assert!(manifest_ok(&package));
+    for (pointer, value) in [
+        ("/backend/runtime", json!("in-process")),
+        ("/backend/provides", json!([])),
+        ("/backend/covers", json!([])),
+        ("/backend/id", json!("acme.dl")),
+        ("/backend/abi_version", json!(2)),
+        ("/backend/targets", json!({})),
+        ("/backend/targets", json!({"any":{"library":"lib/dl.so"}})),
+        ("/backend/linux", json!({})),
+        ("/backend/actions/0/version", json!("1.0.0")),
+        ("/backend/actions/0/session", json!("maybe")),
+        ("/backend/actions/0/page", json!("no")),
+        ("/backend/root", json!("../backend")),
+    ] {
+        let mut bad = package.clone();
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        bad.pointer_mut(parent).unwrap()[key] = value;
+        assert!(!manifest_ok(&bad), "{pointer}");
+    }
+    for kind in ["plugin", "overlay"] {
+        let mut bad = manifest(kind);
+        bad["backend"] = package["backend"].clone();
+        assert!(!manifest_ok(&bad), "{kind}");
+    }
+
+    let mut native = entry("tools");
+    let mut archive = native["packages"]["any"].take();
+    archive["backend_sha256"] = json!("a".repeat(64));
+    native["packages"] = json!({target:archive});
+    native["backend"] = json!({"linux_user_namespaces":true,"actions":[action]});
+    assert!(catalog_ok(native.clone()));
+    let mut any = native.clone();
+    any["packages"] = json!({"any":archive});
+    assert!(!catalog_ok(any));
+    let mut undigested = native.clone();
+    undigested["packages"][target]
+        .as_object_mut()
+        .unwrap()
+        .remove("backend_sha256");
+    assert!(!catalog_ok(undigested));
+    let mut web = native;
+    web.as_object_mut().unwrap().remove("backend");
+    assert!(!catalog_ok(web.clone()));
+    archive.as_object_mut().unwrap().remove("backend_sha256");
+    web["packages"] = json!({"any":archive});
+    assert!(catalog_ok(web));
+}

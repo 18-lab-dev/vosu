@@ -1,9 +1,9 @@
 //! Reuse the package validator rather than implement a second capability grammar.
 use super::{Catalog, CatalogEntry};
 use crate::manifest::{
-    Capability, HostSupport, LinuxRuntime, OverlayManifest, PackageKind, PackageManifest,
-    PluginManifest, Registration, Runtime, SharedManifest, ToolManifest, ToolUi, ValidationContext,
-    ValidationError, valid_native_target,
+    BackendManifest, Capability, HostSupport, LinuxRuntime, OverlayManifest, PackageKind,
+    PackageManifest, PluginManifest, Registration, Runtime, SharedManifest, Target, ToolManifest,
+    ToolUi, ValidationContext, ValidationError, valid_native_target,
 };
 use semver::Version;
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,9 +43,26 @@ impl EntrySupport {
     }
 }
 
+fn valid_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl Catalog {
     /// Parse strict wire shapes and intrinsic semantics; does not attest registration or assets.
+    /// Refuses tools with a backend, for the same reason as `PackageManifest::parse`.
     pub fn parse(text: &str) -> Result<Self, ValidationError> {
+        let catalog = Self::parse_with_backends(text)?;
+        match catalog.tools.iter().position(|t| t.backend.is_some()) {
+            Some(i) => Err(error(
+                "catalog.backend-unsupported",
+                format!("/tools/{i}/backend"),
+            )),
+            None => Ok(catalog),
+        }
+    }
+
+    /// The full format, including tools with a backend.
+    pub fn parse_with_backends(text: &str) -> Result<Self, ValidationError> {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(|_| error("catalog.shape", ""))?;
         // Check key presence as well as decoded values: null cannot disguise a forbidden field.
@@ -54,6 +71,7 @@ impl Catalog {
             ("tools", false, false),
             ("overlays", false, true),
         ] {
+            let tool = array == "tools";
             if let Some(entries) = value.get(array).and_then(serde_json::Value::as_array) {
                 for (i, entry) in entries.iter().enumerate() {
                     for key in [
@@ -65,10 +83,12 @@ impl Catalog {
                         "covers",
                         "resolution",
                         "preview",
+                        "backend",
                     ] {
                         if entry.get(key).is_some()
                             && !match key {
                                 "resolution" | "preview" => overlay,
+                                "backend" => tool,
                                 _ => plugin,
                             }
                         {
@@ -198,6 +218,20 @@ fn array_name(kind: PackageKind) -> &'static str {
 }
 
 impl CatalogEntry {
+    /// The `packages` key a host running `target` installs this entry from.
+    pub fn package_target<'a>(&self, kind: PackageKind, target: &'a str) -> &'a str {
+        if self.has_native_code(kind) {
+            target
+        } else {
+            "any"
+        }
+    }
+
+    /// Plugins, and tools with a backend.
+    pub fn has_native_code(&self, kind: PackageKind) -> bool {
+        kind == PackageKind::Plugin || self.backend.is_some()
+    }
+
     pub fn support(
         &self,
         kind: PackageKind,
@@ -213,11 +247,9 @@ impl CatalogEntry {
             } else {
                 HostSupport::Unsupported
             },
-            target: self.packages.contains_key(if kind == PackageKind::Plugin {
-                target
-            } else {
-                "any"
-            }),
+            target: self
+                .packages
+                .contains_key(self.package_target(kind, target)),
         })
     }
 
@@ -231,6 +263,9 @@ impl CatalogEntry {
                 || self.covers.is_some())
         {
             return Err(error("catalog.kind-field", ""));
+        }
+        if kind != PackageKind::Tool && self.backend.is_some() {
+            return Err(error("catalog.kind-field", "/backend"));
         }
         if self.linux_user_namespaces.is_some() && self.runtime != Some(Runtime::Process) {
             return Err(error("catalog.linux-runtime", "/linux_user_namespaces"));
@@ -247,20 +282,27 @@ impl CatalogEntry {
                 https(value, &format!("/{key}"))?;
             }
         }
-        if kind != PackageKind::Plugin
-            && (self.packages.len() != 1 || !self.packages.contains_key("any"))
-        {
+        let native = self.has_native_code(kind);
+        if !native && (self.packages.len() != 1 || !self.packages.contains_key("any")) {
             return Err(error("catalog.targets", "/packages"));
         }
         for (target, package) in &self.packages {
             let path = format!("/packages/{target}");
-            if kind == PackageKind::Plugin && !valid_native_target(target) {
+            if native && !valid_native_target(target) {
                 return Err(error("catalog.target", path));
             }
             https(&package.url, &format!("{path}/url"))?;
-            if package.sha256.len() != 64 || !package.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-            {
+            if !valid_sha256(&package.sha256) {
                 return Err(error("catalog.sha256", format!("{path}/sha256")));
+            }
+            let digest = package.backend_sha256.as_deref();
+            if digest.is_some() != self.backend.is_some()
+                || digest.is_some_and(|digest| !valid_sha256(digest))
+            {
+                return Err(error(
+                    "catalog.backend-sha256",
+                    format!("{path}/backend_sha256"),
+                ));
             }
             if package.size == 0 {
                 return Err(error("catalog.size", format!("{path}/size")));
@@ -342,6 +384,26 @@ impl CatalogEntry {
                     root: "ui".to_owned(),
                     entry: "index.html".to_owned(),
                 },
+                backend: self.backend.as_ref().map(|backend| BackendManifest {
+                    root: "backend".to_owned(),
+                    abi_version: 1,
+                    concurrent_dispatch: false,
+                    settings_schema: None,
+                    targets: self
+                        .packages
+                        .keys()
+                        .map(|target| {
+                            let library = "library".to_owned();
+                            (target.clone(), Target { library })
+                        })
+                        .collect(),
+                    linux: Some(LinuxRuntime {
+                        user_namespaces: backend.linux_user_namespaces,
+                    }),
+                    actions: backend.actions.clone(),
+                    requires: backend.requires.clone(),
+                    optional: backend.optional.clone(),
+                }),
             }),
             PackageKind::Overlay => PackageManifest::Overlay(OverlayManifest {
                 shared,

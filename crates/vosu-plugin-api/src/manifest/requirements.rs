@@ -20,6 +20,13 @@ pub(super) fn validate_lists(
                     format!("{pointer}/schema"),
                 ));
             }
+            // Whatever the package kind, a tool's backend is private to it.
+            if super::backend::names_backend(&cap.id) {
+                return Err(ValidationError::new(
+                    "manifest.private-backend",
+                    format!("{pointer}/id"),
+                ));
+            }
             if (kind == "overlay"
                 && !matches!(parsed, CapabilityId::Field(_) | CapabilityId::Resource(_)))
                 || (kind != "plugin" && covers("field:vosu.osu.internal", &cap.id))

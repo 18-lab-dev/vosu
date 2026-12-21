@@ -6,7 +6,7 @@ mod mirror;
 mod types;
 mod validate;
 pub use mirror::compare_package;
-pub use types::{Catalog, CatalogEntry, CatalogProvide, Package};
+pub use types::{Catalog, CatalogBackend, CatalogEntry, CatalogProvide, Package};
 pub use validate::EntrySupport;
 
 /// Upper bound on one fetched `catalog-v2.json` document.

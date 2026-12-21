@@ -1,5 +1,7 @@
 //! Unified package parser and typed views; per-kind unknown fields are rejected.
-use super::{Capability, PackageKind, PluginManifest, SharedManifest, ValidationError};
+use super::{
+    BackendManifest, Capability, PackageKind, PluginManifest, SharedManifest, ValidationError,
+};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -19,6 +21,8 @@ pub struct ToolManifest {
     #[serde(flatten)]
     pub shared: SharedManifest,
     pub ui: ToolUi,
+    /// The tool's private native code; `None` for a web-only tool.
+    pub backend: Option<BackendManifest>,
 }
 impl ToolManifest {
     pub fn validate(&self) -> Result<(), ValidationError> {
@@ -27,6 +31,15 @@ impl ToolManifest {
             if !super::relative(path) {
                 return Err(ValidationError::new("manifest.path", format!("/ui/{name}")));
             }
+        }
+        if let Some(backend) = &self.backend {
+            let art = [&self.shared.icon, &self.shared.banner];
+            backend.validate(
+                art.into_iter()
+                    .flatten()
+                    .chain([&self.ui.root])
+                    .map(String::as_str),
+            )?;
         }
         Ok(())
     }
@@ -79,10 +92,6 @@ fn resolution<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "package documents are cold-path owned values; boxing the plugin view solely to reduce enum size adds an avoidable allocation"
-)]
 pub enum PackageManifest {
     Plugin(PluginManifest),
     Tool(ToolManifest),
@@ -131,7 +140,20 @@ fn shape(error: toml::de::Error, pointer: &str) -> ValidationError {
     diagnostic
 }
 impl PackageManifest {
+    /// Refuses a tool with a `[backend]`: a host that cannot run one must not
+    /// install or serve the page without it. Goes away, together with
+    /// [`Self::parse_with_backends`], once the host runs tool backends.
     pub fn parse(text: &str) -> Result<Self, ValidationError> {
+        match Self::parse_with_backends(text)? {
+            Self::Tool(tool) if tool.backend.is_some() => Err(ValidationError::new(
+                "manifest.backend-unsupported",
+                "/backend",
+            )),
+            manifest => Ok(manifest),
+        }
+    }
+    /// The full format, including a tool's `[backend]`.
+    pub fn parse_with_backends(text: &str) -> Result<Self, ValidationError> {
         #[derive(Deserialize)]
         struct Discriminant {
             kind: String,

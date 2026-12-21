@@ -200,6 +200,123 @@
       ],
       "additionalProperties": false
     },
+    "backendAction": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}(\\.[a-z0-9][a-z0-9-]{0,31})*$"
+        },
+        "title": {
+          "$ref": "#/$defs/text"
+        },
+        "args_schema": {
+          "$ref": "#/$defs/path"
+        },
+        "result_schema": {
+          "$ref": "#/$defs/path"
+        },
+        "session": {
+          "enum": [
+            "required",
+            "optional",
+            "none"
+          ]
+        },
+        "cli": {
+          "type": "boolean",
+          "default": false
+        },
+        "page": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "name",
+        "title",
+        "args_schema",
+        "result_schema",
+        "session"
+      ],
+      "additionalProperties": false
+    },
+    "backend": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "$ref": "#/$defs/path"
+        },
+        "abi_version": {
+          "const": 1
+        },
+        "concurrent_dispatch": {
+          "type": "boolean",
+          "default": false
+        },
+        "settings_schema": {
+          "$ref": "#/$defs/path"
+        },
+        "targets": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]+(?:-[a-z0-9_]+){2,}$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "library": {
+                "$ref": "#/$defs/path"
+              }
+            },
+            "required": [
+              "library"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "linux": {
+          "type": "object",
+          "properties": {
+            "user_namespaces": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "user_namespaces"
+          ],
+          "additionalProperties": false
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/backendAction"
+          },
+          "default": []
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/requirement"
+          },
+          "default": []
+        },
+        "optional": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/requirement"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "root",
+        "abi_version",
+        "targets"
+      ],
+      "additionalProperties": false
+    },
     "resource": {
       "type": "object",
       "properties": {
@@ -523,6 +640,9 @@
             "root"
           ],
           "additionalProperties": false
+        },
+        "backend": {
+          "$ref": "#/$defs/backend"
         }
       },
       "required": [

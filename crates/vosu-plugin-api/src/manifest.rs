@@ -29,11 +29,15 @@ use crate::limits::VOSU_PLUGIN_ABI_MAJOR;
 
 pub mod action_schema;
 mod actions;
+mod backend;
+#[cfg(test)]
+mod backend_tests;
 pub mod files;
 pub mod legacy_metadata;
 pub mod schema;
 pub mod settings;
 pub use actions::{ActionDeclaration, ActionSessionMode, validate_actions};
+pub use backend::{BACKEND_NAMESPACE, BackendAction, BackendFile, BackendManifest, backend_id};
 mod context;
 mod diagnostics;
 mod package;
@@ -257,7 +261,10 @@ fn valid_root_slot(s: &str) -> bool {
 fn valid_plugin_id(id: &str) -> bool {
     (2..=4).contains(&id.split('.').count())
         && id.split('.').all(valid_kind_segment)
-        && !matches!(id.split('.').next(), Some("chart" | "skin"))
+        && !matches!(
+            id.split('.').next(),
+            Some("chart" | "skin" | BACKEND_NAMESPACE)
+        )
         && !is_reserved_namespace(id)
 }
 

@@ -1,6 +1,8 @@
 //! Catalog wire model; array ownership is validated independently of deserialization.
 use crate::manifest::schema::LaneRecord;
-use crate::manifest::{ActionDeclaration, Capability, MatchTable, ResourceKind, Runtime};
+use crate::manifest::{
+    ActionDeclaration, BackendAction, Capability, MatchTable, ResourceKind, Runtime,
+};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -46,7 +48,25 @@ pub struct CatalogEntry {
     pub actions: Option<Vec<ActionDeclaration>>,
     pub resource_kinds: Option<Vec<ResourceKind>>,
     pub covers: Option<Vec<String>>,
+    /// A tool's native backend; its presence makes the packages native.
+    pub backend: Option<CatalogBackend>,
     pub packages: BTreeMap<String, Package>,
+}
+
+/// Mirror of a tool manifest's `[backend]`, as far as an install plan needs it.
+/// `requires` and `optional` are the native code's grants; the entry's own
+/// lists stay the page's.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogBackend {
+    #[serde(default)]
+    pub linux_user_namespaces: bool,
+    #[serde(default)]
+    pub actions: Vec<BackendAction>,
+    #[serde(default)]
+    pub requires: Vec<Capability>,
+    #[serde(default)]
+    pub optional: Vec<Capability>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -64,4 +84,7 @@ pub struct Package {
     pub url: String,
     pub sha256: String,
     pub size: u64,
+    /// SHA-256 of `BackendManifest::digest_input` for this target; present
+    /// exactly on the packages of a tool with a backend.
+    pub backend_sha256: Option<String>,
 }
