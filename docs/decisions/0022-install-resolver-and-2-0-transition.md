@@ -151,3 +151,12 @@ and [`docs/v2/catalog-v2.md`](../v2/catalog-v2.md#first-start-migration-from-1x)
   against a separately identified non-CEF child fixture plus a separate native
   Linux/Windows `in-process` production CEF sandbox, Medium-token, and
   parent-death smoke; neither substitutes for the other.
+
+**2026-12-21** ([ADR 0029](0029-tool-backends.md), owner decision):
+
+- **Service tools become one package (supersedes AF.2's identity rule in
+  part).** A 1.x service tool whose native code only its own page uses becomes
+  one tool with a backend, not a plugin plus a web tool. The backend is not a
+  capability provider, so the resolver never selects it for another package.
+  Its data and settings targets are in the
+  [release matrix](../v2/ecosystem-release-matrix.md#tool-backends-adr-0029).

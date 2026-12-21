@@ -30,6 +30,11 @@ For the native/browser fixture receipts see [M7 X0](../testing/verification.md#m
   It reads only public API v1 summaries on the overlay origin; it never
   serves or proxies API v1. A settings write goes to core, not the web host.
 
+A tool will also be able to ship a private native backend
+([ADR 0029](../decisions/0029-tool-backends.md),
+[contract](../v2/tool-backends.md)). The host does not run backends yet and
+refuses packages that have one, so this page describes web tools only.
+
 The decision records are [ADR 0017](../decisions/0017-tool-host.md) (with its
 2026-11-24 amendment) and ADR 0019. The maintained example is
 [`examples/tools/hello-web`](../../examples/tools/hello-web/); the guided path

@@ -674,6 +674,12 @@ created (A7.3).
 
 ### `kind = "tool"`
 
+**2026-12-21 ([ADR 0029](../decisions/0029-tool-backends.md)).** A tool may
+also carry a private native `[backend]`. [Tool backends](tool-backends.md) is
+the contract for that section, its catalog mirror and `backend_sha256`. The
+host refuses such packages until it can run them, so the web-only rules below
+describe every tool it accepts today.
+
 Tools are web-only in the final 2.0 host
 ([ADR 0019](../decisions/0019-plugin-runtime-and-trust.md)): the only additional
 section is `[ui]`. There is no `[service]`, `[cli]`, `[api]`, or `[permissions]`

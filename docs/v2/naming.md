@@ -39,7 +39,8 @@ a plugin id. Beyond that, a plugin id merely starting with the segment
 `vosu.dashboard`) is reserved to official plugins and is rejected only from
 a non-official source. A plugin id must also not start with the segment
 `chart` or `skin`, so that a `resource:` id stays unambiguous between a
-core kind and a plugin's own (below).
+core kind and a plugin's own (below), nor with the segment `tool`, which
+names tools' private backends (below).
 
 ## Namespaces
 
@@ -90,6 +91,9 @@ rule a `provides` entry satisfies a `requires`/`optional` entry under.
   installation — "Built-in providers", `docs/v2/catalog-v2.md`):
   `vosu.client`, `vosu.status`, `vosu.chart`, `vosu.play`, `vosu.skin`,
   `vosu.sessions`.
+- `tool` as a first segment: `tool.<tool id>` is the host identity of that
+  tool's [private backend](tool-backends.md#identity-and-privacy). No manifest
+  may name a capability below it.
 
 ## Kinds
 

@@ -287,3 +287,12 @@ and [plugin ABI §7.5](../v2/plugin-abi.md#75-bundled-only-http-surfaces-d3)):
   still equals `BUNDLED` exactly, but no instance is created. Overlay,
   adapter, API-v1 and tool hosting continue, and the tray keeps **Show
   logs**.
+
+**2026-12-21** ([ADR 0029](0029-tool-backends.md), owner decision):
+
+- **Tools may have a private backend.** ADR 0029 supersedes two statements
+  here: "A tool is web code only" and "Native code runs only in plugins". A
+  plugin extends vosu itself. Native code that only one tool uses is that
+  tool's backend and ships inside the tool's package. It runs through this
+  ADR's ABI, process host, confinement and supervision, always out of process.
+  Plugins, in-process eligibility and source trust do not change.

@@ -1020,6 +1020,8 @@ On Windows, closing the job does the same. Startup and controlled destroy both u
 
 ## 8. `manifest.toml` runtime fields for `kind = "plugin"`
 
+A tool's [private backend](tool-backends.md) uses this ABI unchanged, always out of process. Its manifest section is separate: it derives its id from the tool, provides no capability and declares no root slots, resource kinds or matcher.
+
 Every package (plugin, tool, overlay) ships one `manifest.toml` at its root with a required top-level `kind`; [`docs/v2/catalog-v2.md`](catalog-v2.md) owns the unified layout, the `kind` rule, and which sections each kind may use. This document defines only the fields `kind = "plugin"` adds for the ABI itself. Shared identity/display metadata (`description`, `author`, `homepage`, `icon`, `banner`, `replaces`, `host`), capability declarations (`provides`/`requires`/`optional`, `[[actions]]`), and the common-field coverage list `covers` are defined by `docs/v2/catalog-v2.md`, which also defines what a reserved-name `[[resource_kinds]]` entry covers and mirrors the runtime-relevant fields below into `catalog-v2.json` plugin entries so the resolver can plan an install without downloading every candidate package.
 
 ```toml

@@ -136,6 +136,35 @@ resolver installs the plugin as its dependency. map-preview requires only
 core fields/resources and gains no action grant unless a concrete existing
 mutation needs one.
 
+#### Tool backends (ADR 0029)
+
+**2026-12-21, owner decision ([ADR 0029](../decisions/0029-tool-backends.md)).**
+Five of the pairs above become one tool each, with a private
+[backend](tool-backends.md). The table above and the plugin rows of sections 4
+and 5 for these five stay in force until the host runs backends and each
+package is converted. No catalog v2 with the pairs has been published.
+
+| Plugin it replaces | Becomes the backend of | Durable data moves to | Settings key moves to |
+| --- | --- | --- | --- |
+| `vosu.tools.server-pp` | `server-pp-v2` | `<data>/tool-data/server-pp-v2` | `tool.server-pp-v2` |
+| `vosu.tools.downloader` | `downloader-v2` | `<data>/tool-data/downloader-v2` | `tool.downloader-v2` |
+| `vosu.tools.practice` | `practice-v2` | `<data>/tool-data/practice-v2` | `tool.practice-v2` |
+| `vosu.tools.replay-renderer` | `replay-renderer-v2` | `<data>/tool-data/replay-renderer-v2` | `tool.replay-renderer-v2` |
+| `vosu.tools.skin-studio` | `skin-studio-v2` | `<data>/tool-data/skin-studio-v2` | `tool.skin-studio-v2` |
+
+Data moves from `<data>/plugins/<plugin id>`. Settings move between keys of
+`<config>/plugins/settings.json`; secrets keep their values. Page settings stay
+in `<config>/tools/settings/<tool id>.json`. For a 1.x user, section 5's
+transfer writes straight to the new places.
+
+Action names stay the same below the new id: `vosu.tools.practice.generated.list`
+becomes `tool.practice-v2.generated.list`, or `vosux practice-v2 generated.list`.
+Server pp's `/current` and `/pp` state is removed; the page's live results become
+a backend action.
+
+`vosu.tools.lazer-library`, `vosu.tools.map-analysis` with `map-analysis-v2`,
+`map-preview-v2` and the vosulay pair do not change.
+
 ### vosulay
 
 | 1.x id (frozen version) | 2.0 plugin | 2.0 web tool | Web tool `replaces` |
