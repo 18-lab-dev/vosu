@@ -57,6 +57,9 @@ differ from upstream's in these cases:
 - osu!standard and mania maps where a slider, spinner or long note ends after the
   last object. Upstream's live calculator stops at the last object's end time and
   leaves out the longer object and the ones after it.
+- osu!standard plays with a stable score total, misses or a broken combo, and Hard
+  Rock, Easy or Difficulty Adjust. vosu estimates the misses from the map's own CS,
+  OD and HP, upstream from the values after mods.
 
 Pinned calculator, map-parser, and osu! framework revisions are declared in `Cargo.toml` metadata and evidenced under `tools/oracle/`, `crates/vosu-pp/rosu-map-api/`, and `crates/vosu-pp/rosu-pp-api/`. Treat these pinned API forks and their licenses/source mappings as provenance rather than ordinary application code.
 

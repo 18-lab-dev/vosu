@@ -17,8 +17,8 @@ use crate::{
 };
 
 pub struct GradualLegacyScoreSimulator {
+    /// The map's own attributes: osu! applies no mods here.
     map_attrs: BeatmapAttributes,
-    map_attrs_nomod: BeatmapAttributes,
     attrs: LegacyScoreAttributes,
     inner: super::LegacyScoreSimulatorInner,
     combo_score_factors: Vec<f64>,
@@ -31,10 +31,9 @@ pub struct GradualLegacyScoreSimulator {
 }
 
 impl GradualLegacyScoreSimulator {
-    pub fn new(map: &Beatmap, map_attrs: BeatmapAttributes) -> Self {
+    pub fn new(map: &Beatmap) -> Self {
         Self {
-            map_attrs,
-            map_attrs_nomod: map.attributes().build(),
+            map_attrs: map.attributes().build(),
             attrs: LegacyScoreAttributes::default(),
             inner: LegacyScoreSimulatorInner::default(),
             combo_score_factors: Vec::new(),
@@ -56,19 +55,13 @@ impl GradualLegacyScoreSimulator {
             }
     }
 
-    pub fn score_multiplier(&self, obj: &OsuObject, nomod: bool) -> f64 {
+    pub fn score_multiplier(&self, obj: &OsuObject) -> f64 {
         let start_time = self.start_time.unwrap_or(round_time(obj.start_time));
         let end_time = round_time(obj.start_time);
         let drain_len = (end_time - start_time - self.break_len()) / 1000;
 
-        let map_attrs = if nomod {
-            &self.map_attrs_nomod
-        } else {
-            &self.map_attrs
-        };
-
         f64::from(calculate_difficulty_peppy_stars(
-            map_attrs,
+            &self.map_attrs,
             self.object_count,
             drain_len,
         ))
@@ -105,7 +98,7 @@ impl GradualLegacyScoreSimulator {
 
     pub fn simulate_next(&mut self, obj: &OsuObject) -> LegacyScoreAttributes {
         self.prepare_score_multiplier(obj);
-        let score_multiplier = self.score_multiplier(obj, true);
+        let score_multiplier = self.score_multiplier(obj);
         self.simulate_hit(obj);
 
         let combo_score = self

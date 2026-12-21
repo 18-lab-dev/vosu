@@ -1,6 +1,12 @@
 use super::*;
 
-pub(super) fn apply_random(map: &mut Beatmap, mode: Ruleset, seed: i32, angle_sharpness: f32) {
+pub(super) fn apply_random(
+    map: &mut Beatmap,
+    mode: Ruleset,
+    cs: f32,
+    seed: i32,
+    angle_sharpness: f32,
+) {
     let mut rng = CompatRandom::new(seed);
     match mode {
         Ruleset::Taiko => {
@@ -27,12 +33,17 @@ pub(super) fn apply_random(map: &mut Beatmap, mode: Ruleset, seed: i32, angle_sh
                 object.pos.x = (shuffled[old] as f32 * divisor).ceil();
             }
         }
-        Ruleset::Osu => apply_random_osu(map, &mut rng, angle_sharpness),
+        Ruleset::Osu => apply_random_osu(map, cs, &mut rng, angle_sharpness),
         Ruleset::Catch => {}
     }
 }
 
-fn apply_random_osu(map: &mut Beatmap, rng: &mut CompatRandom, angle_sharpness_value: f32) {
+fn apply_random_osu(
+    map: &mut Beatmap,
+    cs: f32,
+    rng: &mut CompatRandom,
+    angle_sharpness_value: f32,
+) {
     const PLAYFIELD_DIAGONAL: f32 = 640.0;
     const PRECEDING_HITOBJECTS_TO_SHIFT: usize = 10;
     let sharpness = angle_sharpness_value.clamp(1.0, 10.0) / 10.0;
@@ -193,7 +204,7 @@ fn apply_random_osu(map: &mut Beatmap, rng: &mut CompatRandom, angle_sharpness_v
             rotations[i] = map
                 .osu_slider_rotation(i)
                 .unwrap_or(current_rotation + relative_rotation);
-            let radius = (54.4 - 4.48 * map.cs).max(1.0);
+            let radius = (54.4 - 4.48 * cs).max(1.0);
             let (_, _, bounds, _) = map.osu_slider_geometry(i).unwrap();
             let mut left = radius - bounds[0];
             let mut right = 512.0 - radius - bounds[1];
@@ -228,7 +239,7 @@ fn apply_random_osu(map: &mut Beatmap, rng: &mut CompatRandom, angle_sharpness_v
                 head.1.clamp(top, bottom)
             };
         } else {
-            let radius = (54.4 - 4.48 * map.cs).max(1.0);
+            let radius = (54.4 - 4.48 * cs).max(1.0);
             head.0 = head.0.clamp(radius, 512.0 - radius);
             head.1 = head.1.clamp(radius, 384.0 - radius);
         }
@@ -243,7 +254,7 @@ fn apply_random_osu(map: &mut Beatmap, rng: &mut CompatRandom, angle_sharpness_v
                 previous_circles.push(j);
             }
             let count = previous_circles.len();
-            let radius = (54.4 - 4.48 * map.cs).max(1.0);
+            let radius = (54.4 - 4.48 * cs).max(1.0);
             for (offset, j) in previous_circles.into_iter().enumerate() {
                 let factor = (count - offset) as f32 / (count + 1) as f32;
                 let mut shifted = (heads[j].0 + shift.0 * factor, heads[j].1 + shift.1 * factor);

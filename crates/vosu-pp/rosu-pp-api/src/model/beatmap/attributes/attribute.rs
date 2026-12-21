@@ -28,6 +28,9 @@ pub enum BeatmapAttribute {
     /// specified AR to be 9.7. In this case, the user's value is should take
     /// precedence.
     Given(f32),
+    /// A value that already includes the mods. Only the clock rate still
+    /// applies to it.
+    Adjusted(f32),
     /// Represents a final value that should not be adjusted based on mods or
     /// clock rate.
     Fixed(f32),
@@ -63,7 +66,7 @@ impl BeatmapAttribute {
         }
     }
 
-    /// Applies `f` onto the `Value` and `Given` variants and `default` onto the
+    /// Applies `f` onto the variants without clock rate and `default` onto the
     /// `Fixed` variant.
     pub fn map_or_else<U, D, F>(self, default: D, f: F) -> U
     where
@@ -72,7 +75,7 @@ impl BeatmapAttribute {
     {
         match self {
             Self::None => f(Self::DEFAULT),
-            Self::Value(value) | Self::Given(value) => f(value),
+            Self::Value(value) | Self::Given(value) | Self::Adjusted(value) => f(value),
             Self::Fixed(fixed) => default(fixed),
         }
     }
@@ -80,7 +83,10 @@ impl BeatmapAttribute {
     pub const fn get_raw(self) -> f32 {
         match self {
             Self::None => Self::DEFAULT,
-            Self::Value(value) | Self::Given(value) | Self::Fixed(value) => value,
+            Self::Value(value)
+            | Self::Given(value)
+            | Self::Adjusted(value)
+            | Self::Fixed(value) => value,
         }
     }
 }

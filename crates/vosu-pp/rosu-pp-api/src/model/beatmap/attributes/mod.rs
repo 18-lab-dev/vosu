@@ -76,7 +76,9 @@ impl BeatmapAttributes {
     pub fn ar(&self) -> f32 {
         match self.difficulty.ar {
             BeatmapAttribute::None => BeatmapAttribute::DEFAULT,
-            BeatmapAttribute::Given(value) | BeatmapAttribute::Value(value) => value,
+            BeatmapAttribute::Given(value)
+            | BeatmapAttribute::Adjusted(value)
+            | BeatmapAttribute::Value(value) => value,
             BeatmapAttribute::Fixed(fixed) => match self.mode {
                 GameMode::Osu | GameMode::Catch => hit_windows::AR.inverse_difficulty_range(
                     hit_windows::AR.difficulty_range(f64::from(fixed)) * self.clock_rate,
@@ -90,7 +92,9 @@ impl BeatmapAttributes {
     pub fn od(&self) -> f32 {
         match self.difficulty.od {
             BeatmapAttribute::None => BeatmapAttribute::DEFAULT,
-            BeatmapAttribute::Given(value) | BeatmapAttribute::Value(value) => value,
+            BeatmapAttribute::Given(value)
+            | BeatmapAttribute::Adjusted(value)
+            | BeatmapAttribute::Value(value) => value,
             BeatmapAttribute::Fixed(fixed) => match self.mode {
                 GameMode::Osu => hit_windows::osu::GREAT.inverse_difficulty_range(
                     hit_windows::osu::GREAT.difficulty_range(f64::from(fixed)) * self.clock_rate,
@@ -137,7 +141,9 @@ impl BeatmapAttributes {
         let ar = || {
             let value = match self.difficulty.ar {
                 BeatmapAttribute::None => BeatmapAttribute::DEFAULT,
-                BeatmapAttribute::Value(value) | BeatmapAttribute::Given(value) => value,
+                BeatmapAttribute::Value(value)
+                | BeatmapAttribute::Adjusted(value)
+                | BeatmapAttribute::Given(value) => value,
                 BeatmapAttribute::Fixed(fixed) => {
                     return hit_windows::AR.difficulty_range(f64::from(fixed));
                 }
@@ -150,7 +156,9 @@ impl BeatmapAttributes {
         let set_difficulty = |hit_windows: &GameModeHitWindows| {
             let value = match self.difficulty.od {
                 BeatmapAttribute::None => BeatmapAttribute::DEFAULT,
-                BeatmapAttribute::Value(value) | BeatmapAttribute::Given(value) => value,
+                BeatmapAttribute::Value(value)
+                | BeatmapAttribute::Adjusted(value)
+                | BeatmapAttribute::Given(value) => value,
                 BeatmapAttribute::Fixed(fixed) => {
                     //     Fixed           = f^-1(f(Value) / C)
                     // <=> f(Fixed)        = f(Value) / C

@@ -31,7 +31,10 @@ determination. See `docs/provenance-audit.md`. The module layout is:
   stop generation when f32 timestamp addition cannot advance, and cap each
   object's generated bananas at 100,000. These local corrections preserve
   ordinary spacing/count semantics and do not change pinned upstream revisions
-  or calculator evidence. Two local compatibility additions are not upstream
+  or calculator evidence. `Difficulty::adjusted_attributes` is a local addition
+  for values that already include the mods, and the legacy score multiplier
+  uses the unmodified map values as osu! does.
+  Two local compatibility additions are not upstream
   rosu-pp behavior: the mode `difficulty/gradual.rs` files step once per source
   hit object, processing the difficulty objects whose base object has ended;
   and `osu/difficulty/skills/{aim,speed,reading}.rs` keep a strain-graph

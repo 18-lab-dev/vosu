@@ -392,6 +392,36 @@ fn concrete_progressive_adapter_preserves_accuracy_and_fc_score_fields() {
     assert!(result.performance().fc_pp >= result.performance().pp);
 }
 
+/// osu!'s stars from its 2026.702.1 packages, on both paths a live map takes.
+#[test]
+fn live_maps_apply_hard_rock_and_easy_once() {
+    let content =
+        include_str!("../../../../tools/oracle/inputs/osu-97e94bab/osu-diffcalc-test.osu");
+    for (acronym, stars, circle_size) in [
+        ("HR", 6.981_870_372_803_871, 5.2),
+        ("EZ", 6.094_886_541_611_604, 2.0),
+    ] {
+        let output = LiveBeatmapEngine
+            .calculate(EngineRequest {
+                content,
+                original_mode: BeatmapRuleset::Osu,
+                effective_mode: BeatmapRuleset::Osu,
+                mods: &[test_mod(acronym, None)],
+                clock_rate: 1.0,
+                scoring_mode: ScoringMode::Stable,
+            })
+            .unwrap();
+        assert!((output.difficulty.stars - stars).abs() < 1e-9, "{acronym}");
+        let shown = output.converted_difficulty.circle_size;
+        assert!((shown - circle_size).abs() < 1e-6, "{acronym}: {shown}");
+        let live = LiveProgressiveBeatmap::from_prepared(output.live_prepared.unwrap());
+        assert!(
+            (live.full_difficulty().stars - stars).abs() < 1e-9,
+            "{acronym}"
+        );
+    }
+}
+
 /// The object at 2,000 ms lasts until about 5,000 ms, past everything after it.
 #[test]
 fn a_perfect_play_ends_on_the_full_calculation() {

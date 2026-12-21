@@ -291,17 +291,11 @@ fn apply_original_taiko_hit_windows(
         return;
     };
 
-    // Only OD is consumed; taiko object/sound transformations cannot change it.
-    // Keep the existing ordered mod arithmetic without cloning discarded arrays.
-    let mut original = rosu_pp::Beatmap {
-        od: state.original.od,
-        ..Default::default()
-    };
+    let mut original = crate::beatmap::ModdedValues::from(state.original);
     if let Some(od) = config.od {
         original.od = od.clamp(0.0, 10.0);
     }
-    crate::beatmap::apply_mods_to_map(&mut original, state.mode, &state.taiko_mods);
-    let od = f64::from(original.od);
+    let od = f64::from(original.with_mods(state.mode, &state.taiko_mods).od);
     let rate = config
         .clock_rate
         .unwrap_or_else(|| crate::beatmap::clock_rate_for_mods(&state.taiko_mods));

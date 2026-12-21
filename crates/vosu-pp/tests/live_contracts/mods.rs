@@ -902,3 +902,42 @@ fn conversion_time_mania_mods_match_applied_playable_and_gradual_paths() {
         );
     }
 }
+
+/// The facade changes the map's values itself, while the fork changes them from the mods.
+#[test]
+fn facade_applies_each_mod_as_often_as_the_fork_does_on_its_own() {
+    let engine = LiveLazerEngine;
+    let source = engine.parse(OSU_TARGET_DIFFCALC_MAP).unwrap();
+    for mode in [Ruleset::Osu, Ruleset::Taiko, Ruleset::Catch, Ruleset::Mania] {
+        let mut map = engine.convert(&source, mode).unwrap();
+        let unmodified = map.debug_playable_map().clone();
+        for acronyms in [
+            &["HR"][..],
+            &["EZ"],
+            &["HR", "DT"],
+            &["EZ", "HT"],
+            &["HR", "FL"],
+            &["HD", "HR"],
+        ] {
+            let mods: Vec<_> = acronyms
+                .iter()
+                .map(|&acronym| StructuredMod {
+                    acronym: acronym.to_owned(),
+                    settings: BTreeMap::new(),
+                })
+                .collect();
+            engine.apply_mods(&mut map, &mods).unwrap();
+            let own = rosu_pp::Difficulty::new()
+                .lazer(true)
+                .mods(game_mods(mode, &mods).unwrap())
+                .calculate(&unmodified);
+            assert_eq!(
+                engine
+                    .difficulty(&map, &DifficultyConfig::default())
+                    .unwrap(),
+                own,
+                "{mode:?} {acronyms:?}"
+            );
+        }
+    }
+}

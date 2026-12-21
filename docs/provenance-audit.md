@@ -399,6 +399,17 @@ by index and were not affected. Five recorded difficulty vectors and one
 performance contract contain the early stop. The fixture is unchanged; the tests
 use its stepped results and osu!'s own values there.
 
+**Attribute values under mods.** The facade changed AR, CS, OD and HP for Hard
+Rock and Easy and then handed them to the fork as unmodified values, so the fork
+applied the mods again. Taiko's Hard Rock slider speed was doubled the same way.
+The fork now has a kind of attribute override that already includes the mods
+(`BeatmapAttribute::Adjusted`, `Difficulty::adjusted_attributes`), the map keeps
+its own values, and the slider speed is left to the fork. The legacy score
+multiplier uses the map's own values under every mod, as
+`OsuDifficultyCalculator.cs` does with `WorkingBeatmap.Beatmap` at the pinned
+osu! revision; rosu-pp uses the modded ones. The recorded C# vectors contain no
+Hard Rock or Easy. Tests: `crates/vosu-pp/tests/osu_mod_vectors.tsv`.
+
 ## Integrity and packaging
 
 Since 2026-10-10 ([ADR 0012](decisions/0012-simplify-provenance-checks.md)),
