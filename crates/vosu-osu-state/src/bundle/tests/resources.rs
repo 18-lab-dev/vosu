@@ -196,3 +196,36 @@ fn cold_results_are_invalidated_by_root_skin_reset_and_instance_changes() {
     replacement.generation += 1;
     assert!(!skin_facts.is_current(&replacement));
 }
+
+/// A native lazer process's instance root is its working directory (often
+/// the home folder); its game folder is the data folder holding
+/// `client.realm`, the parent of the `files` store it reports.
+#[tokio::test]
+async fn lazer_game_folder_is_the_reported_data_folder_not_the_instance_root() {
+    let mut bundle = StateBundle::new_with_root(
+        ClientType::Lazer,
+        31,
+        "/home/user",
+        Arc::new(EchoCalculation),
+    );
+    let gated = RawRegularSnapshotBuilder::new(
+        RegularCaptureContext::new(ClientType::Lazer, 31, 0, 1),
+        Ok(ReadStatus::NotReady),
+    )
+    .publish();
+    bounded!(bundle.apply_regular(gated)).expect("lazer global gate");
+    assert_eq!(bundle.global.game_folder, "");
+
+    let data = Path::new("/data").join("osu");
+    let mut global = raw_global(GameState::SelectPlay, 0);
+    global.memory_songs_folder = data.join("files").to_string_lossy().into_owned();
+    let regular = RawRegularSnapshotBuilder::new(
+        RegularCaptureContext::new(ClientType::Lazer, 31, 0, 2),
+        Ok(ReadStatus::Ready(global)),
+    )
+    .publish();
+    let committed = bounded!(bundle.apply_regular(regular)).expect("lazer global");
+    let published = &committed.publication.regular.global;
+    assert_eq!(Path::new(&published.game_folder), data);
+    assert_eq!(Path::new(&published.songs_folder), data.join("files"));
+}

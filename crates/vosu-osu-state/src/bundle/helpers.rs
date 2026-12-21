@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use vosu_osu_model::safe_join;
@@ -50,6 +51,20 @@ pub(super) fn assign_str(dst: &mut String, src: &str) {
     if dst.as_str() != src {
         dst.clear();
         dst.push_str(src);
+    }
+}
+
+/// A lazer client's game folder: its data folder (where `client.realm`
+/// lives, `storage.ini` redirection applied), the parent of the `files`
+/// store the client reports. Empty until the client reports it; the
+/// instance root only when the reported store has no parent folder.
+pub(super) fn lazer_data_folder(memory_files: &str, instance_root: &Path) -> String {
+    if memory_files.is_empty() {
+        return String::new();
+    }
+    match Path::new(memory_files).parent() {
+        Some(data) if !data.as_os_str().is_empty() => data.to_string_lossy().into_owned(),
+        _ => instance_root.to_string_lossy().into_owned(),
     }
 }
 

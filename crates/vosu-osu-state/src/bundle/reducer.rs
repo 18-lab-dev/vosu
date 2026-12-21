@@ -332,7 +332,12 @@ impl StateBundle {
                 Some(Ok(ReadStatus::Ready(RawMenu::Full(full)))) if !full.filename.is_empty()
             );
         let entry = may_calculate.then(|| self.materialize_current());
-        if self.global.game_folder.is_empty() && !self.instance_root.as_os_str().is_empty() {
+        // A native lazer process's instance root is only its working
+        // directory; its game folder is the data folder read from memory below.
+        if self.source == ClientType::Stable
+            && self.global.game_folder.is_empty()
+            && !self.instance_root.as_os_str().is_empty()
+        {
             self.global.game_folder = self.instance_root.to_string_lossy().into_owned();
         }
         match snapshot.global() {
@@ -388,6 +393,10 @@ impl StateBundle {
                 ]))
             };
             self.global.songs_folder = songs.to_string_lossy().into_owned();
+        }
+        if self.source == ClientType::Lazer && self.global.game_folder.is_empty() {
+            self.global.game_folder =
+                helpers::lazer_data_folder(&self.global.memory_songs_folder, &self.instance_root);
         }
 
         if !self.apply_regular_menu(snapshot) {
