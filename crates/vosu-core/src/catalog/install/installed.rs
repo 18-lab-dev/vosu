@@ -187,6 +187,12 @@ impl InstalledRecord {
         }
     }
 
+    /// Removes this package's stored approval, a tool's from its backend.
+    fn clear_approval(&mut self) -> bool {
+        let backend = self.backend.as_mut().and_then(|b| b.approval.take());
+        self.approval.take().is_some() || backend.is_some()
+    }
+
     pub(crate) fn matches_approval(&self, digests: Digests) -> bool {
         self.approval.as_ref().is_some_and(|approval| {
             self.provenance()
@@ -370,6 +376,30 @@ impl InstalledStore {
         self.map_record(PackageKind::Plugin, id, Clone::clone)
     }
 
+    /// Approves the recorded backend of one tool, for example again after its
+    /// source lost its trust. `reviewed` is the digest the user was shown;
+    /// anything but the recorded backend is refused. The caller holds the
+    /// catalog operation gate, as with `clear_approvals`.
+    pub fn approve_backend(&self, tool: &str, reviewed: Sha256Digest) -> Result<(), InstallError> {
+        let mut document = self.snapshot();
+        let record = document
+            .records
+            .iter_mut()
+            .find(|record| record.kind == InstalledKind::Tool && record.id == tool)
+            .ok_or(InstallError::RecordsInvalid)?;
+        let approval = record
+            .backend_approval()
+            .filter(|approval| approval.backend_sha256 == reviewed)
+            .ok_or_else(|| InstallError::BackendChanged(tool.to_owned()))?;
+        if let Some(backend) = &mut record.backend
+            && !backend.is_approved()
+        {
+            backend.approval = Some(approval);
+            self.publish_approvals(document)?;
+        }
+        Ok(())
+    }
+
     /// The caller holds the catalog operation gate, as with `clear_approvals`.
     pub(crate) fn approve_process(&self, id: &str, digests: Digests) -> Result<(), InstallError> {
         let mut document = self.snapshot();
@@ -399,21 +429,22 @@ impl InstalledStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = document;
     }
     /// T0/A6b.7 revocation persistence: durably clear the approvals of the
-    /// named installed plugins before any later load or restart can observe
-    /// them, advancing the generation (plans pinned to the old one go stale).
+    /// named installed native packages before any later load or restart can
+    /// observe them, advancing the generation (plans pinned to the old one go
+    /// stale). `hosts` are host identities: a plugin's id, or `tool.<tool id>`
+    /// for a tool's backend, which no plugin id can equal.
     /// The caller holds the shared catalog operation gate. Returns the
     /// published generation; nothing to clear publishes nothing.
-    pub fn clear_approvals(&self, plugins: &[&str]) -> Result<u64, InstallError> {
+    pub fn clear_approvals(&self, hosts: &[&str]) -> Result<u64, InstallError> {
         let mut document = self.snapshot();
         let mut changed = false;
         for record in &mut document.records {
-            if record.kind == InstalledKind::Plugin
-                && record.approval.is_some()
-                && plugins.contains(&record.id.as_str())
-            {
-                record.approval = None;
-                changed = true;
-            }
+            let named = match record.kind {
+                InstalledKind::Plugin => hosts.contains(&record.id.as_str()),
+                InstalledKind::Tool => hosts.contains(&backend_id(&record.id).as_str()),
+                InstalledKind::Overlay => false,
+            };
+            changed |= named && record.clear_approval();
         }
         if !changed {
             return Ok(document.generation);

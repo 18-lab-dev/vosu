@@ -22,6 +22,8 @@ use serde_json::{Map, Value};
 use std::{path::Path, sync::Mutex, time::Duration};
 use vosu_plugin_api::manifest::Runtime;
 
+mod backends;
+
 const USER: &str = "alice/plugins";
 
 struct NoSettings;
@@ -66,6 +68,8 @@ impl PackageTransport for NoTransport {
 struct Recorder(
     Mutex<Vec<String>>,
     std::sync::OnceLock<crate::runtime::catalog_migration::MigrationRuntime>,
+    /// Host identities `stop_process` was asked to stop.
+    Mutex<Vec<String>>,
 );
 impl RuntimeHandoff for Recorder {
     fn migration(&self) -> Option<&dyn MigrationHandoff> {
@@ -76,6 +80,10 @@ impl RuntimeHandoff for Recorder {
     fn load_plugin(self: Arc<Self>, request: LoadRequest) -> HandoffFuture<'static, LoadStatus> {
         self.0.lock().unwrap().push(request.record.id.clone());
         Box::pin(async { LoadStatus::Loaded })
+    }
+    fn stop_process(&self, id: &str) -> Result<bool, String> {
+        self.2.lock().unwrap().push(id.into());
+        Ok(true)
     }
     fn rescan_web(&self) -> HandoffFuture<'_, ()> {
         Box::pin(async {})

@@ -37,8 +37,8 @@ use super::{
     forges::{CatalogFetchService, FetchContext},
     game::{GameOfferView, GameOffers, InstalledPlugins, OfferError},
     install::{
-        InstallError, InstallExecutor, InstallLayout, InstalledStore, IntentRequest, LoadReport,
-        MigrationHandoff, PackageTransport, PolicySource, RuntimeHandoff,
+        InstallError, InstallExecutor, InstallLayout, InstalledKind, InstalledStore, IntentRequest,
+        LoadReport, MigrationHandoff, PackageTransport, PolicySource, RuntimeHandoff,
     },
     plans::{CatalogOperation, PlanError, PlanRegistry},
     sources::{
@@ -432,7 +432,15 @@ impl CatalogRuntime {
                             Err(error) => super::install::LoadStatus::Failed(error),
                         };
                         if let Some(executor) = &executor {
-                            executor.update_plugin_report(id, Some(status));
+                            let backend = id
+                                .strip_prefix(vosu_plugin_api::manifest::BACKEND_NAMESPACE)
+                                .and_then(|id| id.strip_prefix('.'));
+                            match backend {
+                                Some(tool) => {
+                                    executor.update_report(InstalledKind::Tool, tool, Some(status));
+                                }
+                                None => executor.update_plugin_report(id, Some(status)),
+                            }
                         }
                     }
                 });

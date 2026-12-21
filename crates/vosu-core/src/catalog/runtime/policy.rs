@@ -4,7 +4,8 @@
 //! 1. project the S0 change onto the current records (trust is preserved for
 //!    kept identities; removed identities lose it);
 //! 2. evaluate T0 `InstalledPolicy::source_changed` for every installed
-//!    plugin artifact against that projection;
+//!    plugin artifact, and the source's tier for every tool with a native
+//!    backend, against that projection;
 //! 3. durably clear the approvals T0 revoked (I0 records publication)
 //!    BEFORE the source change, so no later load or restart can resurrect an
 //!    approval whatever fails next (a failed source change leaves approvals
@@ -18,7 +19,7 @@ use crate::catalog::{
     forges::CatalogFetchService,
     install::InstalledStore,
     sources::{SourceGeneration, SourceIdentity, SourceInput, SourceRecord},
-    trust::{CurrentPolicy, InstalledPolicy, Revocation},
+    trust::{CurrentPolicy, InstalledPolicy, Revocation, TrustTier},
 };
 use std::{collections::BTreeSet, sync::Mutex};
 
@@ -54,7 +55,8 @@ impl PendingRestart {
     }
 }
 
-/// Effects of one source-policy mutation, for H0's status display.
+/// Effects of one source-policy mutation, for H0's status display. A tool's
+/// backend is named by its host identity, `tool.<tool id>`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RevocationReport {
     pub generation: SourceGeneration,
@@ -62,7 +64,8 @@ pub struct RevocationReport {
     pub approvals_cleared: Vec<String>,
     /// Running in-process code now "revocation pending restart".
     pub pending_restart: Vec<String>,
-    /// Installed process plugins whose current source authority was revoked.
+    /// Installed process plugins and tool backends whose current source
+    /// authority was revoked.
     pub stop_process: Vec<String>,
 }
 
@@ -121,6 +124,20 @@ pub(super) fn apply(
                 sources: &projected,
             };
             for record in store.snapshot().records {
+                if let Some(backend) = &record.backend {
+                    // Stop it whether or not it was approved: a trusted
+                    // source needed no approval.
+                    if before.source_tier(&record.source) != TrustTier::User
+                        && after.source_tier(&record.source) == TrustTier::User
+                    {
+                        let id = vosu_plugin_api::manifest::backend_id(&record.id);
+                        if backend.approval.is_some() {
+                            report.approvals_cleared.push(id.clone());
+                        }
+                        report.stop_process.push(id);
+                    }
+                    continue;
+                }
                 let Some(artifact) = record.artifact else {
                     continue;
                 };
