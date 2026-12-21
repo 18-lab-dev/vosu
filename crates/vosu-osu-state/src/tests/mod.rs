@@ -466,4 +466,5 @@ async fn wait_until(mut predicate: impl FnMut() -> bool) {
 }
 
 mod readers;
+mod stable_scan;
 mod worker;

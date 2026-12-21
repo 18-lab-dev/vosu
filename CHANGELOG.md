@@ -90,6 +90,10 @@ All notable user-visible changes to vosu are documented here. Older sections are
   do less CPU work without changing the published data.
 - Calculating performance without supplying precomputed difficulty now respects
   `passed_objects`, so the result uses the requested prefix instead of the full map.
+- osu!stable: judgement counts, combo and mode no longer freeze for several
+  seconds at the start of the first mania play after osu! or vosu starts. vosu
+  searched osu!'s memory for the mania scroll speed and held those values back
+  until the search ended.
 
 ## Unreleased — 2.0 M8
 
