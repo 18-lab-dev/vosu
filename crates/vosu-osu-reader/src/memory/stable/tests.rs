@@ -1,4 +1,3 @@
-use super::readers::{MAX_TOURNEY_CHAT_CHANNELS, MAX_TOURNEY_CHAT_MESSAGES};
 use super::*;
 
 use arc_swap::ArcSwap;
@@ -677,10 +676,7 @@ fn every_public_method_has_a_deterministic_zero_memory_sentinel() {
         reader.result_screen().unwrap(),
         ReadStatus::NotReady
     ));
-    assert!(matches!(
-        reader.gameplay(0.0, None).unwrap(),
-        ReadStatus::NotReady
-    ));
+    assert!(matches!(reader.gameplay().unwrap(), ReadStatus::NotReady));
     assert!(matches!(
         reader.key_overlay(0).unwrap(),
         ReadStatus::NotReady
@@ -963,91 +959,10 @@ fn ruleset_cache_tracks_replacement_invalidates_on_failure_and_recovers() {
     assert_eq!(reader.ruleset_container, 0);
 }
 #[test]
-fn unknown_first_object_preserves_source_sentinel() {
-    assert!(!score_has_started(10_000.0, None));
-    assert!(!score_has_started(899.0, Some(1_000)));
-    assert!(score_has_started(900.0, Some(1_000)));
-}
-#[test]
 fn read_long_values_cross_javascript_number_boundary() {
     assert_eq!(js_long(9_007_199_254_740_991), 9_007_199_254_740_991.0);
     assert_eq!(js_long(9_007_199_254_740_993), 9_007_199_254_740_992.0);
     assert_eq!(js_long(-9_007_199_254_740_993), -9_007_199_254_740_992.0);
-}
-#[test]
-fn tourney_chat_skips_corrupt_channels_and_messages() {
-    fn put_u32(bytes: &mut [u8], address: usize, value: u32) {
-        bytes[address..address + 4].copy_from_slice(&value.to_le_bytes())
-    }
-    fn put_i32(bytes: &mut [u8], address: usize, value: i32) {
-        bytes[address..address + 4].copy_from_slice(&value.to_le_bytes())
-    }
-    fn put_string(bytes: &mut [u8], address: usize, value: &str) {
-        put_i32(bytes, address + 4, value.encode_utf16().count() as i32);
-        for (index, unit) in value.encode_utf16().enumerate() {
-            bytes[address + 8 + 2 * index..address + 10 + 2 * index]
-                .copy_from_slice(&unit.to_le_bytes())
-        }
-    }
-    let mut bytes = vec![0; 0x1000];
-    let pattern = Pattern::parse(CHAT_PATTERN, false).unwrap();
-    for (index, (&byte, &mask)) in pattern.bytes().iter().zip(pattern.mask()).enumerate() {
-        bytes[0x100 + index] = if mask == 0 { 1 } else { byte }
-    }
-    put_u32(&mut bytes, 0x101, 0x200);
-    put_u32(&mut bytes, 0x200, 0x300);
-    put_u32(&mut bytes, 0x304, 0x400);
-    put_i32(&mut bytes, 0x404, 2);
-    put_u32(&mut bytes, 0x408, 0x500);
-    put_u32(&mut bytes, 0x40c, 0xffff);
-    put_u32(&mut bytes, 0x504, 0x600);
-    put_string(&mut bytes, 0x600, "#multiplayer");
-    put_u32(&mut bytes, 0x510, 0x700);
-    put_u32(&mut bytes, 0x704, 0x800);
-    put_i32(&mut bytes, 0x70c, 2);
-    put_u32(&mut bytes, 0x808, 0x900);
-    put_u32(&mut bytes, 0x80c, 0xffff);
-    put_u32(&mut bytes, 0x904, 0xa00);
-    put_u32(&mut bytes, 0x908, 0xb00);
-    put_string(&mut bytes, 0xa00, "hello");
-    put_string(&mut bytes, 0xb00, "12:34 User:");
-    let mut oversized = bytes.clone();
-    put_i32(
-        &mut oversized,
-        0x404,
-        (MAX_TOURNEY_CHAT_CHANNELS + 1) as i32,
-    );
-    let mut bounded = StableMemory::new(handle(0, oversized), fixture_patterns());
-    assert!(matches!(
-        bounded.tourney_chat(&[]),
-        Err(MemoryError::Corrupt {
-            context: "tournament chat channels",
-            ..
-        })
-    ));
-    let mut oversized_messages = bytes.clone();
-    put_i32(
-        &mut oversized_messages,
-        0x70c,
-        (MAX_TOURNEY_CHAT_MESSAGES + 1) as i32,
-    );
-    let mut bounded_messages = StableMemory::new(handle(0, oversized_messages), fixture_patterns());
-    assert!(matches!(
-        bounded_messages.tourney_chat(&[]),
-        Err(MemoryError::Corrupt {
-            context: "tournament chat messages",
-            ..
-        })
-    ));
-    let mut reader = StableMemory::new(handle(0, bytes), fixture_patterns());
-    let result = reader.tourney_chat(&[]).unwrap();
-    let ReadStatus::Ready(messages) = result else {
-        panic!("{result:?}")
-    };
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].time, "12:34");
-    assert_eq!(messages[0].name, "User");
-    assert_eq!(messages[0].content, "hello");
 }
 #[test]
 fn compound_mod_replacements_require_literal_adjacency() {
@@ -1101,7 +1016,7 @@ fn gameplay_missing_health_preserves_the_individual_field_error() {
     put_u32(&mut bytes, 0x1240, 0x1400);
     let mut reader = StableMemory::new(handle(0, bytes), fixture_patterns());
     assert!(matches!(
-        reader.gameplay(0.0, None),
+        reader.gameplay(),
         Err(MemoryError::Read {
             address: 0x141c,
             len: 8,
@@ -1111,7 +1026,7 @@ fn gameplay_missing_health_preserves_the_individual_field_error() {
 }
 
 #[test]
-fn gameplay_boundary_receives_timing_and_reads_scores_after_first_object() {
+fn gameplay_reads_scores_once_the_clock_runs_past_zero() {
     let mut bytes = vec![0; 0x2000];
     put_u32(&mut bytes, 0x8f5, 0x1000);
     put_u32(&mut bytes, 0x1004, 0x1100);
@@ -1129,13 +1044,15 @@ fn gameplay_boundary_receives_timing_and_reads_scores_after_first_object() {
     bytes[0x1414..0x141c].copy_from_slice(&0.5f64.to_le_bytes());
     bytes[0x170c..0x1714].copy_from_slice(&75.0f64.to_le_bytes());
     let mut reader = StableMemory::new(handle(0, bytes), fixture_patterns());
-    let ReadStatus::Ready(before) = reader.gameplay(10_000_f64, None).unwrap() else {
+    reader.play_clock.observe(2, 10.0);
+    let ReadStatus::Ready(before) = reader.gameplay().unwrap() else {
         panic!()
     };
     assert_eq!(before.statistics.great, 0);
     assert_eq!(before.combo, 0);
     assert_eq!(before.max_combo, 0);
-    let ReadStatus::Ready(after) = reader.gameplay(1_000_f64, Some(1_000)).unwrap() else {
+    reader.play_clock.observe(2, 20.0);
+    let ReadStatus::Ready(after) = reader.gameplay().unwrap() else {
         panic!()
     };
     assert_eq!(after.statistics.great, 2);
@@ -1221,6 +1138,7 @@ fn catch_position_tracks_play_time_without_new_judgements() {
     assert_eq!(reader.catcher(-1.0).unwrap(), ReadStatus::NotReady);
 }
 
+mod chat;
 mod precise;
 mod replay;
 mod settings;

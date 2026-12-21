@@ -217,16 +217,14 @@ fn bench_snapshot_reads(c: &mut Criterion) {
         b.iter(|| {
             let _ = black_box(stable.global());
             let _ = black_box(stable.menu(""));
-            let _ = black_box(
-                stable.gameplay(stable_fixture::PLAY_TIME, stable_fixture::FIRST_OBJECT_TIME),
-            );
+            let _ = black_box(stable.gameplay());
         })
     });
     group.bench_function("lazer_regular_fields", |b| {
         b.iter(|| {
             let _ = black_box(lazer.global());
             let _ = black_box(lazer.menu(""));
-            let _ = black_box(lazer.gameplay(0.0, None));
+            let _ = black_box(lazer.gameplay());
         })
     });
     group.finish();

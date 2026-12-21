@@ -100,11 +100,7 @@ impl MemoryReader for LazerMemory {
         let date = net_date(&self.process, add(score, o.date_k_backing_field + 8)?)?;
         Ok(ReadStatus::Ready(self.result_from_score(score, id, date)?))
     }
-    fn gameplay(
-        &mut self,
-        _play_time: f64,
-        _first_object_time: Option<i64>,
-    ) -> MemoryRead<Gameplay> {
+    fn gameplay(&mut self) -> MemoryRead<Gameplay> {
         if self.player_loading {
             return self.not_ready();
         }

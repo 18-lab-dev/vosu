@@ -1,4 +1,7 @@
+use super::background_scan::BackgroundScan;
 use super::batched::CapturePrefetch;
+use super::play_clock::PlayClock;
+use super::readers::MAX_STABLE_HIT_ERRORS;
 use super::*;
 
 pub struct StableMemory {
@@ -9,9 +12,11 @@ pub struct StableMemory {
     pub(super) config_identity: usize,
     pub(super) binding_identity: usize,
     pub(super) chat_address: usize,
+    pub(super) chat_scan: BackgroundScan,
     pub(super) mania_speed_address: usize,
-    pub(super) mania_speed_scan: ManiaSpeedScan,
+    pub(super) mania_speed_scan: BackgroundScan,
     pub(super) gameplay_mode: i64,
+    pub(super) play_clock: PlayClock,
     pub(super) ruleset_container: usize,
     pub(super) status_container: usize,
     pub(super) play_time_container: usize,
@@ -35,9 +40,11 @@ impl StableMemory {
             config_identity: 0,
             binding_identity: 0,
             chat_address: 0,
+            chat_scan: BackgroundScan::default(),
             mania_speed_address: 0,
-            mania_speed_scan: ManiaSpeedScan::default(),
+            mania_speed_scan: BackgroundScan::default(),
             gameplay_mode: 0,
+            play_clock: PlayClock::default(),
             ruleset_container: 0,
             status_container: 0,
             play_time_container: 0,
@@ -288,6 +295,17 @@ impl StableMemory {
                 Err(error)
             }
         }
+    }
+    /// Whether the score object holds the player's judgements rather than load-time counting.
+    /// Decided by osu! alone: a map vosu cannot read must not hide the score.
+    pub(super) fn score_has_started(&self, score: usize) -> bool {
+        self.play_clock.ran()
+            || self.play_clock.stands_past_zero()
+                && self
+                    .add(score, 0x38)
+                    .and_then(|holder| self.ptr(holder))
+                    .and_then(|errors| self.i32(self.add(errors, 0xc)?))
+                    .is_ok_and(|judged| (1..=MAX_STABLE_HIT_ERRORS).contains(&judged))
     }
     pub(super) fn score_counts(&self, base: usize) -> Result<[i64; 8], MemoryError> {
         let mut tail = [0u8; 14];

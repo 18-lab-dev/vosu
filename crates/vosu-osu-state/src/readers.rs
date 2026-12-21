@@ -61,12 +61,6 @@ impl<R: SynchronizedMemoryReader + 'static> RegularSnapshotReader for SourceRegu
             ))) => Some(!value.folder.is_empty()),
             _ => None,
         };
-        let menu_keeps_first_object_time = match &menu {
-            Ok(vosu_plugin_api::memory::ReadStatus::Ready(vosu_osu_model::memory::Menu::Full(
-                value,
-            ))) => value.checksum == plan.previous_checksum,
-            _ => true,
-        };
         let mut snapshot = snapshot.menu(menu);
         if menu_not_ready {
             *self.synchronization.lock().map_err(|_| {
@@ -75,7 +69,7 @@ impl<R: SynchronizedMemoryReader + 'static> RegularSnapshotReader for SourceRegu
             return Ok(snapshot.publish());
         }
 
-        let (status, play_time) = (plan.status, plan.gameplay_time);
+        let status = plan.status;
         if fresh_folder.unwrap_or(plan.read_mp3_length) || self.source == ClientType::Lazer {
             snapshot = snapshot.mp3_length(self.reader.mp3_length());
         }
@@ -98,13 +92,7 @@ impl<R: SynchronizedMemoryReader + 'static> RegularSnapshotReader for SourceRegu
         snapshot = snapshot.settings(self.reader.settings());
 
         if status == GameState::Play.value() as i64 {
-            let first_object_time =
-                if self.source == ClientType::Stable && menu_keeps_first_object_time {
-                    plan.first_object_time
-                } else {
-                    None
-                };
-            let gameplay = self.reader.gameplay(play_time, first_object_time);
+            let gameplay = self.reader.gameplay();
             let gameplay_mode = match &gameplay {
                 Ok(vosu_plugin_api::memory::ReadStatus::Ready(value)) => Some(value.mode),
                 _ => None,

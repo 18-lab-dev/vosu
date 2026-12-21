@@ -1,57 +1,4 @@
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
-
 use super::*;
-
-/// How long to wait before scanning again for code osu! had not compiled yet.
-const MANIA_SCAN_RETRY: Duration = Duration::from_secs(5);
-
-/// Finds the instruction holding the per-beatmap scroll speed.
-///
-/// The scan walks osu!'s whole address space, which can take seconds. It runs on its own thread
-/// because the capture that needs the address also carries the judgement counts.
-#[derive(Default)]
-pub(super) struct ManiaSpeedScan {
-    running: Option<JoinHandle<Result<Option<usize>, MemoryError>>>,
-    retry_at: Option<Instant>,
-}
-
-impl ManiaSpeedScan {
-    /// Returns the address once a scan has found it, starting a scan when none is running.
-    fn poll(&mut self, process: &ProcessHandle) -> Option<usize> {
-        if let Some(scan) = self.running.take_if(|scan| scan.is_finished()) {
-            if let Ok(Ok(Some(address))) = scan.join() {
-                return Some(address);
-            }
-            self.retry_at = Some(Instant::now() + MANIA_SCAN_RETRY);
-        }
-        if self.running.is_none() && self.retry_at.is_none_or(|at| Instant::now() >= at) {
-            let process = process.clone();
-            self.running = std::thread::Builder::new()
-                .name("vosu-mania-scan".into())
-                .spawn(move || {
-                    let pattern =
-                        Pattern::parse(MANIA_PATTERN, false).map_err(|e| MemoryError::Backend {
-                            operation: "parse mania pattern",
-                            message: e.to_string(),
-                        })?;
-                    process.scan_first(&pattern)
-                })
-                .ok();
-        }
-        None
-    }
-}
-
-impl Drop for ManiaSpeedScan {
-    /// The scan runs plugin code, so it must end before the plugin can unload. Session
-    /// teardown cancels outstanding scans before it joins the reader that owns this one.
-    fn drop(&mut self) {
-        if let Some(scan) = self.running.take() {
-            let _ = scan.join();
-        }
-    }
-}
 
 impl StableMemory {
     pub(super) fn apply_mania_speed(&mut self, out: &mut Settings) {
@@ -250,7 +197,10 @@ impl StableMemory {
         global: Option<f64>,
     ) -> Result<Option<f64>, MemoryError> {
         if self.mania_speed_address == 0 && self.gameplay_mode == 3 {
-            self.mania_speed_address = self.mania_speed_scan.poll(&self.process).unwrap_or(0);
+            self.mania_speed_address = self
+                .mania_speed_scan
+                .poll(&self.process, MANIA_PATTERN)
+                .unwrap_or(0);
         }
         if self.mania_speed_address == 0 {
             return Ok(global);

@@ -178,12 +178,6 @@ impl StateBundle {
                     .as_deref()
                     .is_some_and(|folder| !folder.is_empty()),
             status: self.global.status,
-            gameplay_time: self.global.play_time,
-            first_object_time: if self.beatmap.checksum == self.menu.checksum {
-                self.beatmap.first_object_time
-            } else {
-                None
-            },
             tourney_messages: helpers::tourney_messages_arc(&self.tourney.messages),
             read_tourney_user: self.is_tourney_spectator,
             read_mania_scroll_speed: self.read_mania_scroll_speed,

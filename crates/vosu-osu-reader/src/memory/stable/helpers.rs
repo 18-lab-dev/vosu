@@ -8,9 +8,6 @@ pub(super) fn default_stats() -> Statistics {
     value.legacy_combo_increase = Some(0);
     value
 }
-pub(super) fn score_has_started(play_time: f64, first_object_time: Option<i64>) -> bool {
-    first_object_time.is_some_and(|first| play_time >= first.saturating_sub(100) as f64)
-}
 pub(super) fn js_long(value: i64) -> f64 {
     value as f64
 }

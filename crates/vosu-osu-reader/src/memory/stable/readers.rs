@@ -1,5 +1,5 @@
 const MAX_KEY_OVERLAY_BUTTONS: usize = 18;
-const MAX_STABLE_HIT_ERRORS: i64 = 100_000;
+pub(super) const MAX_STABLE_HIT_ERRORS: i64 = 100_000;
 const MAX_STABLE_HIT_ERROR_SUFFIX: i64 = 4_096;
 pub(super) const MAX_TOURNEY_CHAT_CHANNELS: usize = 256;
 pub(super) const MAX_TOURNEY_CHAT_MESSAGES: usize = 2_048;
@@ -125,11 +125,7 @@ impl StableMemory {
             matchmaking: None,
         }))
     }
-    pub(super) fn gameplay_sequential(
-        &mut self,
-        play_time: f64,
-        first_object_time: Option<i64>,
-    ) -> MemoryRead<Gameplay> {
+    pub(super) fn gameplay_sequential(&mut self) -> MemoryRead<Gameplay> {
         let r = self.ruleset()?;
         if r == 0 {
             return self.not_ready();
@@ -158,7 +154,7 @@ impl StableMemory {
         let mode = i32::from_le_bytes(mode_bytes) as i64;
         self.gameplay_mode = mode;
         let x = u32::from_le_bytes(x_bytes) as usize;
-        let started = score_has_started(play_time, first_object_time);
+        let started = self.score_has_started(b);
         let vals = if started {
             self.score_counts(b)?
         } else {
@@ -278,6 +274,7 @@ impl StableMemory {
                 self.string_ptr(self.add(b, 0x44)?)?
             }
         };
+        self.play_clock.observe(status, play_time);
         Ok(ReadStatus::Ready(Global {
             render: None,
             is_watching_replay: watching,
@@ -451,12 +448,11 @@ impl MemoryReader for StableMemory {
     fn user(&mut self) -> MemoryRead<User> {
         self.user_batched().or_else(|_| self.user_sequential())
     }
-    fn gameplay(&mut self, play_time: f64, first_object_time: Option<i64>) -> MemoryRead<Gameplay> {
-        self.gameplay_batched(play_time, first_object_time)
-            .or_else(|_| {
-                self.drop_carried_ruleset();
-                self.gameplay_sequential(play_time, first_object_time)
-            })
+    fn gameplay(&mut self) -> MemoryRead<Gameplay> {
+        self.gameplay_batched().or_else(|_| {
+            self.drop_carried_ruleset();
+            self.gameplay_sequential()
+        })
     }
     fn global(&mut self) -> MemoryRead<Global> {
         self.global_batched().or_else(|_| self.global_sequential())
@@ -666,11 +662,7 @@ impl MemoryReader for StableMemory {
     }
     fn tourney_chat(&mut self, messages: &[TourneyManagerChatItem]) -> MemoryRead<TourneyChat> {
         if self.chat_address == 0 {
-            let p = Pattern::parse(CHAT_PATTERN, false).map_err(|e| MemoryError::Backend {
-                operation: "parse chat pattern",
-                message: e.to_string(),
-            })?;
-            self.chat_address = match self.process.scan_first(&p)? {
+            self.chat_address = match self.chat_scan.poll(&self.process, CHAT_PATTERN) {
                 Some(v) => v,
                 None => return self.not_ready(),
             }

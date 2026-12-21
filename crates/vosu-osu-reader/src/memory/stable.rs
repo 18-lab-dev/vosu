@@ -19,9 +19,11 @@ use vosu_plugin_api::memory::{
     IndirectReadRequest, MemoryError, MemoryRead, Pattern, ProcessBitness, ReadRequest, ReadStatus,
 };
 
+mod background_scan;
 mod batched;
 mod helpers;
 mod models;
+mod play_clock;
 mod readers;
 mod replay_frames;
 mod settings;

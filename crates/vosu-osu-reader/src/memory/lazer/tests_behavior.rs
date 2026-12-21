@@ -509,7 +509,7 @@ fn transient_sparse_collections_fail_without_partial_ready_or_sealed_cache() {
         })
     ));
     let mut decoder = reader(Arc::new(SparseMemory::default()));
-    assert!(decoder.gameplay(0.0, None).is_err());
+    assert!(decoder.gameplay().is_err());
     assert!(decoder.key_overlay(0).is_err());
     assert!(decoder.hit_errors(0).is_err());
     assert!(decoder.leaderboard(0).is_err());

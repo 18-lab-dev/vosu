@@ -7,9 +7,31 @@ use vosu_plugin_api::memory::{
 };
 
 const COUNTS: usize = 0x1888;
+const CLOCK: usize = 0x1210;
+const SCORE: usize = 0x1800;
+const ACCURACY: usize = 0x192c;
 const ERROR_LIST: usize = 0x19a0;
 const ERRORS: usize = 0x1a00;
 const SPEED_CODE: usize = 0x2300;
+
+const PATTERNS: StablePatterns = StablePatterns {
+    base_addr: 0x200,
+    play_time_addr: 0x300,
+    chat_checker_ptr: 0x400,
+    skin_data_addr: 0x500,
+    settings_class_addr: 0x600,
+    configuration_addr: 0x700,
+    bindings_addr: 0x800,
+    rulesets_addr: 0x900,
+    can_run_slowly_addr: 0xa00,
+    status_ptr: 0xb00,
+    menu_mods_ptr: 0xc00,
+    get_audio_length_ptr: 0xd00,
+    user_profile_ptr: 0xe00,
+    raw_login_status_ptr: 0xf00,
+    spectating_user_ptr: 0x1000,
+    game_time_ptr: 0x1100,
+};
 
 struct Game(Mutex<Vec<u8>>);
 
@@ -36,7 +58,7 @@ impl Game {
         game.string(folder, "folder");
         for (holder, target) in [
             (0xb00, 0x1200),
-            (0x305, 0x1210),
+            (0x305, CLOCK),
             (0xc00, 0x1220),
             (0x400, 0x1230),
             (0xa46, 0x1240),
@@ -49,7 +71,7 @@ impl Game {
             (0x8f5, 0x1440),
             (0x1444, 0x1500),
             (0x1564, 0x1700),
-            (0x1738, 0x1800),
+            (0x1738, SCORE),
             (0x1740, 0x1900),
             (0x1748, 0x1920),
             (0x181c, 0x1940),
@@ -84,11 +106,21 @@ impl Game {
         game.i32(0x1c90, filename as i32);
         game.i32(0x1c78, folder as i32);
         game.i32(0x1200, GameState::Play.value());
-        game.i32(0x1210, 5_000);
-        game.i32(0x1864, 3);
+        game.i32(CLOCK, 5_000);
+        game.i32(SCORE + 0x64, 3);
         game.i32(0x1b10, 3);
         game.i32(0x2310, 28);
         game
+    }
+
+    /// Score fields in memory order: 100s, 300s, 50s, gekis, katus, misses, combo.
+    fn score(&self, counts: [i16; 7], score: i32, accuracy: f64) {
+        for (index, count) in counts.into_iter().enumerate() {
+            self.put(COUNTS + 2 * index, &count.to_le_bytes());
+        }
+        self.put(SCORE + 0x68, &counts[6].to_le_bytes());
+        self.i32(SCORE + 0x78, score);
+        self.put(ACCURACY, &accuracy.to_le_bytes());
     }
 
     fn judge(&self, count: i16) {
@@ -193,24 +225,6 @@ async fn judgement_counts_keep_updating_while_the_mania_scroll_speed_scan_runs()
     });
     let process =
         ProcessHandle::with_scan_backend(game.clone(), ProcessBitness::X86, scans.clone());
-    let patterns = StablePatterns {
-        base_addr: 0x200,
-        play_time_addr: 0x300,
-        chat_checker_ptr: 0x400,
-        skin_data_addr: 0x500,
-        settings_class_addr: 0x600,
-        configuration_addr: 0x700,
-        bindings_addr: 0x800,
-        rulesets_addr: 0x900,
-        can_run_slowly_addr: 0xa00,
-        status_ptr: 0xb00,
-        menu_mods_ptr: 0xc00,
-        get_audio_length_ptr: 0xd00,
-        user_profile_ptr: 0xe00,
-        raw_login_status_ptr: 0xf00,
-        spectating_user_ptr: 0x1000,
-        game_time_ptr: 0x1100,
-    };
     let latest = Arc::new(Latest::default());
     let synchronization = Arc::new(Mutex::new(ReaderSynchronization::default()));
     let (_key_overlay, key_overlay) = watch::channel(false);
@@ -222,10 +236,10 @@ async fn judgement_counts_keep_updating_while_the_mania_scroll_speed_scan_runs()
     let worker = spawn_state_worker(
         SourceRegularReader::new(
             ClientType::Stable,
-            StableMemory::new(process.clone(), patterns),
+            StableMemory::new(process.clone(), PATTERNS),
             synchronization.clone(),
         ),
-        SourcePreciseReader::new(StableMemory::new(process, patterns), key_overlay),
+        SourcePreciseReader::new(StableMemory::new(process, PATTERNS), key_overlay),
         StateBundle::new_with_root(ClientType::Stable, 7, "/osu", Arc::new(LoadedMap)),
         latest.clone(),
         ReadContext {
@@ -253,4 +267,160 @@ async fn judgement_counts_keep_updating_while_the_mania_scroll_speed_scan_runs()
         .await
         .expect("shutdown timed out")
         .expect("clean shutdown");
+}
+
+/// Fails while the map cannot be read, then loads it.
+struct UnreadableMap(Arc<AtomicBool>);
+
+impl StateCalculationBackend for UnreadableMap {
+    fn calculate<'a>(&'a self, request: StateCalculationRequest) -> StateCalculationFuture<'a> {
+        if self.0.load(Ordering::Acquire) {
+            return LoadedMap.calculate(request);
+        }
+        Box::pin(async {
+            Err(StateWorkerError::Transition(
+                "beatmap exceeds the supported object or timestamp budget".into(),
+            ))
+        })
+    }
+}
+
+/// One regular capture and its reduction at a time, without worker threads or clocks.
+struct Lane {
+    game: Arc<Game>,
+    reader: SourceRegularReader<StableMemory>,
+    bundle: StateBundle,
+    plan: RegularCapturePlan,
+    sequence: u64,
+}
+
+impl Lane {
+    fn new(mode: i32, calculation: impl StateCalculationBackend) -> Self {
+        let game = Game::playing();
+        game.i32(SCORE + 0x64, mode);
+        game.i32(CLOCK, 0);
+        let process = ProcessHandle::new(game.clone(), ProcessBitness::X86);
+        Self {
+            reader: SourceRegularReader::new(
+                ClientType::Stable,
+                StableMemory::new(process, PATTERNS),
+                Arc::new(Mutex::new(ReaderSynchronization::default())),
+            ),
+            bundle: StateBundle::new_with_root(
+                ClientType::Stable,
+                7,
+                "/osu",
+                Arc::new(calculation),
+            ),
+            plan: RegularCapturePlan::default(),
+            sequence: 0,
+            game,
+        }
+    }
+
+    async fn at(&mut self, clock: i32) -> Arc<StateBundleSnapshot> {
+        self.game.i32(CLOCK, clock);
+        self.sequence += 1;
+        let snapshot = self
+            .reader
+            .capture_regular(&RegularCaptureRequest {
+                context: RegularCaptureContext::new(ClientType::Stable, 7, 0, self.sequence),
+                plan: self.plan.clone(),
+            })
+            .expect("capture");
+        let committed = self.bundle.apply_regular(snapshot).await.expect("reduce");
+        self.plan = committed.next_capture;
+        committed.publication
+    }
+}
+
+fn judged(state: &Arc<StateBundleSnapshot>) -> [i64; 4] {
+    let play = &state.regular.gameplay;
+    [
+        play.statistics.great,
+        play.statistics.miss,
+        play.combo,
+        play.max_combo,
+    ]
+}
+
+#[tokio::test]
+async fn an_unreadable_map_never_hides_the_score_of_a_play_or_its_retry() {
+    for mode in 0..4 {
+        let mut lane = Lane::new(mode, UnreadableMap(Arc::default()));
+        for clock in [0, -2_000, -2_000, -1_990, -20, 5, 15] {
+            assert_eq!(judged(&lane.at(clock).await), [0; 4], "mode {mode}");
+        }
+        // Misses alone leave no hit error behind, and catch never records one.
+        lane.game.score([0, 0, 0, 0, 0, 2, 0], 0, 0.0);
+        assert_eq!(judged(&lane.at(900).await), [0, 2, 0, 0], "mode {mode}");
+        lane.game.score([3, 40, 1, 7, 2, 2, 12], 4_321, 91.25);
+        let state = lane.at(9_000).await;
+        assert_eq!(judged(&state), [40, 2, 12, 12], "mode {mode}");
+        assert_eq!(state.regular.gameplay.mode, i64::from(mode));
+        assert_eq!(state.regular.gameplay.score, 4_321.0);
+        assert_eq!(state.regular.gameplay.accuracy, 91.25);
+        // A paused clock, a small step back, and a replay seek keep the score.
+        for clock in [9_000, 8_996, 400] {
+            assert_eq!(judged(&lane.at(clock).await), [40, 2, 12, 12]);
+        }
+
+        // Retry: the client's map load counts through the new score before play starts.
+        lane.game.score([0, 0, 0, 2_565, 0, 0, 2_565], 0, 100.0);
+        for clock in [0, -2_000, 0, -2_000] {
+            let state = lane.at(clock).await;
+            assert_eq!(judged(&state), [0; 4], "mode {mode}");
+            assert_eq!(state.regular.gameplay.statistics.perfect, 0);
+        }
+        lane.game.score([0; 7], 0, 100.0);
+        for clock in [-10, 6, 16] {
+            assert_eq!(judged(&lane.at(clock).await), [0; 4], "mode {mode}");
+        }
+        lane.game.score([0, 1, 0, 0, 0, 0, 1], 300, 100.0);
+        assert_eq!(judged(&lane.at(120).await), [1, 0, 1, 1], "mode {mode}");
+    }
+}
+
+#[tokio::test]
+async fn a_map_that_loads_mid_play_keeps_the_running_score() {
+    let readable = Arc::new(AtomicBool::new(false));
+    let mut lane = Lane::new(3, UnreadableMap(readable.clone()));
+    for clock in [0, 10, 20] {
+        lane.at(clock).await;
+    }
+    lane.game.score([0, 5, 0, 30, 0, 1, 9], 100, 99.0);
+    assert_eq!(judged(&lane.at(30_000).await), [5, 1, 9, 9]);
+    readable.store(true, Ordering::Release);
+    for clock in [30_100, 30_200] {
+        let state = lane.at(clock).await;
+        assert_eq!(state.regular.beatmap.first_object_time, Some(0));
+        assert_eq!(judged(&state), [5, 1, 9, 9]);
+    }
+}
+
+#[tokio::test]
+async fn counts_the_client_runs_through_while_loading_are_never_published() {
+    // The first note is at 0, so the load-time clock of 0 already lies past its start.
+    let mut lane = Lane::new(3, LoadedMap);
+    lane.at(79_927).await;
+    for (clock, count) in [
+        (79_927, 0),
+        (0, 36),
+        (-1_770, 2_565),
+        (0, 2_557),
+        (-1_770, 0),
+    ] {
+        lane.game.score([0, 0, 0, count, 0, 0, count], 0, 100.0);
+        let play = &lane.at(clock).await.regular.gameplay;
+        assert_eq!((play.statistics.perfect, play.combo), (0, 0), "{clock}");
+    }
+}
+
+#[tokio::test]
+async fn attaching_to_a_paused_play_shows_its_judged_score() {
+    let mut lane = Lane::new(3, UnreadableMap(Arc::default()));
+    lane.game.judge(5);
+    lane.at(34_000).await;
+    let state = lane.at(34_000).await;
+    assert_eq!(state.regular.gameplay.statistics.perfect, 5);
 }

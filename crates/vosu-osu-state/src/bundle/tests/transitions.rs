@@ -585,9 +585,8 @@ async fn editor_graph_change_retries_same_time_after_transient_failure() {
     bounded!(bundle.apply_regular(snapshot(1, RawMenu::Full(menu("old")))))
         .expect("initial editor calculation");
     failures.store(1, std::sync::atomic::Ordering::Release);
-    let transient = bounded!(bundle.apply_regular(snapshot(2, RawMenu::Full(menu("new")))))
+    bounded!(bundle.apply_regular(snapshot(2, RawMenu::Full(menu("new")))))
         .expect("transient editor calculation is retained");
-    assert_eq!(transient.next_capture.first_object_time, None);
     assert_eq!(bundle.previous_state_key, "old:0:");
     bounded!(bundle.apply_regular(snapshot(
         3,

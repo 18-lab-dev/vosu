@@ -194,6 +194,7 @@ pub mod fixture {
             title: &str,
             unreadable_score: bool,
         ) -> Self {
+            let mut clock = None;
             let mut image = Image::new(if lazer { 8 } else { 4 });
             let counts = Arc::new(Counts {
                 calls: AtomicU64::new(0),
@@ -528,7 +529,7 @@ pub mod fixture {
                 let statusp = image.child(p.status_ptr);
                 image.i32(statusp, status as i32);
                 let time = image.child(p.play_time_addr + 5);
-                image.i32(time, 4321);
+                clock = Some(time);
                 let sc = image.child(p.settings_class_addr + 8);
                 let songs = image.child(sc + 0xb8);
                 image.string(songs + 4, "/benchmark/Songs");
@@ -638,7 +639,7 @@ pub mod fixture {
                     Arc::new(Mutex::new(ReaderSynchronization::default())),
                 ))
             };
-            // Active play retains the reducer's known checksum/first-object time.
+            // Active play retains the reducer's known checksum.
             // Menu/result captures exercise the full populated beatmap path.
             let request = RegularCaptureRequest {
                 context: RegularCaptureContext::new(source, 1, 0, 1),
@@ -649,20 +650,26 @@ pub mod fixture {
                     } else {
                         String::new()
                     },
-                    gameplay_time: 4321.0,
-                    first_object_time: Some(1000),
                     read_mp3_length: true,
                     ..Default::default()
                 },
             };
-            Self {
+            let mut fixture = Self {
                 reader,
                 request,
                 counts,
                 _image: image,
                 lazer,
                 status,
+            };
+            // Counts belong to the play only once its clock has been seen running.
+            if let Some(clock) = clock {
+                for time in [4320, 4321] {
+                    fixture._image.i32(clock, time);
+                    fixture.capture();
+                }
             }
+            fixture
         }
         pub fn capture(&mut self) -> Arc<RawRegularSnapshot> {
             self.reader.capture_regular(&self.request).unwrap()

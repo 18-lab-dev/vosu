@@ -13,8 +13,6 @@ use vosu_osu_reader::memory::{
 };
 use vosu_plugin_api::memory::ReadStatus;
 
-use crate::stable_fixture::{FIRST_OBJECT_TIME, PLAY_TIME};
-
 /// The four capture cases measured through each transport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Case {
@@ -56,16 +54,12 @@ pub fn stable_precise(reader: &mut StableMemory) -> Result<impl Debug + use<>, S
 
 /// `stable_regular_fields`: the regular global, menu and gameplay fields.
 pub fn stable_regular_fields(reader: &mut StableMemory) -> impl Debug + use<> {
-    (
-        reader.global(),
-        reader.menu(""),
-        reader.gameplay(PLAY_TIME, FIRST_OBJECT_TIME),
-    )
+    (reader.global(), reader.menu(""), reader.gameplay())
 }
 
 /// `lazer_regular_fields`: the regular fields of a resolved lazer reader.
 pub fn lazer_regular_fields(reader: &mut LazerMemory) -> impl Debug + use<> {
-    (reader.global(), reader.menu(""), reader.gameplay(0.0, None))
+    (reader.global(), reader.menu(""), reader.gameplay())
 }
 
 /// `lazer_precise_*`: one populated precise cycle (synchronization, global,

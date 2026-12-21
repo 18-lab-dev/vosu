@@ -623,6 +623,7 @@ impl StableMemory {
             gameplay: (prefetched_ruleset != 0)
                 .then(|| (ruleset_fields, (game != 0).then_some(game_fields))),
         };
+        self.play_clock.observe(status, play_time);
         Ok(ReadStatus::Ready(Global {
             render: None,
             is_watching_replay: watching,
@@ -668,11 +669,7 @@ impl StableMemory {
         ))
     }
 
-    pub(super) fn gameplay_batched(
-        &mut self,
-        play_time: f64,
-        first_object_time: Option<i64>,
-    ) -> MemoryRead<Gameplay> {
+    pub(super) fn gameplay_batched(&mut self) -> MemoryRead<Gameplay> {
         let r = self.ruleset()?;
         if r == 0 {
             return self.not_ready();
@@ -757,7 +754,7 @@ impl StableMemory {
         self.finish_strings(std::slice::from_mut(&mut name_slot))?;
         let player_name = name_slot.decode()?;
 
-        let started = score_has_started(play_time, first_object_time);
+        let started = self.score_has_started(b);
         let vals = if started {
             let mut values = [0i64; 8];
             for (index, value) in values[..7].iter_mut().enumerate() {

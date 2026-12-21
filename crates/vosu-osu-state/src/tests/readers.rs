@@ -4,7 +4,6 @@ use super::*;
 struct LoggingMemoryReader {
     calls: Arc<Mutex<Vec<&'static str>>>,
     full_menu_checksum: Option<&'static str>,
-    gameplay_first_object_time: Arc<Mutex<Option<Option<i64>>>>,
     synchronization: ReaderSynchronization,
     status: i64,
     global_not_ready: bool,
@@ -50,8 +49,7 @@ impl MemoryReader for LoggingMemoryReader {
             Ok(ReadStatus::Unchanged)
         }
     }
-    fn gameplay(&mut self, _: f64, first_object_time: Option<i64>) -> MemoryRead<Gameplay> {
-        *lock(&self.gameplay_first_object_time) = Some(first_object_time);
+    fn gameplay(&mut self) -> MemoryRead<Gameplay> {
         lock(&self.calls).push("gameplay");
         if self.dependents_ready {
             Ok(ReadStatus::Ready(raw_gameplay(3)))
@@ -175,7 +173,6 @@ fn source_capture_gates_and_dispatches_reducer_planned_branches_in_order() {
             source,
             LoggingMemoryReader {
                 calls: calls.clone(),
-                gameplay_first_object_time: Arc::new(Mutex::new(None)),
                 synchronization: ReaderSynchronization::default(),
                 status,
                 full_menu_checksum: None,
@@ -316,67 +313,6 @@ fn source_capture_gates_and_dispatches_reducer_planned_branches_in_order() {
         ],
     );
 
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let first_object_time = Arc::new(Mutex::new(None));
-    SourceRegularReader::new(
-        ClientType::Stable,
-        LoggingMemoryReader {
-            calls,
-            gameplay_first_object_time: first_object_time.clone(),
-            synchronization: ReaderSynchronization::default(),
-            status: GameState::Play.value() as i64,
-            global_not_ready: false,
-            menu_not_ready: false,
-            result_not_ready: false,
-            dependents_ready: true,
-            precise_global: None,
-            full_menu_checksum: None,
-        },
-        sync.clone(),
-    )
-    .capture_regular(&RegularCaptureRequest {
-        context: RegularCaptureContext::new(ClientType::Stable, 1, 0, 1),
-        plan: RegularCapturePlan {
-            status: GameState::Play.value() as i64,
-            first_object_time: Some(12_345),
-            ..RegularCapturePlan::default()
-        },
-    })
-    .expect("stable play capture");
-    assert_eq!(*lock(&first_object_time), Some(Some(12_345)));
-    let changed_first_object_time = Arc::new(Mutex::new(None));
-    SourceRegularReader::new(
-        ClientType::Stable,
-        LoggingMemoryReader {
-            calls: Arc::new(Mutex::new(Vec::new())),
-            full_menu_checksum: Some("new-map"),
-            gameplay_first_object_time: changed_first_object_time.clone(),
-            synchronization: ReaderSynchronization::default(),
-            status: GameState::Play.value() as i64,
-            global_not_ready: false,
-            menu_not_ready: false,
-            result_not_ready: false,
-            dependents_ready: true,
-            precise_global: None,
-        },
-        sync.clone(),
-    )
-    .capture_regular(&RegularCaptureRequest {
-        context: RegularCaptureContext::new(ClientType::Stable, 1, 0, 2),
-        plan: RegularCapturePlan {
-            previous_checksum: "old-map".into(),
-            status: GameState::Play.value() as i64,
-            first_object_time: Some(12_345),
-            ..RegularCapturePlan::default()
-        },
-    })
-    .expect("changed-map stable play capture");
-    assert_eq!(
-        *lock(&changed_first_object_time),
-        Some(None),
-        "a new full menu invalidates the old map timing before gameplay"
-    );
-
     let validated = ReaderSynchronization {
         game_base: Some(10),
         current_screen: Some(20),
@@ -388,7 +324,6 @@ fn source_capture_gates_and_dispatches_reducer_planned_branches_in_order() {
     let mut precise = SourcePreciseReader::new(
         LoggingMemoryReader {
             calls: precise_calls.clone(),
-            gameplay_first_object_time: Arc::new(Mutex::new(None)),
             synchronization: ReaderSynchronization::default(),
             status: GameState::Play.value() as i64,
             global_not_ready: false,
@@ -437,7 +372,6 @@ fn precise_capture_reuses_template_and_invalidates_every_acceptance_field() {
     let mut reader = SourcePreciseReader::new(
         LoggingMemoryReader {
             calls: Arc::new(Mutex::new(Vec::new())),
-            gameplay_first_object_time: Arc::new(Mutex::new(None)),
             synchronization: ReaderSynchronization::default(),
             status: GameState::Menu.value() as i64,
             global_not_ready: false,

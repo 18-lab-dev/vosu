@@ -328,19 +328,27 @@ mod stable_fixture;
 #[test]
 fn plan_memory_stable_capture_backend_call_count() {
     struct CountedMemory {
-        bytes: Vec<u8>,
+        bytes: std::sync::Mutex<Vec<u8>>,
         calls: Arc<AtomicUsize>,
         ops: Arc<AtomicUsize>,
         health: Arc<AtomicUsize>,
     }
     impl CountedMemory {
         fn copy(&self, address: usize, dst: &mut [u8]) -> Result<(), MemoryError> {
+            let bytes = self.bytes.lock().unwrap();
             let source = address
                 .checked_add(dst.len())
-                .and_then(|end| self.bytes.get(address..end))
+                .and_then(|end| bytes.get(address..end))
                 .ok_or_else(|| fixture_error("outside stable fixture"))?;
             dst.copy_from_slice(source);
             Ok(())
+        }
+        /// Moves the play clock on, as between two captures of a running play.
+        fn advance_clock(&self) {
+            let mut bytes = self.bytes.lock().unwrap();
+            let holder = stable_fixture::patterns().play_time_addr + 5;
+            let clock = u32::from_le_bytes(bytes[holder..holder + 4].try_into().unwrap()) as usize;
+            bytes[clock] += 1;
         }
     }
     impl ProcessMemory for CountedMemory {
@@ -376,21 +384,25 @@ fn plan_memory_stable_capture_backend_call_count() {
         let ops = Arc::new(AtomicUsize::new(0));
         let health = Arc::new(AtomicUsize::new(0));
         let memory = Arc::new(CountedMemory {
-            bytes: stable_fixture::bytes(),
+            bytes: stable_fixture::bytes().into(),
             calls: Arc::clone(&calls),
             ops: Arc::clone(&ops),
             health: Arc::clone(&health),
         });
         (memory, calls, ops, health)
     };
-    let (native, native_calls, native_ops, native_health) = make_memory();
+    let (native_memory, native_calls, native_ops, native_health) = make_memory();
     let mut native = StableMemory::new(
-        ProcessHandle::new(native, ProcessBitness::X86),
+        ProcessHandle::new(native_memory.clone(), ProcessBitness::X86),
         stable_fixture::patterns(),
     );
-    let (plan, plan_calls, plan_ops, plan_health) = make_memory();
+    let (plan_memory, plan_calls, plan_ops, plan_health) = make_memory();
     let pid = 910_600_103;
-    vosu_core::plugin::test_support::set_session_memory(pid, plan, ProcessBitness::X86);
+    vosu_core::plugin::test_support::set_session_memory(
+        pid,
+        plan_memory.clone(),
+        ProcessBitness::X86,
+    );
     struct Cleanup(u32);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -405,6 +417,8 @@ fn plan_memory_stable_capture_backend_call_count() {
     let mut plan = StableMemory::new(attachment.process.clone(), stable_fixture::patterns());
     stable_fixture::assert_capture(&mut native);
     stable_fixture::assert_capture(&mut plan);
+    native_memory.advance_clock();
+    plan_memory.advance_clock();
     for counter in [
         &native_calls,
         &native_ops,
@@ -440,8 +454,8 @@ fn plan_memory_stable_capture_backend_call_count() {
     // batch (no longer one call per stage), so the plan path makes as many
     // backend calls as the native reader.
     assert_eq!(plan_regular_calls, native_regular_calls);
-    assert_eq!(native_ops.load(Ordering::Relaxed), 56);
-    assert_eq!(plan_ops.load(Ordering::Relaxed), 56);
+    assert_eq!(native_ops.load(Ordering::Relaxed), 58);
+    assert_eq!(plan_ops.load(Ordering::Relaxed), 58);
     assert_eq!(plan_health.load(Ordering::Relaxed), 0);
     for counter in [
         &native_calls,
@@ -461,7 +475,7 @@ fn plan_memory_stable_capture_backend_call_count() {
     ));
     assert_eq!(format!("{native_precise:?}"), format!("{plan_precise:?}"));
     eprintln!(
-        "stable precise (non-playing): native calls={} ops={} health={}; plan calls={} ops={} health={}",
+        "stable precise: native calls={} ops={} health={}; plan calls={} ops={} health={}",
         native_calls.load(Ordering::Relaxed),
         native_ops.load(Ordering::Relaxed),
         native_health.load(Ordering::Relaxed),
@@ -605,7 +619,7 @@ fn stable_groups_snapshot_reads_while_lazer_audio_matches_source_reads() {
         stable_patterns(),
     );
     assert!(matches!(
-        stable.gameplay(1_000.0, Some(1_000)).unwrap(),
+        stable.gameplay().unwrap(),
         vosu_plugin_api::memory::ReadStatus::Ready(_)
     ));
     let batch_calls = stable_memory.batch_calls.load(Ordering::Relaxed);

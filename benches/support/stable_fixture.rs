@@ -3,9 +3,6 @@ use vosu_osu_model::memory::{Gameplay, Global, Menu};
 use vosu_osu_reader::memory::{MemoryReader, StableMemory, StablePatterns};
 use vosu_plugin_api::memory::ReadStatus;
 
-pub const PLAY_TIME: f64 = 1234.0;
-pub const FIRST_OBJECT_TIME: Option<i64> = Some(0);
-
 pub fn patterns() -> StablePatterns {
     patterns_at(0)
 }
@@ -85,7 +82,7 @@ pub fn bytes_at(base: usize) -> Vec<u8> {
     g.value(p.chat_checker_ptr, 2);
     g.value(p.can_run_slowly_addr + 0x46, 1);
     g.value(p.game_time_ptr, 999);
-    g.value(p.status_ptr, 3);
+    g.value(p.status_ptr, 2);
     g.value(p.play_time_addr + 5, 1234);
     let settings = g.child(p.settings_class_addr + 8);
     let songs = g.child(settings + 0xb8);
@@ -133,6 +130,9 @@ pub fn bytes_at(base: usize) -> Vec<u8> {
     g.word(mods + 0xc, 0x5a5a ^ 72);
     g.string(score + 0x28, "Benchmark player");
     g.word(score + 0x64, 0);
+    // One hit error marks the score of this unmoving clock as the play's own.
+    let errors = g.child(score + 0x38);
+    g.word(errors + 0xc, 1);
     g.word(score + 0x78, 123456);
     g.put(score + 0x68, &321i16.to_le_bytes());
     for index in 0..7 {
@@ -156,7 +156,7 @@ pub fn capture(reader: &mut StableMemory) -> (Global, Menu, Gameplay) {
     let ReadStatus::Ready(menu) = reader.menu("").unwrap() else {
         panic!("menu must be ready")
     };
-    let ReadStatus::Ready(gameplay) = reader.gameplay(PLAY_TIME, FIRST_OBJECT_TIME).unwrap() else {
+    let ReadStatus::Ready(gameplay) = reader.gameplay().unwrap() else {
         panic!("gameplay must be ready")
     };
     (global, menu, gameplay)
@@ -164,7 +164,7 @@ pub fn capture(reader: &mut StableMemory) -> (Global, Menu, Gameplay) {
 
 pub fn assert_capture(reader: &mut StableMemory) {
     let (global, menu, gameplay) = capture(reader);
-    assert_eq!(global.status, 3);
+    assert_eq!(global.status, 2);
     assert_eq!(global.game_time, 999);
     assert!(global.is_watching_replay && global.show_interface && global.is_replay_ui_hidden);
     assert_eq!(global.skin_folder, "Benchmark skin");

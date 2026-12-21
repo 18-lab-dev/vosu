@@ -132,7 +132,8 @@ struct Variant {
     gameplay_mode: i32,
     mod_bits: i32,
     checksum_matches: bool,
-    first_object_time: Option<i64>,
+    /// The play clock stands past zero and one hit error is recorded.
+    judged: bool,
 }
 
 fn graph(variant: &Variant) -> Vec<u8> {
@@ -150,7 +151,7 @@ fn graph(variant: &Variant) -> Vec<u8> {
     let status = g.child(p.status_ptr);
     g.i32(status, variant.status);
     let play_time = g.child(p.play_time_addr + 5);
-    g.i32(play_time, -4321);
+    g.i32(play_time, if variant.judged { 4321 } else { -4321 });
     let sc = g.child(p.settings_class_addr + 8);
     let songs = g.child(sc + 0xb8);
     g.string(songs + 4, "C:\\osu!\\Songs");
@@ -233,6 +234,8 @@ fn graph(variant: &Variant) -> Vec<u8> {
             g.i16(score + 0x88 + 2 * index, base + index as i16 * 11);
         }
         g.u32(score + 0x48, user);
+        let errors = g.child(score + 0x38);
+        g.i32(errors + 0xc, i32::from(variant.judged));
         score
     };
     let played = score(&mut g, "Player", user, 100);
@@ -335,15 +338,13 @@ fn capture(reader: &mut StableMemory, variant: &Variant, batched: bool) -> Vec<S
     } else {
         ""
     };
-    let time = 4321.0;
-    let first = variant.first_object_time;
     let mut out = Vec::new();
     for _ in 0..2 {
         reader.synchronize_capture_config(false, true);
         if batched {
             out.push(format!("{:?}", reader.global()));
             out.push(format!("{:?}", reader.menu(prev)));
-            out.push(format!("{:?}", reader.gameplay(time, first)));
+            out.push(format!("{:?}", reader.gameplay()));
             out.push(format!(
                 "{:?}",
                 reader.leaderboard(variant.gameplay_mode as i64)
@@ -355,7 +356,7 @@ fn capture(reader: &mut StableMemory, variant: &Variant, batched: bool) -> Vec<S
         } else {
             out.push(format!("{:?}", reader.global_sequential()));
             out.push(format!("{:?}", reader.menu_sequential(prev)));
-            out.push(format!("{:?}", reader.gameplay_sequential(time, first)));
+            out.push(format!("{:?}", reader.gameplay_sequential()));
             out.push(format!(
                 "{:?}",
                 reader.leaderboard_sequential(variant.gameplay_mode as i64)
@@ -426,7 +427,7 @@ fn batched_gameplay_capture_matches_sequential_readers_under_every_read_failure(
         gameplay_mode: 0,
         mod_bits: 8 | 64,
         checksum_matches: true,
-        first_object_time: Some(1000),
+        judged: true,
     });
 }
 
@@ -438,7 +439,7 @@ fn batched_menu_capture_matches_sequential_readers_under_every_read_failure() {
         gameplay_mode: 1,
         mod_bits: 0,
         checksum_matches: false,
-        first_object_time: None,
+        judged: false,
     });
 }
 
@@ -451,7 +452,7 @@ fn batched_mania_capture_matches_sequential_readers_under_every_read_failure() {
         gameplay_mode: 3,
         mod_bits: 2_097_152 | 32768,
         checksum_matches: false,
-        first_object_time: Some(5000),
+        judged: false,
     });
 }
 
@@ -463,7 +464,7 @@ fn global_prefetch_serves_only_the_capture_that_read_it() {
         gameplay_mode: 0,
         mod_bits: 0,
         checksum_matches: false,
-        first_object_time: None,
+        judged: false,
     };
     let (mut stable, memory) = reader(graph(&variant), None);
     let p = fixture_patterns();
@@ -574,7 +575,7 @@ fn failed_batched_reads_after_spending_carries_recover_through_the_ruleset_chain
         gameplay_mode: 0,
         mod_bits: 0,
         checksum_matches: true,
-        first_object_time: Some(1000),
+        judged: true,
     };
     let original = graph(&variant);
     let p = fixture_patterns();
@@ -603,7 +604,7 @@ fn failed_batched_reads_after_spending_carries_recover_through_the_ruleset_chain
     assert_eq!(stable.capture.ruleset, Some(ruleset));
     // The readers' take-once carries are spent; later calls start from the ruleset.
     let _ = (
-        stable.gameplay(4321.0, Some(1000)),
+        stable.gameplay(),
         stable.leaderboard(0),
         stable.audio_velocity_base(),
     );
@@ -611,14 +612,15 @@ fn failed_batched_reads_after_spending_carries_recover_through_the_ruleset_chain
     *memory.poisoned.lock() = Some((ruleset, ruleset + 0x200));
 
     let (mut reference, _) = reader(replaced, Some((ruleset, ruleset + 0x200)));
+    reference.play_clock = stable.play_clock;
     let expected = (
-        format!("{:?}", reference.gameplay_sequential(4321.0, Some(1000))),
+        format!("{:?}", reference.gameplay_sequential()),
         format!("{:?}", reference.leaderboard_sequential(0)),
         format!("{:?}", reference.audio_velocity_base_sequential()),
     );
     assert!(expected.0.starts_with("Ok(Ready("), "{expected:?}");
     let actual = (
-        format!("{:?}", stable.gameplay(4321.0, Some(1000))),
+        format!("{:?}", stable.gameplay()),
         format!("{:?}", stable.leaderboard(0)),
         format!("{:?}", stable.audio_velocity_base()),
     );
@@ -634,7 +636,7 @@ fn first_reads_after_ruleset_swap_use_spans_carried_by_global() {
         gameplay_mode: 0,
         mod_bits: 0,
         checksum_matches: true,
-        first_object_time: Some(1000),
+        judged: true,
     };
     let original = graph(&variant);
     let word = |address: usize| {
@@ -663,13 +665,14 @@ fn first_reads_after_ruleset_swap_use_spans_carried_by_global() {
     *memory.bytes.lock() = replaced;
     *memory.poisoned.lock() = Some((ruleset, ruleset + 0x200));
     let (mut reference, _) = reader(original, None);
+    reference.play_clock = stable.play_clock;
     let expected = (
-        format!("{:?}", reference.gameplay_sequential(4321.0, Some(1000))),
+        format!("{:?}", reference.gameplay_sequential()),
         format!("{:?}", reference.leaderboard_sequential(0)),
         format!("{:?}", reference.audio_velocity_base_sequential()),
     );
     let actual = (
-        format!("{:?}", stable.gameplay(4321.0, Some(1000))),
+        format!("{:?}", stable.gameplay()),
         format!("{:?}", stable.leaderboard(0)),
         format!("{:?}", stable.audio_velocity_base()),
     );
@@ -686,7 +689,7 @@ fn result_screen_retries_replaced_ruleset_after_global() {
         gameplay_mode: 0,
         mod_bits: 0,
         checksum_matches: true,
-        first_object_time: Some(1000),
+        judged: true,
     };
     let original = graph(&variant);
     let word = |address: usize| {
@@ -712,6 +715,7 @@ fn result_screen_retries_replaced_ruleset_after_global() {
     *memory.bytes.lock() = replaced.clone();
     *memory.poisoned.lock() = poisoned;
     let (mut reference, _) = reader(replaced, poisoned);
+    reference.play_clock = stable.play_clock;
     let expected = format!("{:?}", reference.result_screen_sequential());
     assert!(expected.starts_with("Ok(Ready("), "{expected}");
     assert_eq!(format!("{:?}", stable.result_screen()), expected);
@@ -748,7 +752,7 @@ fn ruleset_recovery_drops_every_link_carried_from_the_old_ruleset() {
         gameplay_mode: 0,
         mod_bits: 0,
         checksum_matches: true,
-        first_object_time: Some(1000),
+        judged: true,
     };
     let original = graph(&variant);
     let p = fixture_patterns();
@@ -783,14 +787,15 @@ fn ruleset_recovery_drops_every_link_carried_from_the_old_ruleset() {
     *memory.poisoned.lock() = poisoned;
 
     let (mut reference, _) = reader(replaced, poisoned);
+    reference.play_clock = stable.play_clock;
     let expected = (
-        format!("{:?}", reference.gameplay_sequential(4321.0, Some(1000))),
+        format!("{:?}", reference.gameplay_sequential()),
         format!("{:?}", reference.leaderboard_sequential(0)),
         format!("{:?}", reference.audio_velocity_base_sequential()),
     );
     assert_eq!(expected.1, "Ok(Ready((false, None, [])))");
     let actual = (
-        format!("{:?}", stable.gameplay(4321.0, Some(1000))),
+        format!("{:?}", stable.gameplay()),
         format!("{:?}", stable.leaderboard(0)),
         format!("{:?}", stable.audio_velocity_base()),
     );
@@ -855,14 +860,12 @@ fn stable_standard_live_and_result_read_the_combo_bonus_offsets() {
         gameplay_mode: 0,
         mod_bits: 0,
         checksum_matches: true,
-        first_object_time: Some(1_000),
+        judged: true,
     };
     let (mut gameplay_reader, _) = reader(graph(&variant), None);
     gameplay_reader.synchronize_capture_config(false, true);
-    let ReadStatus::Ready(gameplay) = gameplay_reader
-        .gameplay(4_321.0, variant.first_object_time)
-        .unwrap()
-    else {
+    assert!(matches!(gameplay_reader.global(), Ok(ReadStatus::Ready(_))));
+    let ReadStatus::Ready(gameplay) = gameplay_reader.gameplay().unwrap() else {
         panic!("stable gameplay should contain a score");
     };
     let bonuses = Some(LegacyComboBonus {

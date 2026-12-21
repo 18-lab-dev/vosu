@@ -204,9 +204,7 @@ fn stable_idle_cycle(reader: &mut StableMemory) {
     reader.synchronize_capture_config(false, true);
     let global = reader.global().expect("read stable global state");
     let menu = reader.menu("").expect("read stable menu state");
-    let gameplay = reader
-        .gameplay(0.0, None)
-        .expect("read stable gameplay state");
+    let gameplay = reader.gameplay().expect("read stable gameplay state");
     assert!(matches!(global, ReadStatus::Ready(_)));
     assert!(matches!(menu, ReadStatus::NotReady));
     assert!(matches!(gameplay, ReadStatus::NotReady));

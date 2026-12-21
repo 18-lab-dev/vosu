@@ -411,14 +411,8 @@ fn bench(c: &mut Criterion) {
         format!("{:?}", native_stable.menu(""))
     );
     assert_eq!(
-        format!(
-            "{:?}",
-            stable.gameplay(stable_fixture::PLAY_TIME, stable_fixture::FIRST_OBJECT_TIME)
-        ),
-        format!(
-            "{:?}",
-            native_stable.gameplay(stable_fixture::PLAY_TIME, stable_fixture::FIRST_OBJECT_TIME)
-        )
+        format!("{:?}", stable.gameplay()),
+        format!("{:?}", native_stable.gameplay())
     );
     assert_eq!(
         format!("{:?}", lazer.global()),
@@ -429,8 +423,8 @@ fn bench(c: &mut Criterion) {
         format!("{:?}", native_lazer.menu(""))
     );
     assert_eq!(
-        format!("{:?}", lazer.gameplay(0.0, None)),
-        format!("{:?}", native_lazer.gameplay(0.0, None))
+        format!("{:?}", lazer.gameplay()),
+        format!("{:?}", native_lazer.gameplay())
     );
     let precise = stable.global_precise().unwrap();
     let native_precise = native_stable.global_precise().unwrap();
@@ -438,8 +432,8 @@ fn bench(c: &mut Criterion) {
     let vosu_plugin_api::memory::ReadStatus::Ready(value) = precise else {
         panic!("populated precise fixture must be ready");
     };
-    assert_eq!(value.status, 3);
-    assert_eq!(value.time, 0.0);
+    assert_eq!(value.status, 2);
+    assert_eq!(value.time, 1234.0);
     let mut group = c.benchmark_group("plan_memory");
     for sequential in [true, false] {
         let (process, counter) = counted_process(ProcessBitness::X86);
@@ -454,7 +448,7 @@ fn bench(c: &mut Criterion) {
         let global = counter.load(std::sync::atomic::Ordering::Relaxed);
         let _ = reader.menu("");
         let menu = counter.load(std::sync::atomic::Ordering::Relaxed);
-        let _ = reader.gameplay(stable_fixture::PLAY_TIME, stable_fixture::FIRST_OBJECT_TIME);
+        let _ = reader.gameplay();
         let gameplay = counter.load(std::sync::atomic::Ordering::Relaxed);
         eprintln!(
             "sequential={sequential}: global={} menu={} gameplay={}",
@@ -502,20 +496,14 @@ fn bench(c: &mut Criterion) {
         b.iter(|| {
             let _ = black_box(native_stable.global());
             let _ = black_box(native_stable.menu(""));
-            let _ = black_box(
-                native_stable
-                    .gameplay(stable_fixture::PLAY_TIME, stable_fixture::FIRST_OBJECT_TIME),
-            );
+            let _ = black_box(native_stable.gameplay());
         })
     });
     group.bench_function("stable_unfused_plans", |b| {
         b.iter(|| {
             let _ = black_box(sequential_stable.global());
             let _ = black_box(sequential_stable.menu(""));
-            let _ = black_box(
-                sequential_stable
-                    .gameplay(stable_fixture::PLAY_TIME, stable_fixture::FIRST_OBJECT_TIME),
-            );
+            let _ = black_box(sequential_stable.gameplay());
         })
     });
     group.bench_function("lazer_precise_native", |b| {
@@ -534,16 +522,14 @@ fn bench(c: &mut Criterion) {
         b.iter(|| {
             let _ = black_box(stable.global());
             let _ = black_box(stable.menu(""));
-            let _ = black_box(
-                stable.gameplay(stable_fixture::PLAY_TIME, stable_fixture::FIRST_OBJECT_TIME),
-            );
+            let _ = black_box(stable.gameplay());
         })
     });
     group.bench_function("lazer_regular_fields", |b| {
         b.iter(|| {
             let _ = black_box(lazer.global());
             let _ = black_box(lazer.menu(""));
-            let _ = black_box(lazer.gameplay(0.0, None));
+            let _ = black_box(lazer.gameplay());
         })
     });
     // Criterion calls the setup closure only for matching IDs. Share the

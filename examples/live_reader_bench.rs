@@ -379,7 +379,6 @@ fn run<R: SynchronizedMemoryReader + 'static>(
             // Carry the same status/time inputs the worker refreshes each tick.
             if let Ok(ReadStatus::Ready(global)) = snapshot.global() {
                 request.plan.status = global.status;
-                request.plan.gameplay_time = global.play_time;
                 context.status = global.status;
                 context.play_time = global.play_time;
             }

@@ -60,7 +60,7 @@ pub trait MemoryReader: Send {
     fn audio_velocity_base(&mut self) -> MemoryRead<AudioVelocityBase>;
     fn user(&mut self) -> MemoryRead<User>;
     fn result_screen(&mut self) -> MemoryRead<ResultScreen>;
-    fn gameplay(&mut self, play_time: f64, first_object_time: Option<i64>) -> MemoryRead<Gameplay>;
+    fn gameplay(&mut self) -> MemoryRead<Gameplay>;
     fn key_overlay(&mut self, mode: i64) -> MemoryRead<KeyOverlay>;
     fn hit_errors(&mut self, last_index: i64) -> MemoryRead<HitErrors>;
     fn set_mania_key_hit_errors(&mut self, _enabled: bool) {}

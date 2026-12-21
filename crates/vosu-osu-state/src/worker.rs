@@ -242,7 +242,6 @@ where
                 };
                 if let Ok(context) = regular_context.lock() {
                     request.plan.status = context.status;
-                    request.plan.gameplay_time = context.play_time;
                     request.context.base_precise_global_sequence =
                         context.latest_precise_global_sequence;
                 }

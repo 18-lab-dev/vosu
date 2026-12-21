@@ -363,10 +363,7 @@ fn committed_fixture_resolves_every_stable_scan_pattern_and_public_sentinels() {
         reader.result_screen().unwrap(),
         ReadStatus::NotReady
     ));
-    assert!(matches!(
-        reader.gameplay(0.0, None).unwrap(),
-        ReadStatus::NotReady
-    ));
+    assert!(matches!(reader.gameplay().unwrap(), ReadStatus::NotReady));
     assert!(matches!(
         reader.key_overlay(0).unwrap(),
         ReadStatus::NotReady
@@ -481,7 +478,7 @@ fn lazer_public_screens_spectating_ranked_bounds_and_unsupported_tourney_are_obs
     assert!(
         matches!(reader.audio_velocity_base().unwrap(), ReadStatus::Ready(values) if values.len() == 40 && values[39] == 39.0)
     );
-    assert!(reader.gameplay(0.0, None).is_err());
+    assert!(reader.gameplay().is_err());
     assert!(matches!(
         reader.tourney().unwrap(),
         ReadStatus::Unsupported("Lazer: tourney not implemented")

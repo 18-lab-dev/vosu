@@ -57,7 +57,7 @@ fn maximum_offsets_disable_spans_and_keep_checked_address_errors() {
         decoder.set_resolved_state(base, 0);
         decoder.synchronize_capture_config(false, true);
         let global = decoder.global();
-        let gameplay = decoder.gameplay(0.0, None);
+        let gameplay = decoder.gameplay();
         (format!("{global:?}"), gameplay)
     };
     let (global, gameplay) = decode(true);
