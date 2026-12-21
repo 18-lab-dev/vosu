@@ -1,9 +1,9 @@
 # Hello plugin
 
-This native process plugin uses the `vosu-plugin-api` 1.0.0-alpha.3 SDK to expose
-one sessionless action. `greet` returns the current **Greeting** setting. The
-workspace path pins the same SDK version published on crates.io; replace it
-with `vosu-plugin-api = "=1.0.0-alpha.3"` when starting a standalone project.
+This native process plugin exposes one sessionless action. `greet` returns the
+current **Greeting** setting. It builds against the SDK in this repository;
+replace the path with the published `vosu-plugin-api = "=1.0.0-alpha.3"` when
+starting a standalone project.
 
 From the repository root on x86_64 Linux (Python 3.11+):
 

@@ -13,4 +13,4 @@ workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-vosu-plugin-api = { path = "../../../crates/vosu-plugin-api", version = "=1.0.0-alpha.3" }
+vosu-plugin-api = { path = "../../../crates/vosu-plugin-api", version = "=1.0.0-alpha.4" }
