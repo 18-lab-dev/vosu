@@ -103,6 +103,10 @@ All notable user-visible changes to vosu are documented here. Older sections are
   values. This also applies to maps that cannot be calculated.
 - Maps with hundreds of thousands of timing points load in under a second
   instead of more than half a minute.
+- Stars, pp and object counts now include long notes written without a colon
+  after their end time, as in most O2Jam conversions. vosu dropped them, so
+  such maps showed far too few stars. This also applies to
+  `/api/calculate/pp`.
 - osu!stable tournament client: the first search for multiplayer chat no
   longer holds back the other tournament values.
 

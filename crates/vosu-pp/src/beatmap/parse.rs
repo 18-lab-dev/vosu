@@ -676,14 +676,15 @@ impl FastParserState {
             parse_coord_f32_truncated(x),
             parse_coord_f32_truncated(y),
             parse_f64_num(start_time),
-            parse_i32_exact(kind_str),
-            parse_i32_exact(sound_str),
+            parse_i32_exact(trim_ascii_fast(kind_str)),
+            parse_i32_exact(trim_ascii_fast(sound_str)),
         ) else {
             return;
         };
         let pos = Pos { x: px, y: py };
         let mut sound = HitSoundType::from((sound_i32 & 0xFF) as u8);
 
+        let is_slider = hit_object_type & (HIT_CIRCLE | HIT_SLIDER) == HIT_SLIDER;
         let mut parse_custom_sound = |bank_info: Option<&str>| -> bool {
             let Some(s) = bank_info.filter(|s| !s.is_empty()) else {
                 return true;
@@ -692,8 +693,11 @@ impl FastParserState {
                 return true;
             }
             let mut fields = s.split(':');
-            for _ in 0..4 {
+            // osu! reads only the two banks of a slider's own sample info.
+            let numbers = if is_slider { 2 } else { 4 };
+            for index in 0..4 {
                 if let Some(f) = fields.next()
+                    && index < numbers
                     && parse_i32_num(f).is_none()
                 {
                     return false;
@@ -770,9 +774,8 @@ impl FastParserState {
             })
         } else if (hit_object_type & HIT_HOLD) != 0 {
             let end_time = if let Some(s) = split.next().filter(|s| !s.is_empty()) {
-                let Some((end_str, bank_info)) = s.split_once(':') else {
-                    return;
-                };
+                // O2Jam conversions write `end,sample` instead of `end:sample`.
+                let (end_str, bank_info) = s.split_once(':').unwrap_or((s, ""));
                 if !parse_custom_sound(Some(bank_info)) {
                     return;
                 }

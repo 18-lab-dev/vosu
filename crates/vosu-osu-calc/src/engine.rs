@@ -5,6 +5,8 @@
 //! `vosu-pp` crate so callers cannot accidentally route both contracts
 //! through this legacy builder.
 
+use std::borrow::Cow;
+
 use rosu_map::section::general::GameMode;
 use rosu_mods::serde::GameModsSeed;
 use rosu_pp::{
@@ -219,6 +221,45 @@ where
     })
 }
 
+/// Adds the `:` that rosu-pp requires after the end time of a long note. osu! reads a note
+/// without one, as O2Jam conversions write them (`end,sample`), but rosu-pp drops it.
+fn with_hold_separators(bytes: &[u8]) -> Cow<'_, [u8]> {
+    const SECTION: &[u8] = b"[HitObjects]";
+    let Some(mut line_start) = bytes.windows(SECTION.len()).position(|at| at == SECTION) else {
+        return Cow::Borrowed(bytes);
+    };
+    let mut output = Vec::new();
+    let mut copied = 0;
+    for line in bytes[line_start..].split(|&byte| byte == b'\n') {
+        if let Some(end) = bare_hold_end(line) {
+            output.extend_from_slice(&bytes[copied..line_start + end]);
+            output.push(b':');
+            copied = line_start + end;
+        }
+        line_start += line.len() + 1;
+    }
+    if copied == 0 {
+        return Cow::Borrowed(bytes);
+    }
+    output.extend_from_slice(&bytes[copied..]);
+    Cow::Owned(output)
+}
+
+/// The offset just past the end time in a long-note line that has no `:` there.
+fn bare_hold_end(line: &[u8]) -> Option<usize> {
+    const OTHER_KINDS: i32 = 1 | 2 | 8;
+    const HOLD: i32 = 128;
+    let line = line.trim_ascii_end();
+    let mut fields = line.split(|&byte| byte == b',');
+    let kind = std::str::from_utf8(fields.nth(3)?).ok()?;
+    let kind: i32 = kind.trim().parse().ok()?;
+    let end = fields.nth(1)?;
+    if kind & HOLD == 0 || kind & OTHER_KINDS != 0 || end.is_empty() || end.contains(&b':') {
+        return None;
+    }
+    Some(end.as_ptr() as usize - line.as_ptr() as usize + end.len())
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LegacyRosuEngine;
 
@@ -228,8 +269,8 @@ impl LegacyRosuEngine {
         bytes: &[u8],
         request: &LegacyPerformanceRequest,
     ) -> Result<LegacyPerformanceResult, LegacyEngineError> {
-        let mut map =
-            Beatmap::from_bytes(bytes).map_err(|err| LegacyEngineError::Parse(err.to_string()))?;
+        let mut map = Beatmap::from_bytes(&with_hold_separators(bytes))
+            .map_err(|err| LegacyEngineError::Parse(err.to_string()))?;
         if let Some(mode) = request.mode {
             let from = ruleset(map.mode);
             map = map
@@ -515,7 +556,7 @@ fn map_difficulty(attrs: DifficultyAttributes) -> LegacyDifficultyAttributes {
 mod tests {
     use super::{
         HitResultPriority, LegacyDifficultyAttributes, LegacyMods, LegacyPerformanceRequest,
-        LegacyRosuEngine, Ruleset,
+        LegacyRosuEngine, Ruleset, with_hold_separators,
     };
 
     const MAP: &[u8] = br#"osu file format v14
@@ -564,6 +605,30 @@ SliderTickRate:1
 
         assert!(matches!(request.mods, LegacyMods::StructuredSingle(_)));
     }
+    #[test]
+    fn long_notes_count_with_or_without_a_colon_after_their_end() {
+        let calculate = |sample: &str| {
+            let map = format!(
+                "osu file format v14\r\n[General]\r\nMode: 3\r\n[Difficulty]\r\nCircleSize: 4\r\n[TimingPoints]\r\n0,500,4,1,0,100,1,0\r\n[HitObjects]\r\n64,192,1000,128,0,1400{sample}\r\n192,192,1200,128,0,1600{sample}\r\n320,192,1700,1,0,0:0:0:0:\r\n"
+            );
+            let result = LegacyRosuEngine
+                .calculate(map.as_bytes(), &LegacyPerformanceRequest::default())
+                .unwrap();
+            assert_eq!(result.difficulty.n_hold_notes, Some(2), "{sample:?}");
+            (result.pp, result.difficulty.stars)
+        };
+        let expected = calculate(":0:0:0:0:");
+        for sample in [",0:0:0:0:", ",", "", ",x"] {
+            assert_eq!(calculate(sample), expected, "{sample:?}");
+        }
+    }
+
+    #[test]
+    fn maps_without_such_long_notes_are_not_copied() {
+        let map = with_hold_separators(MAP);
+        assert!(matches!(map, std::borrow::Cow::Borrowed(_)));
+    }
+
     #[test]
     fn legacy_builder_maps_the_complete_request() {
         let result = LegacyRosuEngine

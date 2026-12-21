@@ -273,7 +273,7 @@ from, which this section traces.
 | `src/beatmap.rs`, `src/beatmap/random.rs`, `src/mods.rs` | Translations of osu! mod transforms, rosu-mods decoding and a .NET seeded generator | osu! `ModDifficultyAdjust.cs`, `ManiaMod{Mirror,HoldOff,Invert,Random}.cs`, `TaikoMod{SimplifiedRhythm,Random}.cs`, `OsuModRandom.cs`, `OsuHitObjectGenerationUtils.cs`; rosu-mods 0.4.0; dotnet/runtime `Random.CompatImpl.cs:256–365` (also ported by rosu-pp `src/util/random/csharp.rs`) | **The missing dotnet/runtime MIT notice was added** |
 | `src/hit_windows.rs` | Prescribed osu! window constants plus API shape | osu! `OsuHitWindows.cs:12–43`, `TaikoHitWindows.cs:12–37`, `ManiaHitWindows.cs:12–17,129–159`, `HitWindows.cs:21,111–117`, `CatchHitObject.cs:184` | Catch comment corrected (the empty windows come from `CatchHitObject`, not `DrawableCatchRuleset`); scope recorded as `Mixed` with the per-judgement Catch `None` contract |
 | `src/difficulty.rs` | Glue over the rosu-pp gradual core | rosu-pp `src/any/difficulty` | None |
-| `rosu-pp-api/src` | MIT fork forward-ported to osu!, plus two vosu compatibility additions: per-source gradual stepping in each mode's `difficulty/gradual.rs`, and a fixed 400 ms / 0.15 strain-graph projection in `osu/difficulty/skills/{aim,speed,reading}.rs` | rosu-pp `27a67242`; osu! `osu.Game/Rulesets/Difficulty/Skills/StrainSkill.cs:26–60,86–109` and `osu.Game.Rulesets.Osu/Difficulty/Skills/Flashlight.cs:31–33` | Additions disclosed in the notice; their observable values recorded as compatibility specifications |
+| `rosu-pp-api/src` | MIT fork forward-ported to osu!, plus three vosu compatibility additions: hit-object field leniency in `model/beatmap/decode.rs` (below), per-source gradual stepping in each mode's `difficulty/gradual.rs`, and a fixed 400 ms / 0.15 strain-graph projection in `osu/difficulty/skills/{aim,speed,reading}.rs` | rosu-pp `27a67242`; osu! `osu.Game/Rulesets/Difficulty/Skills/StrainSkill.cs:26–60,86–109` and `osu.Game.Rulesets.Osu/Difficulty/Skills/Flashlight.cs:31–33` | Additions disclosed in the notice; their observable values recorded as compatibility specifications |
 | `rosu-map-api/src` | MIT fork with osu-framework-aligned geometry | rosu-map `333dd2be`; osu-framework `a0b031e7` | Notice wording only (no clean-room claim) |
 
 **No calculation implementation was changed in this review.** The table
@@ -382,6 +382,17 @@ forward-ported osu! semantics recorded in
 The `fast.*` entries in [SOURCE_PORTS](../crates/vosu-pp/src/source_map.rs)
 map the production modules to the source paths. This attribution is separate
 from the historical wrapper audit and does not change its conclusions.
+
+**Local change to the hit-object decoder (2026-12-21).** rosu-pp drops a long
+note whose end time has no `:` after it (`end,sample`, as O2Jam conversions
+write it), a type or sound number with surrounding whitespace, and a slider
+whose sample info has a malformed value after the two banks. osu! keeps all
+three (`ConvertHitObjectParser.cs` at the pinned osu! revision). The fork's
+`rosu-pp-api/src/model/beatmap/decode.rs` and `src/beatmap/parse.rs` were
+changed together to match. rosu-pp still drops the long notes on its `main`
+branch, so keep this change when the fork is next updated. The expected values
+in `src/beatmap/parse_tests.rs` were recorded from osu!'s own
+`ppy.osu.Game.Rulesets.Mania` 2026.702.1 package.
 
 The pinned Rust forks are the direct oracle for the new implementations.
 [ADR 0027](decisions/0027-fast-calculator-reference-oracle.md) requires changes

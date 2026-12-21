@@ -18,6 +18,87 @@ fn compare_decode(bytes: &[u8]) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// Whether osu! keeps each line, recorded from `ppy.osu.Game.Rulesets.Mania` 2026.702.1, the
+/// first release after the pinned revision.
+#[test]
+fn hit_object_lines_are_kept_exactly_when_osu_keeps_them() {
+    for (line, kept) in [
+        ("64,192,200,128,0,400", true),
+        ("64,192,200,128,0", true),
+        ("64,192,200,128,0,", true),
+        ("64,192,200,128,0,400,", true),
+        ("64,192,200,128,0,400,0:0:0:0:", true),
+        ("64,192,200,128,0,400,x", true),
+        ("64,192,200,128,0, 400", true),
+        ("64,192,200,128,0,4e2", true),
+        ("64,192,200,128,0,100", true),
+        ("64,192,200,128,0,400:", true),
+        ("64,192,200,128,0,400:0:0:0:0:x.wav", true),
+        ("64,192,200,128,0,400::", false),
+        ("64,192,200,128,0,400:x", false),
+        ("64,192,200,128,0,400:0:0:x", false),
+        ("64,192,200,128,0,x", false),
+        ("64,192,200,128,0,:0:0:0:0:", false),
+        ("64,192,200,128 ,0,400:0:0:0:0:", true),
+        ("64,192,200, 128,0,400:0:0:0:0:", true),
+        ("64,192,200,128,0 ,400:0:0:0:0:", true),
+        ("64,192,200,128,,400:0:0:0:0:", false),
+        ("64,192,200,1,0", true),
+        ("64,192,200,1,0,0:0:x", false),
+        ("256,192,200,8,0,400,0:x", false),
+        ("256,192,200,8,0,400,", true),
+        ("100,100,200,2,0,L|200:100,1,70,2|0,0:0|0:0,0:0:x:0:", true),
+        ("100,100,200,2,0,L|200:100,1,70,2|0,0:0|0:0,x", false),
+        ("100,100,200,2,0,L|200:100,1,70,2|0,0:0|0:0,0:0", true),
+    ] {
+        let mode = if line.starts_with("64,") { 3 } else { 0 };
+        let map = format!(
+            "osu file format v14\n[General]\nMode: {mode}\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n{line}\n64,192,5000,1,0,0:0:0:0:\n"
+        );
+        let decoded = parse_beatmap_fast(map.as_bytes()).unwrap();
+        assert_eq!(decoded.hit_objects.len() == 2, kept, "{line:?}");
+        compare_decode(map.as_bytes()).unwrap();
+    }
+}
+
+/// Stars and pp of a perfect score from the same osu! release, whose long notes all use the
+/// `end,sample` form of O2Jam conversions.
+#[test]
+fn long_notes_without_a_colon_match_osu_difficulty_and_performance() {
+    let chart = |separator: char| {
+        let mut map = String::from(
+            "osu file format v14\n[General]\nMode: 3\n[Difficulty]\nHPDrainRate:8\nCircleSize:7\nOverallDifficulty:8\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n[TimingPoints]\n0,300,4,1,0,100,1,0\n[HitObjects]\n",
+        );
+        for index in 0..120 {
+            let time = 1_000 + index * 75;
+            let x = [36, 109, 182, 255, 328, 402, 475][index * 3 % 7];
+            map += &if index % 3 == 0 {
+                format!("{x},192,{time},1,0,0:0:0:0:\n")
+            } else {
+                let end = time + 190 + index % 4 * 60;
+                format!("{x},192,{time},128,0,{end}{separator}0:0:0:0:\n")
+            };
+        }
+        map + "36,192,12000,1,0,0:0:0:0:\n"
+    };
+    for separator in [',', ':'] {
+        let map = chart(separator);
+        compare_decode(map.as_bytes()).unwrap();
+        let engine = crate::LiveLazerEngine;
+        let map = engine.parse(map.as_bytes()).unwrap();
+        let config = crate::DifficultyConfig::default();
+        let difficulty = engine.difficulty_data(&map, &config).unwrap();
+        assert!((difficulty.stars - 3.874_865_884_555_615).abs() < 1e-9);
+        let score = engine
+            .create_score_from_attrs(&map, &difficulty, 1.0)
+            .unwrap();
+        let performance = engine
+            .performance_data_from_attrs(&map, &config, &difficulty, score)
+            .unwrap();
+        assert!((performance.pp - 146.323_572_466_715_8).abs() < 1e-6);
+    }
+}
+
 #[test]
 fn malformed_legacy_and_unicode_charts_match_pinned_decoder() {
     let raw = "osu file format v14\r\n[General]\r\nMode:0\r\n[Metadata]\r\nTitle:Käfer\r\n[Difficulty]\r\nStackLeniency:-0\r\nOverallDifficulty:8e0\r\n[TimingPoints]\r\n-0,500,4,1,0,100,1,0\r\n200,NaN,4,1,0,100,0,0\r\n[HitObjects]\r\n256,192,100,2,0,B|300:192|L|400:192|420:xxx,1,100\r\n128,192,200,2,0,B|160:128|240:192,1,100\r\n-0,192,300,1,0\r\n1e300,192,400,1,0\r\n32,192,1e300,1,0\r\n32,192,500,2,0,B|1e200:32,999999999,1e200\r\n";
