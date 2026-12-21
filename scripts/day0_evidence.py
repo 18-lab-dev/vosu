@@ -42,15 +42,17 @@ CATALOG_FILES = frozenset({"catalog-v2.json", "catalog.json"})
 SUPERVISOR_PLUGIN_ID = "vosu.vosulay"
 SUPERVISOR_ALLOWED_REPOS = frozenset({"18-lab-dev/vosulay", "18-lab-dev/vosu"})
 TOOLS_OWNER_REPO = "18-lab-dev/vosu-tools"
-REQUIRED_TOOL_PLUGINS = (
-    "vosu.tools.lazer-library",
-    "vosu.tools.map-analysis",
-    "vosu.tools.server-pp",
-    "vosu.tools.practice",
-    "vosu.tools.replay-renderer",
-    "vosu.tools.skin-studio",
-    "vosu.tools.downloader",
-)
+# Every package of that repository with native code, and its kind: plugins that
+# others use, and tools with their own private backend (ADR 0029).
+REQUIRED_NATIVE_PACKAGES = {
+    "vosu.tools.lazer-library": "plugin",
+    "vosu.tools.map-analysis": "plugin",
+    "server-pp-v2": "tool",
+    "practice-v2": "tool",
+    "replay-renderer-v2": "tool",
+    "skin-studio-v2": "tool",
+    "downloader-v2": "tool",
+}
 
 
 def is_nonempty_str(value: Any) -> bool:
@@ -182,6 +184,14 @@ def _validate_ecosystem_receipts(
                     continue
                 if _chk(is_nonempty_str(pkg.get("id")), f"{p_ctx}.id required", errors):
                     package_ids.add(pkg["id"])
+                    # A web-only build of a tool proves nothing about its backend.
+                    native_kind = REQUIRED_NATIVE_PACKAGES.get(pkg["id"])
+                    receipt_ok &= _chk(
+                        native_kind is None
+                        or (pkg.get("kind") == native_kind and _in_str_set(pkg.get("target"), NATIVE_TARGETS)),
+                        f"{p_ctx}: {pkg['id']} must be a {native_kind} package for a native target",
+                        errors,
+                    )
                 else:
                     receipt_ok = False
                 receipt_ok &= _chk(_in_str_set(pkg.get("kind"), PACKAGE_KINDS), f"{p_ctx}.kind invalid", errors)
@@ -255,12 +265,12 @@ def _validate_ecosystem_receipts(
         receipt_ok &= _chk(r.get("result") == "pass", f"{ctx}.result must be 'pass', got {r.get('result')!r}", errors)
         receipt_ok &= _chk(is_rfc3339(r.get("started_at")) and is_rfc3339(r.get("finished_at")), f"{ctx} timestamps must be RFC 3339", errors)
 
-        # Bind official plugins to their owning repository.
-        tools = package_ids & set(REQUIRED_TOOL_PLUGINS)
+        # Bind official native packages to their owning repository.
+        tools = package_ids & REQUIRED_NATIVE_PACKAGES.keys()
         if tools:
             receipt_ok &= _chk(
                 repo == TOOLS_OWNER_REPO,
-                f"{ctx}: official tool plugins {sorted(tools)} must come from {TOOLS_OWNER_REPO}, got {repo!r}",
+                f"{ctx}: official native packages {sorted(tools)} must come from {TOOLS_OWNER_REPO}, got {repo!r}",
                 errors,
             )
         if SUPERVISOR_PLUGIN_ID in package_ids:
@@ -277,7 +287,7 @@ def _validate_ecosystem_receipts(
             if SUPERVISOR_PLUGIN_ID in package_ids:
                 if _chk(is_fixture, f"{ctx}: A8.6 requires {SUPERVISOR_PLUGIN_ID} own-ci-process child='fixture:<id>'", errors) and passed_native and runtime == "process":
                     supervisor_process_targets.add(target)
-            if tools and _chk(child == "production", f"{ctx}: official plugin own-ci-process requires child='production'", errors) and passed_native and runtime == "process":
+            if tools and _chk(child == "production", f"{ctx}: official package own-ci-process requires child='production'", errors) and passed_native and runtime == "process":
                 tool_process_coverage.update((pid, target) for pid in tools)
 
         if kind == "native-sandbox":
@@ -292,7 +302,7 @@ def _validate_ecosystem_receipts(
     for target in NATIVE_TARGETS:
         _chk(target in supervisor_process_targets, f"A8.6 incomplete: missing {SUPERVISOR_PLUGIN_ID} own-ci-process (fixture) for {target}", errors)
         _chk(target in supervisor_sandbox_targets, f"A8.6 incomplete: missing {SUPERVISOR_PLUGIN_ID} native-sandbox (in-process production) for {target}", errors)
-        for pid in REQUIRED_TOOL_PLUGINS:
+        for pid in REQUIRED_NATIVE_PACKAGES:
             _chk((pid, target) in tool_process_coverage, f"missing own-ci-process receipt for {pid} on {target}", errors)
 
 

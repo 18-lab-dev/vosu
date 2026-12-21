@@ -120,7 +120,7 @@ def _make_receipt(
         "packages": [
             {
                 "id": pid,
-                "kind": "plugin",
+                "kind": day0.REQUIRED_NATIVE_PACKAGES.get(pid, "plugin"),
                 "version": "1.0.0",
                 "target": target,
                 "file": f"{pid}-{target}.zip",
@@ -176,7 +176,7 @@ def _valid_manifest(ledger_result: day0.LedgerCheckResult | None = None) -> dict
                 target=target,
                 runtime="process",
                 child="production",
-                package_ids=list(day0.REQUIRED_TOOL_PLUGINS),
+                package_ids=list(day0.REQUIRED_NATIVE_PACKAGES),
             )
         )
         receipts.append(
@@ -663,6 +663,15 @@ class EvidenceManifestTests(unittest.TestCase):
                 r["commit"] = CANDIDATE_COMMIT
                 break
         self.assertEqual(self._validate(m_vosu_sup), ())
+
+    def test_a_tool_with_a_backend_needs_native_evidence_for_the_merged_package(self):
+        for change in ({"target": "any"}, {"kind": "plugin"}, {"id": "vosu.tools.server-pp", "kind": "plugin"}):
+            with self.subTest(change=change):
+                m = _valid_manifest(self.ledger)
+                receipt = next(r for r in m["ecosystem_receipts"] if r["repository"] == "18-lab-dev/vosu-tools")
+                next(p for p in receipt["packages"] if p["id"] == "server-pp-v2").update(change)
+                missing = f"missing own-ci-process receipt for server-pp-v2 on {receipt['target']}"
+                self.assertIn(missing, self._validate(m))
 
     def test_unhashable_json_values_return_errors_never_typeerror(self):
         base = _valid_manifest(self.ledger)

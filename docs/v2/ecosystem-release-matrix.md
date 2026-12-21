@@ -482,7 +482,10 @@ A receipt is rejected when any of these holds:
 - a `fixture:` child is offered as production CEF evidence, or the reverse
   (A8.6);
 - a process smoke is inferred from an asset's existence;
-- `runtime` differs from what actually ran.
+- `runtime` differs from what actually ran;
+- one of vosu-tools' plugins, or of its tools with a
+  [backend](tool-backends.md), is listed with another `kind` or with target
+  `any`.
 
 M8 E0/G0 consume these receipts inside its candidate evidence manifest
 (A8.4); it may wrap them but does not reinterpret their fields.

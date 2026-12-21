@@ -2652,7 +2652,7 @@ performance receipt to the exact release candidate:
     ]
   },
   "ecosystem_receipts": [
-    "Verbatim format-1 ecosystem receipt objects from docs/v2/ecosystem-release-matrix.md §9 (never reinterpreted): own-ci-process receipts for every official plugin on each supported native target against the latest adopted host alpha, plus separate Linux and Windows native-sandbox in-process receipts for vosu.vosulay (A8.6)."
+    "Verbatim format-1 ecosystem receipt objects from docs/v2/ecosystem-release-matrix.md §9 (never reinterpreted): own-ci-process receipts for every official plugin and every official tool with a backend on each supported native target against the latest adopted host alpha, plus separate Linux and Windows native-sandbox in-process receipts for vosu.vosulay (A8.6)."
   ],
   "m4b_parity": {
     "source_pin": "<40-hex Cargo upstream pin>",
@@ -2790,9 +2790,15 @@ distinct, non-interchangeable receipts on both Linux and Windows:
 
 Neither receipt substitutes for the other. Linux `no_new_privs` and generic
 plugin-host seccomp are never weakened for CEF, and setuid `chrome-sandbox` is
-never attempted under generic `no_new_privs`. Every other official plugin (all
-seven `vosu.tools.*` plugins) retains real `runtime = "process"` own-CI
-execution of its actual production functionality.
+never attempted under generic `no_new_privs`. Every other official package with
+native code retains real `runtime = "process"` own-CI execution of its actual
+production functionality. Since [ADR 0029](../decisions/0029-tool-backends.md)
+these are two plugins, `vosu.tools.lazer-library` and
+`vosu.tools.map-analysis`, and five tools with a private backend:
+`server-pp-v2`, `practice-v2`, `replay-renderer-v2`, `skin-studio-v2` and
+`downloader-v2`. The gate refuses a receipt that lists one of the seven with
+another `kind` or with target `any`: a web-only build proves nothing about the
+backend.
 
 ### M8 migration and release counterexample inventory
 
