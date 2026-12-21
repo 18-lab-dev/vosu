@@ -26,29 +26,37 @@ const EXPECTED: [[&str; 4]; 2] = [
     [
         "6a22863073aa2b6fc815ff0bb3c4dbba5df3b7ffdcde203916967f228394bb47",
         "0e426f6ca741e5c8e1210f24268aa5953659ea72d2790f098ec8e1430c34781a",
-        "98d9cc3ca3cfdb8707a9c20e3d7997a40fc1886fa07294ba19659afcb7d46308",
-        "46a1220b1a9e770453b18f02a91d0750281fb3eccd2fbff17f325d61a6acc826",
+        "c061c604318c887edf9512a4ef63fd7df38b2e278d537e456a7d10022a50d0fd",
+        "6698b03fb436e35e5dc68637c729e0a45dcd6fb22330b7f7dbd0fde1b0248072",
     ],
     [
         "15d2809aa49649e0512f7bc0810cf4adc8877947fe6bebb10b99a7a440282bb0",
         "be3c80e0d9d3b7d3d8a33e7d324edb233be0d06a450913452a3de028a9785dad",
-        "2ed04819e92d36cc59d637ddbc11d5d0851e2df21775a106542811a84f800062",
-        "dc3cb45747e66e209d57ec6af94a22cefb4da37ec70f3fa10ac84f8dd4619052",
+        "3c5cea7e2d78d881e7330c112a015b3409f791a9ee154a37305da1762613e395",
+        "b7c2a326a3af49e81a7862723a75b7c37857209339e1dbb0bb4ecd3965a0aed9",
     ],
 ];
 
 fn frozen_trace(corpus: Corpus, index: usize, rows: &[String], root: &Path) {
     // Canonicalize only the scratch directory, not the calculated map identity
     // or relative path. Both occur in the published calculation metadata.
-    let root = format!("{root:?}");
-    let absolute = root.strip_prefix('"').unwrap().strip_suffix('"').unwrap();
+    let quoted = format!("{root:?}");
+    let absolute = quoted.strip_prefix('"').unwrap().strip_suffix('"').unwrap();
     let hash = |rows: &[String]| {
         let joined = rows.join("\n");
         if absolute.is_empty() {
-            opt_corpus::digest(joined.as_bytes())
-        } else {
-            opt_corpus::digest(joined.replace(absolute, "<fixture-root>").as_bytes())
+            return opt_corpus::digest(joined.as_bytes());
         }
+        // A lazer client's game folder is the parent of its files store, here the parent of
+        // the scratch directory.
+        let parent = |folder: &Path| format!("game_folder: {folder:?}");
+        let joined = joined
+            .replace(
+                &parent(root.parent().unwrap()),
+                &parent(Path::new("<fixture-parent>")),
+            )
+            .replace(absolute, "<fixture-root>");
+        opt_corpus::digest(joined.as_bytes())
     };
     let actual = hash(rows);
     eprintln!(
