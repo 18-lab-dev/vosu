@@ -503,6 +503,10 @@ impl FastReading {
             }
         }
         scratch.sort_unstable_by(|a, b| b.total_cmp(a));
+        // The reduction scales the first note to zero, and a zero carries no weight.
+        while scratch.last() == Some(&0.0) {
+            scratch.pop();
+        }
         let (diff_val, weight_sum) = READING_WEIGHT_TABLE.fold_sorted(scratch, 1.0);
 
         let top_notes = if self.object_difficulties.is_empty() || weight_sum == 0.0 {

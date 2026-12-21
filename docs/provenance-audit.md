@@ -417,7 +417,9 @@ under every mod, as `OsuDifficultyCalculator.cs` does with
 ones. The recorded C# vectors contain no Hard Rock or Easy, and the differential
 tests gave both engines the same doubled values. The vectors in
 `crates/vosu-pp/tests/osu_mod_vectors.tsv` were recorded from osu!'s 2026.702.1
-packages.
+packages. They also showed that `reading.rs` gave a weight to the first note,
+which the start-of-map reduction scales to zero; osu!'s `HarmonicSkill.cs`
+leaves zeros out, and both engines now do.
 
 The pinned Rust forks are the direct oracle for the new implementations.
 [ADR 0027](decisions/0027-fast-calculator-reference-oracle.md) requires changes
