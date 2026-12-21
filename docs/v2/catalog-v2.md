@@ -2071,13 +2071,16 @@ M8's one-time configuration migration removes exactly `ENABLE_KEY_OVERLAY`,
 unrelated unknown keys.
 
 **Service tools and cross-kind transfer (AF.2, approved 2026-11-24).** A
-1.x official tool with a service becomes a `kind = "plugin"` provider plus,
-where it has a UI, a same-kind `kind = "tool"` successor with a new id
-(`<old-id>-v2`, `vosulay-editor`). `replaces` never names the package's own
-id or an id of another kind, so it cannot carry service data or native
-settings to a plugin. The web successor carries the old tool's trust and
-enabled state. The closed AF.2 map copies presentation settings to the web
-tool and durable data, native settings and write-only passwords to the plugin.
+1.x official tool with a service becomes a `kind = "tool"` successor with a new
+id (`<old-id>-v2`, `vosulay-editor`). Its native code is either the tool's own
+[backend](tool-backends.md) (server-pp, downloader, practice, replay-renderer
+and skin-studio, since 2026-12-21) or a separate `kind = "plugin"` provider.
+`replaces` never names the package's own id or an id of another kind, so it
+cannot carry service data or native settings. The successor carries the old
+tool's trust and enabled state. The closed AF.2 map copies presentation settings
+to the tool's page, and durable data, native settings and write-only passwords
+to the tool's backend or to the plugin. A backend's data gets its owner, the
+official source, before the first file or setting.
 Core runs the map after the target's first successful catalog commit but
 before the target's first start, on both install handoff and startup recovery.
 An AF.2 collision is reported without blocking start. `lazer-library` has no
