@@ -58,12 +58,12 @@ impl ToolRegistry {
 
     pub(crate) fn visit_dashboard_packages(
         &self,
-        mut visit: impl FnMut(&vosu_plugin_api::manifest::SharedManifest),
+        mut visit: impl FnMut(&vosu_plugin_api::manifest::ToolManifest),
     ) {
         let entries = self.entries.lock().values().cloned().collect::<Vec<_>>();
         for entry in entries {
             if let Some(manifest) = entry.manifest.as_ref() {
-                visit(&manifest.tool.shared);
+                visit(&manifest.tool);
             }
         }
     }
@@ -73,12 +73,15 @@ impl ToolRegistry {
         let dependencies = entry
             .manifest
             .as_ref()
-            .map(|manifest| {
-                let tool = &manifest.tool.shared;
-                index.resolve(None, &tool.requires, &tool.optional)
-            })
+            .map(|manifest| index.resolve_tool(&manifest.tool))
             .unwrap_or_default();
         view["dependencies"] = json!(dependencies);
+        if self.local_official_replacement(&entry.id)
+            && entry.source != "dev"
+            && let Ok(Some(question)) = self.local_data_question(&entry.id)
+        {
+            view["local_build_data"] = json!(question);
+        }
         view
     }
 
@@ -183,8 +186,12 @@ impl ToolRegistry {
             "ui_url": entry.manifest.as_ref().map(|_| format!("{overlay}/tools/{}/", entry.id)),
             "requires": requires,
             "optional": optional,
-            "has_settings": entry.settings.is_some(),
+            "has_settings": entry.settings.is_some() || self.backend_has_settings(entry),
+            "backend": self.backend_view(entry),
         });
+        if self.replaced_by_local_build(entry) {
+            view["local_build"] = true.into();
+        }
         if entry.inactive_fixture || entry.source == "official-fixture" {
             view["fixture"] = true.into();
         }

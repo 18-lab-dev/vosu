@@ -19,11 +19,9 @@ use crate::catalog::install::RuntimeHandoff;
 use crate::plugin::approval::RevokedApprovals;
 use crate::plugin::process::control::StartupStage;
 use crate::runtime::imports::ImportError;
-
-/// The hidden sibling a replaced package waits in until its successor
-/// starts. Discovery skips dot-names; [`recover_replaced_packages`] settles
-/// one a crash left behind.
-const REPLACED_PREFIX: &str = ".replaced-";
+use crate::runtime::package_swap::{
+    self, REPLACED_PREFIX, backup_path, discard, restore, settle_interrupted, take_back,
+};
 
 /// What an import replaces a plugin with.
 pub(in crate::runtime) enum Candidate {
@@ -43,86 +41,24 @@ pub(in crate::runtime) struct Replacement {
     pub restart_required: bool,
 }
 
-/// Settles replacements a crash interrupted: a package whose successor was
-/// never published is restored, and one whose successor was published is
-/// removed.
+/// Settles replacements a crash interrupted.
 pub(crate) fn recover_replaced_packages(root: &Path) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(id) = name
-            .to_str()
-            .and_then(|name| name.strip_prefix(REPLACED_PREFIX))
-            .filter(|id| !id.is_empty() && !id.starts_with('.'))
-        else {
-            continue;
-        };
-        let backup = entry.path();
-        let target = root.join(id);
-        let settled = match target.symlink_metadata() {
-            Ok(_) => std::fs::remove_dir_all(&backup),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                vosu_net::streaming::rename_directory_no_replace(&backup, &target)
-            }
-            Err(error) => Err(error),
-        };
-        if let Err(error) = settled {
-            tracing::warn!(path = %backup.display(), %error, "could not settle an interrupted plugin replacement");
-        }
-    }
-}
-
-fn backup_path(destination: &Path) -> io::Result<PathBuf> {
-    let name = destination
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "package folder name"))?;
-    Ok(destination.with_file_name(format!("{REPLACED_PREFIX}{name}")))
+    settle_interrupted(root, REPLACED_PREFIX, |_| Ok(()));
 }
 
 /// Publishes `source` at `destination`, moving an existing package to its
 /// backup first, and returns that backup.
 fn publish(source: &Path, destination: &Path, exists: bool) -> io::Result<Option<PathBuf>> {
-    use vosu_net::streaming::rename_directory_no_replace;
-    if !exists {
-        rename_directory_no_replace(source, destination)?;
-        return Ok(None);
-    }
-    let backup = backup_path(destination)?;
-    match std::fs::remove_dir_all(&backup) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    rename_directory_no_replace(destination, &backup)?;
-    if let Err(error) = rename_directory_no_replace(source, destination) {
-        if let Err(restore) = rename_directory_no_replace(&backup, destination) {
+    let backup = exists
+        .then(|| backup_path(destination, REPLACED_PREFIX))
+        .transpose()?;
+    if let Err(error) = package_swap::publish(source, destination, backup.as_deref(), || Ok(())) {
+        if let Err(restore) = take_back(destination, backup.as_deref()) {
             tracing::warn!(%restore, "could not restore the replaced plugin folder");
         }
         return Err(error);
     }
-    Ok(Some(backup))
-}
-
-/// Puts the replaced package back at `destination`.
-fn restore(destination: &Path, backup: Option<&Path>) -> io::Result<()> {
-    match std::fs::remove_dir_all(destination) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    match backup {
-        Some(backup) => vosu_net::streaming::rename_directory_no_replace(backup, destination),
-        None => Ok(()),
-    }
-}
-
-fn discard(backup: Option<PathBuf>) {
-    if let Some(backup) = backup
-        && let Err(error) = std::fs::remove_dir_all(&backup)
-    {
-        tracing::warn!(path = %backup.display(), %error, "could not remove the replaced plugin folder");
-    }
+    Ok(backup)
 }
 
 impl PluginManagement {

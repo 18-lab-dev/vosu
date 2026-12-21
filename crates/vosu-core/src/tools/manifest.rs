@@ -90,13 +90,21 @@ pub(super) struct ToolPackage {
     pub tool: ToolManifest,
     pub requires: Vec<Requirement>,
     pub optional: Vec<Requirement>,
+    /// What the native backend uses, if there is one.
+    pub backend: Option<BackendNeeds>,
     package: PackageManifest,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct BackendNeeds {
+    pub requires: Vec<Requirement>,
+    pub optional: Vec<Requirement>,
 }
 
 impl ToolPackage {
     pub fn parse(text: &str, version: &semver::Version) -> Result<Self, String> {
-        let package =
-            PackageManifest::parse(text).map_err(|error| format_manifest_error(text, &error))?;
+        let package = crate::catalog::install::parse_package(text)
+            .map_err(|error| format_manifest_error(text, &error))?;
         if package
             .host_support(version)
             .map_err(|error| error.to_string())?
@@ -116,6 +124,13 @@ impl ToolPackage {
         Ok(Self {
             requires: requirements(&tool.shared.requires)?,
             optional: requirements(&tool.shared.optional)?,
+            backend: match &tool.backend {
+                Some(backend) => Some(BackendNeeds {
+                    requires: requirements(&backend.requires)?,
+                    optional: requirements(&backend.optional)?,
+                }),
+                None => None,
+            },
             tool: tool.clone(),
             package,
         })

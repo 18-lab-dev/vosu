@@ -8,7 +8,7 @@ use crate::actions::{
 
 use super::{
     Entry, ToolRegistry,
-    capabilities::{EmptyRegistry, InstalledCapabilities},
+    capabilities::{EmptyRegistry, InstalledCapabilities, Requirement},
 };
 
 pub(super) const MAX_LAUNCH_SESSIONS: usize = 1024;
@@ -246,29 +246,23 @@ impl ToolRegistry {
     pub(super) fn blocked_capabilities(&self, entry: &Entry) -> Option<String> {
         let manifest = entry.manifest.as_ref()?;
         let (actions, installed, tool_gen) = self.action_providers_snapshot();
-        if let Some(missing) = manifest
-            .requires
-            .iter()
-            .find(|r| !r.resolved(actions.as_ref(), installed.as_ref()))
+        if let Some(reason) = unmet(&manifest.requires, actions.as_ref(), installed.as_ref()) {
+            return Some(reason);
+        }
+        if let Some(backend) = &manifest.backend
+            && let Some(reason) = unmet(&backend.requires, actions.as_ref(), installed.as_ref())
         {
-            if let Some(reason) = installed.unavailable_reason(&missing.id) {
-                return Some(reason);
-            }
-            let present_version = missing
-                .id
-                .strip_prefix("action:")
-                .and_then(|action| actions.get(action).map(|d| d.version.clone()))
-                .or_else(|| installed.version(&missing.id));
-            return Some(match present_version {
-                Some(version) => format!(
-                    "Requires capability {} {} (provider has {})",
-                    missing.id, missing.raw_version, version
-                ),
-                None => format!("Requires capability {} (provider not running)", missing.id),
-            });
+            return Some(reason);
         }
         self.validate_entry_context(entry, manifest, installed.as_ref(), tool_gen)
             .err()
+    }
+
+    /// What keeps `entry`'s backend from running among the things it requires.
+    pub(super) fn unmet_by_backend(&self, entry: &Entry) -> Option<String> {
+        let backend = entry.manifest.as_ref()?.backend.as_ref()?;
+        let (actions, installed, _) = self.action_providers_snapshot();
+        unmet(&backend.requires, actions.as_ref(), installed.as_ref())
     }
 
     pub(super) fn capability_view(
@@ -276,11 +270,20 @@ impl ToolRegistry {
         entry: &Entry,
     ) -> Option<(serde_json::Value, serde_json::Value)> {
         let manifest = entry.manifest.as_ref()?;
+        Some(self.describe_needs(&manifest.requires, &manifest.optional))
+    }
+
+    /// Presence and provider of one half's `requires` and `optional` lists.
+    pub(super) fn describe_needs(
+        &self,
+        requires: &[Requirement],
+        optional: &[Requirement],
+    ) -> (serde_json::Value, serde_json::Value) {
         let (actions, installed) = {
             let providers = self.action_providers.lock();
             (providers.actions.clone(), providers.capabilities.clone())
         };
-        let describe = |requirements: &[super::capabilities::Requirement]| {
+        let describe = |requirements: &[Requirement]| {
             serde_json::Value::Array(
                 requirements
                     .iter()
@@ -294,8 +297,32 @@ impl ToolRegistry {
                     .collect(),
             )
         };
-        Some((describe(&manifest.requires), describe(&manifest.optional)))
+        (describe(requires), describe(optional))
     }
+}
+
+/// Why the first unresolved requirement is unmet.
+fn unmet(
+    requires: &[Requirement],
+    actions: &dyn ActionRegistry,
+    installed: &dyn InstalledCapabilities,
+) -> Option<String> {
+    let missing = requires.iter().find(|r| !r.resolved(actions, installed))?;
+    if let Some(reason) = installed.unavailable_reason(&missing.id) {
+        return Some(reason);
+    }
+    let present_version = missing
+        .id
+        .strip_prefix("action:")
+        .and_then(|action| actions.get(action).map(|d| d.version.clone()))
+        .or_else(|| installed.version(&missing.id));
+    Some(match present_version {
+        Some(version) => format!(
+            "Requires capability {} {} (provider has {})",
+            missing.id, missing.raw_version, version
+        ),
+        None => format!("Requires capability {} (provider not running)", missing.id),
+    })
 }
 
 impl ToolAuthority for ToolRegistry {

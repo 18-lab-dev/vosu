@@ -162,8 +162,15 @@ impl PluginSettingsService {
         let Some(schema) = schema else {
             return Ok(json!({"schema": [], "values": {}, "secrets": {}}));
         };
-        let stored = valid_overrides(schema, self.storage.load(plugin_id)?);
-        let mut values = schema.merge(&stored)?;
+        Self::redacted_view(schema, self.storage.load(plugin_id)?)
+    }
+
+    /// [`Self::dashboard_view`] of exactly `stored`, whoever saved it.
+    pub fn redacted_view(
+        schema: &SettingsSchema,
+        stored: Map<String, Value>,
+    ) -> Result<Value, SettingsError> {
+        let mut values = schema.merge(&valid_overrides(schema, stored))?;
         let mut secrets = Map::new();
         for key in schema.password_keys() {
             let configured = values

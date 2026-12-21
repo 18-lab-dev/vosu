@@ -35,13 +35,14 @@ pub use policy::{PendingRestart, RevocationReport};
 use super::trust::{CurrentPolicy, Requirement};
 use super::{
     credentials::{CredentialError, CredentialInput},
+    data_owner::DataQuestion,
     forges::{CatalogFetchService, FetchContext},
     game::{GameOfferView, GameOffers, InstalledPlugins, OfferError},
     install::{
         InstallError, InstallExecutor, InstallLayout, InstalledKind, InstalledStore, IntentRequest,
         LoadReport, MigrationHandoff, PackageTransport, PolicySource, RuntimeHandoff,
     },
-    plans::{CatalogOperation, PlanError, PlanRegistry},
+    plans::{CatalogOperation, DataAnswer, PlanError, PlanRegistry},
     sources::{
         CandidateSnapshot, SnapshotError, SourceGeneration, SourceIdentity, SourceInput,
         SourceRecord, SourceStoreError,
@@ -205,8 +206,21 @@ impl RuntimeHandoff for NotifyingHandoff {
     fn resume_process(&self, id: &str) {
         self.inner.resume_process(id);
     }
+    fn revoke_process(&self, id: &str) -> Result<(), String> {
+        self.inner.revoke_process(id)
+    }
     fn forget_process(&self, id: &str) {
         self.inner.forget_process(id);
+    }
+    fn data_question(
+        &self,
+        tool: &str,
+        source: &SourceIdentity,
+    ) -> Result<Option<DataQuestion>, String> {
+        self.inner.data_question(tool, source)
+    }
+    fn answer_data_question(&self, answer: &DataAnswer) -> Result<bool, String> {
+        self.inner.answer_data_question(answer)
     }
     fn rescan_web(&self) -> super::install::HandoffFuture<'_, ()> {
         self.inner.rescan_web()
@@ -334,6 +348,15 @@ impl CatalogRuntime {
             .map_err(CatalogError::from)
     }
 
+    /// What installing `tool` from `source` must ask about older data.
+    pub(crate) fn data_question(
+        &self,
+        tool: &str,
+        source: &SourceIdentity,
+    ) -> Result<Option<DataQuestion>, String> {
+        self.handoff.data_question(tool, source)
+    }
+
     pub(crate) fn process_requirement(
         &self,
         record: &super::install::InstalledRecord,
@@ -428,8 +451,8 @@ impl CatalogRuntime {
             let result = policy::apply(&fetch, installed.as_deref(), &pending, &live, change)
                 .inspect(|report| {
                     for id in &report.stop_process {
-                        let status = match handoff.stop_process(id) {
-                            Ok(_) => super::install::LoadStatus::ApprovalRequired,
+                        let status = match handoff.revoke_process(id) {
+                            Ok(()) => super::install::LoadStatus::ApprovalRequired,
                             Err(error) => super::install::LoadStatus::Failed(error),
                         };
                         if let Some(executor) = &executor {

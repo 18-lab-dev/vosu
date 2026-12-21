@@ -91,6 +91,29 @@ impl RootRemoval {
         .unwrap_or_default()
     }
 
+    /// Blocking. Tools that are gone but whose data or settings are not.
+    fn leftover_tools(handoff: &RootHandoff, installed: &BTreeSet<String>) -> Vec<String> {
+        let unfinished = match &handoff.migration {
+            Some(migration) => migration.unfinished_tools(),
+            None => Some(Vec::new()),
+        };
+        let (Some(tools), Some(unfinished)) = (handoff.tools.get(), unfinished) else {
+            return Vec::new();
+        };
+        let stored = handoff.host.settings().stored_plugins().unwrap_or_default();
+        let backends = stored.iter().filter_map(|id| backend_tool(id));
+        let mut ids = tools.stored_ids();
+        ids.extend(backends.map(str::to_owned));
+        ids.into_iter()
+            .filter(|id| {
+                crate::server::ids::valid_id(id)
+                    && !installed.contains(id)
+                    && !unfinished.contains(id)
+                    && !tools.has_package(id)
+            })
+            .collect()
+    }
+
     /// Blocking. Settings that cannot be read are not offered.
     fn stored_settings(
         handoff: &RootHandoff,
@@ -155,11 +178,15 @@ fn unused_overlay_settings(
 impl RemovalRuntime for RootRemoval {
     fn stop<'a>(&'a self, plan: &'a RemovalPlan) -> HandoffFuture<'a, Result<(), String>> {
         Box::pin(async move {
+            // Consumers first, as the closure orders them.
             let ids: Vec<_> = plan
                 .removals
                 .iter()
-                .filter(|removal| removal.kind == InstalledKind::Plugin)
-                .map(|removal| removal.id.clone())
+                .filter_map(|removal| match removal.kind {
+                    InstalledKind::Plugin => Some(removal.id.clone()),
+                    InstalledKind::Tool => Some(backend_id(&removal.id)),
+                    InstalledKind::Overlay => None,
+                })
                 .collect();
             let handoff = Arc::clone(&self.handoff);
             let suspended = tokio::task::spawn_blocking(move || {
@@ -216,6 +243,12 @@ impl RemovalRuntime for RootRemoval {
                 if removal.kind == InstalledKind::Plugin {
                     self.handoff.remove_process(&removal.id);
                     self.handoff.remove_in_process(&removal.id);
+                }
+                if removal.kind == InstalledKind::Tool
+                    && let Some(tools) = self.handoff.tools.get()
+                    && let Err(error) = tools.forget_removed(&removal.id)
+                {
+                    tracing::warn!(tool = %removal.id, %error, "could not forget the removed tool's trust");
                 }
             }
             let live = self.live();
@@ -323,7 +356,14 @@ impl RemovalRuntime for RootRemoval {
             .into_iter()
             .map(|target| {
                 let paths = self.data_paths(&target);
-                let in_use = target.kind == InstalledKind::Plugin && live.contains(&target.id);
+                let in_use = match target.kind {
+                    InstalledKind::Plugin => live.contains(&target.id),
+                    InstalledKind::Tool => {
+                        let tools = self.handoff.tools.get();
+                        tools.is_some_and(|tools| tools.developed(&target.id))
+                    }
+                    InstalledKind::Overlay => false,
+                };
                 (target, paths, in_use)
             })
             .collect();
@@ -351,15 +391,20 @@ impl RemovalRuntime for RootRemoval {
 
     fn leftovers(&self) -> HandoffFuture<'_, Vec<DataTarget>> {
         let catalog = self.runtime.get().and_then(Weak::upgrade);
-        let installed: BTreeSet<_> = catalog
+        let installed: Vec<_> = catalog
             .as_ref()
             .and_then(|catalog| catalog.installed())
             .map(|store| store.snapshot().records)
             .into_iter()
             .flatten()
-            .filter(|record| record.kind == InstalledKind::Overlay)
-            .map(|record| record.id)
+            .map(|record| (record.kind, record.id))
             .collect();
+        let of_kind = |wanted: InstalledKind| -> BTreeSet<String> {
+            let ids = installed.iter().filter(|(kind, _)| *kind == wanted);
+            ids.map(|(_, id)| id.clone()).collect()
+        };
+        let installed_tools = of_kind(InstalledKind::Tool);
+        let installed = of_kind(InstalledKind::Overlay);
         let known = self.known.get().cloned();
         let live = self.live();
         let handoff = Arc::clone(&self.handoff);
@@ -369,6 +414,7 @@ impl RemovalRuntime for RootRemoval {
                     return Vec::new();
                 };
                 let overlays = Self::leftover_overlays(&handoff, &installed);
+                let tools = Self::leftover_tools(&handoff, &installed_tools);
                 let settings = handoff.host.settings().stored_plugins();
                 let ids: BTreeSet<_> = fs::read_dir(&handoff.plugin_data)
                     .into_iter()
@@ -394,6 +440,7 @@ impl RemovalRuntime for RootRemoval {
                 ids.into_iter()
                     .map(target(InstalledKind::Plugin))
                     .chain(overlays.into_iter().map(target(InstalledKind::Overlay)))
+                    .chain(tools.into_iter().map(target(InstalledKind::Tool)))
                     .collect()
             })
             .await
@@ -467,6 +514,139 @@ mod tests {
         assert_eq!(migration.unfinished_overlays(), Some(Vec::new()));
         fs::write(config.join("migration-v2-journal.json"), "broken").unwrap();
         assert_eq!(migration.unfinished_overlays(), None);
+    }
+
+    #[test]
+    fn an_unfinished_tool_migration_keeps_its_data_and_settings() {
+        use crate::migration::{IntentStatus, load_journal, save_journal};
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        crate::migration::tests_intents::seed_legacy_runtime(
+            &config,
+            &root.path().join("data"),
+            &["downloader"],
+        );
+        let migration = catalog_migration::MigrationRuntime::open(&config, None);
+        let unfinished = || migration.unfinished_tools().unwrap();
+        assert!(unfinished().contains(&"downloader".to_owned()));
+        // Both steps must be done: the replacement and the transfer.
+        let mut journal = load_journal(&config).unwrap().unwrap();
+        let count = journal.pending_intents.len();
+        assert!(count > 1);
+        for done in 0..count {
+            assert!(!unfinished().is_empty(), "{done} of {count} done");
+            journal.pending_intents[done].status = IntentStatus::Completed;
+            save_journal(&config, &mut journal).unwrap();
+        }
+        assert!(unfinished().is_empty());
+        fs::write(config.join("migration-v2-journal.json"), "broken").unwrap();
+        assert_eq!(migration.unfinished_tools(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_tool_leaves_data_and_two_settings_stores_that_go_apart() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        let logger = crate::logging::Logger::new(
+            root.path(),
+            crate::logging::LoggerOptions::default(),
+            Arc::new(crate::logging::StdoutConsole),
+        )
+        .unwrap();
+        let store = Arc::new(plugin::settings::PluginSettingsStore::open(&config));
+        let host = PluginHost::new(
+            logger.clone(),
+            Arc::new(plugin::settings::PluginSettingsService::new(store.clone())),
+            tokio::runtime::Handle::current(),
+        );
+        let data = root.path().join("tool-data");
+        // `present` is still there, but too broken to read.
+        fs::create_dir_all(root.path().join("tools/present")).unwrap();
+        fs::write(root.path().join("tools/present/manifest.toml"), "broken").unwrap();
+        for id in ["gone", "present", ".af2-stage-gone", "Not-An-Id"] {
+            fs::create_dir_all(data.join(id)).unwrap();
+        }
+        let page = config.join("tools/settings");
+        fs::create_dir_all(&page).unwrap();
+        for id in ["gone", "paged", "present"] {
+            fs::write(page.join(format!("{id}.json")), "{}").unwrap();
+        }
+        for id in ["tool.gone", "tool.keyed", "tool.present"] {
+            let values = serde_json::json!({"API_KEY": "sentinel-key"});
+            store.store(id, values.as_object().unwrap()).unwrap();
+        }
+        let version = semver::Version::parse("2.0.0-alpha.3").unwrap();
+        let handoff = Arc::new(RootHandoff::for_test(
+            host.clone(),
+            root.path().join("plugins"),
+            version.clone(),
+        ));
+        let tools = crate::tools::ToolRegistry::new(
+            config.join("tools"),
+            root.path().join("tools"),
+            root.path().join("cache"),
+            crate::tools::ExtraRoots::default(),
+            "http://127.0.0.1:1".into(),
+            None,
+            version,
+        )
+        .await
+        .unwrap();
+        tools.attach_backends(crate::tools::BackendParts {
+            host,
+            approvals: Arc::new(ApprovalStore::open(&config)),
+            catalog: Weak::new(),
+            pool: WorkerPool::new(1, 1),
+            migrating: Box::new(|_, _| false),
+        });
+        let owner = crate::tools::backend_owner::BackendOwner::Local {};
+        tools.backend_owners().set("gone", Some(owner)).unwrap();
+        handoff.attach_tools_for_test(Arc::clone(&tools));
+        let removal = RootRemoval {
+            settings_file: store.path().to_owned(),
+            handoff,
+            runtime: OnceLock::new(),
+            restart: Arc::default(),
+            suspended: parking_lot::Mutex::default(),
+            known: OnceLock::new(),
+        };
+        let _ = removal.known.set(Arc::new(|| Some(BTreeSet::new())));
+        let target = |id: &str| DataTarget {
+            kind: InstalledKind::Tool,
+            id: id.into(),
+        };
+        // No `tool.` settings are offered as a removed plugin's.
+        assert_eq!(
+            removal.leftovers().await,
+            ["gone", "keyed", "paged"].map(target)
+        );
+        let shared = StoredSettings {
+            file: store.path().display().to_string(),
+            values: Some(1),
+        };
+        let own = StoredSettings {
+            file: page.join("gone.json").display().to_string(),
+            values: None,
+        };
+        let stored = removal.stored_data(vec![target("gone")]).await;
+        assert_eq!(stored[0].settings, [own, shared]);
+        assert_eq!(stored[0].paths.len(), 1);
+        assert!(!stored[0].in_use);
+        let owned = || tools.backend_owners().owner("gone").unwrap().is_some();
+        removal
+            .remove_settings(InstalledKind::Tool, "gone")
+            .await
+            .unwrap();
+        assert!(store.load("tool.gone").unwrap().is_empty() && !page.join("gone.json").exists());
+        assert!(data.join("gone").exists() && owned());
+        removal
+            .remove_data(InstalledKind::Tool, "gone")
+            .await
+            .unwrap();
+        assert!(!data.join("gone").exists() && !owned());
+        assert_eq!(removal.leftovers().await, ["keyed", "paged"].map(target));
+        tools.shutdown().await;
+        logger.shutdown().await.unwrap();
     }
 
     #[tokio::test]

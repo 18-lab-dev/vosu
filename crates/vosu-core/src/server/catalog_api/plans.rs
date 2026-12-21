@@ -12,16 +12,18 @@
 //! recomputes all of it from in-memory state only, under P0's gate.
 use super::*;
 use crate::catalog::{
+    data_owner::DataChoice,
     game::PlanInputs,
     install::{InstalledDocument, InstalledKind},
     installed::InstalledGraph,
-    plans::{self, Prerequisites},
+    plans::{self, Confirmation, Prerequisites},
     resolver::{Candidate, Installed, Request, Snapshot},
     sources::{SourceGeneration, SourceIdentity, SourceRecord},
     trust::CurrentPolicy,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use vosu_plugin_api::manifest::PackageKind;
 
 /// One optional provider the user chose from a reviewed plan's offers.
@@ -59,6 +61,9 @@ enum PlanBody {
 struct ConfirmBody {
     #[serde(default)]
     approve: Vec<String>,
+    /// Answers to the plan's data questions, by tool id.
+    #[serde(default)]
+    data: BTreeMap<String, DataChoice>,
 }
 
 /// One coherent, owned input set for a single resolution.
@@ -288,6 +293,7 @@ pub(super) async fn install(inner: &Arc<Inner>, body: &[u8]) -> ApiResult {
         if let Some(id) = migration_id {
             plan = plan.for_migration(id);
         }
+        plan = plan.with_data_questions(|tool, source| runtime.data_question(tool, source));
         runtime.plans().insert(plan).map_err(ApiError::from)
     })
     .await
@@ -295,15 +301,20 @@ pub(super) async fn install(inner: &Arc<Inner>, body: &[u8]) -> ApiResult {
     Ok(json(StatusCode::OK, &view))
 }
 
-/// `POST /api/catalog/plans/<plan_id>/confirm {"approve":[…]}`: one
+/// `POST /api/catalog/plans/<plan_id>/confirm {"approve":[…],"data":{…}}`: one
 /// single-use confirmation; the job runs on I0's executor.
 pub(super) fn confirm(inner: &Arc<Inner>, plan: &str, body: &[u8]) -> ApiResult {
-    let ConfirmBody { approve } = parse(body)?;
+    let ConfirmBody { approve, data } = parse(body)?;
     let runtime = inner.runtime();
     let executor = runtime.executor().ok_or_else(ApiError::disabled)?;
-    let response = runtime
-        .plans()
-        .confirm(plan, &approve, || current(inner), executor.as_ref())?;
+    let confirmation = Confirmation {
+        approve: &approve,
+        data: Some(&data),
+    };
+    let response =
+        runtime
+            .plans()
+            .confirm(plan, confirmation, || current(inner), executor.as_ref())?;
     Ok(json(StatusCode::OK, &response))
 }
 

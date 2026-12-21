@@ -155,13 +155,13 @@ impl PluginManagement {
         }
         if let Some(tools) = self.tools.upgrade() {
             tools.visit_dashboard_packages(|tool| {
-                let resolved = index.resolve(None, &tool.requires, &tool.optional);
+                let resolved = index.resolve_tool(tool);
                 add_usage(
                     &mut reverse,
                     &resolved,
                     PackageKind::Tool,
-                    &tool.id,
-                    &tool.name,
+                    &tool.shared.id,
+                    &tool.shared.name,
                 );
             });
         }

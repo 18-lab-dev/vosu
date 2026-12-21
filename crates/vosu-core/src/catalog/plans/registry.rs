@@ -35,6 +35,8 @@ pub enum PlanError {
     Busy,
     #[error("invalid native approvals")]
     InvalidApprovals,
+    #[error("choose what happens to the data another source left behind")]
+    InvalidDataChoice,
     #[error("plan contains errors or no adds")]
     ErrorPlan,
     #[error("secure randomness unavailable")]
@@ -47,7 +49,7 @@ impl PlanError {
         match self {
             Self::NotFound => 404,
             Self::Stale | Self::Consumed | Self::Busy => 409,
-            Self::InvalidApprovals | Self::ErrorPlan => 400,
+            Self::InvalidApprovals | Self::InvalidDataChoice | Self::ErrorPlan => 400,
             Self::Randomness | Self::Executor => 500,
         }
     }

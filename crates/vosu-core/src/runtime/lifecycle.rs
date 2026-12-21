@@ -282,6 +282,13 @@ impl ProductionRuntime {
         })
         .await
         .map_err(io::Error::other)?;
+        let tools_root = self.paths.data().join("tools");
+        let installed = installed_catalog.clone();
+        tokio::task::spawn_blocking(move || {
+            super::tool_replacement::recover(&tools_root, installed.as_deref());
+        })
+        .await
+        .map_err(io::Error::other)?;
         let (adapters_result, tools_result) = tokio::join!(
             adapters::Adapters::start(
                 bundle,
@@ -350,6 +357,7 @@ impl ProductionRuntime {
         }
         if let Some(catalog) = self.catalog.get_mut() {
             catalog.attach_tools(tools.clone());
+            catalog.attach_backends(&tools, management.approval_store());
             catalog.attach_overlay(Arc::clone(&overlay));
         }
         *self.tools.get_mut() = Some(tools.clone());

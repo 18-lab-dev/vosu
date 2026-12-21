@@ -14,6 +14,15 @@ pub const BACKEND_CHANGED: &str = "backend_changed";
 /// non-portable name, a missing library or an unreadable file.
 pub const BACKEND_UNVERIFIED: &str = "backend_unverified";
 
+/// What the user allowed for one loaded backend.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct BackendConsent {
+    /// An approval of exactly this backend, or a folder grant that covers it.
+    pub approved: bool,
+    /// The development folder is trusted, even if it now asks for more.
+    pub folder: bool,
+}
+
 fn changed(message: &str) -> StartupFailure {
     approval_failure(BACKEND_CHANGED, message)
 }
@@ -88,6 +97,42 @@ impl ApprovalStore {
             .iter()
             .find(|record| record.id == wanted.id);
         approved(record, &wanted)
+    }
+
+    /// What the user allowed for this backend, whether or not its source
+    /// needs it. Reads no backend file.
+    pub(crate) fn backend_consent(
+        &self,
+        package: &ProcessPackage,
+        backend: &BackendPackage,
+    ) -> BackendConsent {
+        let wanted = backend
+            .digests()
+            .approval(backend.tool_id(), backend.origin().clone());
+        let BackendOrigin::Local { path } = backend.origin() else {
+            let recorded = self
+                .installed_authority()
+                .and_then(|installed| installed.backend(backend.tool_id()));
+            return BackendConsent {
+                approved: recorded.is_ok_and(|recorded| recorded.approval == Some(wanted)),
+                folder: false,
+            };
+        };
+        let records = self.lock();
+        let Ok(records) = records.as_ref() else {
+            return BackendConsent::default();
+        };
+        let grant = records
+            .folders
+            .iter()
+            .find(|grant| grant.is_for(&wanted.id, path));
+        BackendConsent {
+            approved: grant.map_or_else(
+                || records.backends.contains(&wanted),
+                |grant| grant.covers(package),
+            ),
+            folder: grant.is_some(),
+        }
     }
 
     /// Persists the approval of one local backend. It replaces whatever this

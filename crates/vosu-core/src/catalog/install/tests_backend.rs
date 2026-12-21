@@ -5,12 +5,14 @@ use super::commit::{FaultPoint, Faults};
 use super::tests::{OFFICIAL, Plaintext, Server, TARGET, prerequisites, record, sha, zip};
 use super::*;
 use crate::catalog::{
+    data_owner::{BackendOwner, DataChoice},
     installed::InstalledGraph,
-    plans::{self, CatalogJob, PinnedPlan, PlanError, PlanRegistry},
+    plans::{self, CatalogJob, Confirmation, PinnedPlan, PlanError, PlanRegistry},
     resolver::{BuiltinProviders, Candidate, Installed, Request, Snapshot},
     sources::SourceRecord,
 };
 use serde_json::json;
+use std::collections::BTreeMap;
 use vosu_plugin_api::{catalog::Catalog, manifest::BackendDigest};
 
 const USER: &str = "acme/tools";
@@ -138,6 +140,10 @@ impl RuntimeHandoff for Host {
     fn forget_process(&self, id: &str) {
         self.note("forget", id);
     }
+    fn answer_data_question(&self, answer: &DataAnswer) -> Result<bool, String> {
+        self.note(&format!("{:?}", answer.choice), &answer.tool);
+        Ok(true)
+    }
     fn rescan_web(&self) -> HandoffFuture<'_, ()> {
         Box::pin(async {})
     }
@@ -229,10 +235,23 @@ impl Fixture {
         plan
     }
     async fn confirm(&self, plan: PinnedPlan, approve: &[&str]) -> Result<CatalogJob, PlanError> {
+        self.confirm_with(plan, approve, None).await
+    }
+    async fn confirm_with(
+        &self,
+        plan: PinnedPlan,
+        approve: &[&str],
+        data: Option<&BTreeMap<String, DataChoice>>,
+    ) -> Result<CatalogJob, PlanError> {
         let registry = PlanRegistry::new();
         let view = registry.insert(plan).unwrap();
         let approve: Vec<String> = approve.iter().map(|id| (*id).to_owned()).collect();
-        let response = registry.confirm(&view.plan_id, &approve, prerequisites, &self.executor)?;
+        let confirmation = Confirmation {
+            approve: &approve,
+            data,
+        };
+        let response =
+            registry.confirm(&view.plan_id, confirmation, prerequisites, &self.executor)?;
         self.executor.wait_idle().await;
         Ok(registry.job(&response.job_id).unwrap())
     }
@@ -428,4 +447,97 @@ async fn a_package_whose_backend_is_not_the_listed_and_reviewed_one_is_refused()
         let tools = std::fs::read_dir(&fixture.store.layout().tools);
         assert_eq!(tools.map_or(0, Iterator::count), 0, "{what}");
     }
+}
+
+#[tokio::test]
+async fn another_origins_data_needs_an_answer_which_only_a_committed_install_applies() {
+    let fixture = Fixture::new(record(USER, false)).await;
+    let first = release("1.0.0", "page", "library");
+    fixture.install(&first).await;
+    fixture.calls();
+    let next = release("1.1.0", "page two", "library");
+    let plan = || {
+        let catalog = next.publish(&fixture.server, Some(next.digest()));
+        fixture.plan(&catalog).with_data_questions(|tool, source| {
+            assert_eq!((tool, source.as_str()), ("meter", USER));
+            Ok(Some(DataQuestion {
+                from: Some(BackendOwner::Local {}),
+                to: BackendOwner::Catalog {
+                    source: source.clone(),
+                },
+                paths: Vec::new(),
+                settings: 2,
+                secrets: true,
+            }))
+        })
+    };
+    let review = serde_json::to_value(plan().view()).unwrap();
+    assert_eq!(
+        review["adds"][0]["backend"]["data_owner"],
+        json!({"from":{"kind":"local"},"to":{"kind":"catalog","source":USER},
+            "paths":[],"settings":2,"secrets":true})
+    );
+    let answers = |ids: &[&str]| -> BTreeMap<String, DataChoice> {
+        let answer = |id: &&str| ((*id).to_owned(), DataChoice::HandOver);
+        ids.iter().map(answer).collect()
+    };
+    for wrong in [
+        answers(&[]),
+        answers(&["other"]),
+        answers(&["meter", "other"]),
+    ] {
+        let refused = fixture.confirm_with(plan(), &[], Some(&wrong)).await;
+        assert_eq!(refused, Err(PlanError::InvalidDataChoice), "{wrong:?}");
+    }
+    let unasked = fixture.plan(&next.publish(&fixture.server, Some(next.digest())));
+    let refused = fixture
+        .confirm_with(unasked, &[], Some(&answers(&["meter"])))
+        .await;
+    assert_eq!(refused, Err(PlanError::InvalidDataChoice));
+
+    fixture.executor.inject(Faults {
+        fail: Some(FaultPoint::DirectoryMoved(0)),
+        ..Faults::default()
+    });
+    let answer = answers(&["meter"]);
+    let job = fixture
+        .confirm_with(plan(), &[], Some(&answer))
+        .await
+        .unwrap();
+    assert_eq!(job.status, "failed");
+    fixture.executor.inject(Faults::default());
+    let job = fixture
+        .confirm_with(plan(), &[], Some(&answer))
+        .await
+        .unwrap();
+    assert_eq!(job.status, "completed", "{:?}", job.error);
+    assert_eq!(
+        fixture.calls(),
+        [
+            "stop tool.meter at \"1.0.0\"",
+            "resume tool.meter at \"1.0.0\"",
+            "stop tool.meter at \"1.0.0\"",
+            "HandOver meter at \"1.1.0\"",
+            "forget tool.meter at \"1.1.0\"",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_local_build_leaves_the_catalog_usable_and_the_catalog_version_can_return() {
+    let fixture = Fixture::new(record(USER, false)).await;
+    let release = release("1.0.0", "page", "library");
+    fixture.install(&release).await;
+    // The local build has its own version and other native code.
+    fixture.store.set_local_build("meter", true).unwrap();
+    let folder = fixture.store.layout().tools.join("meter");
+    let manifest = release.manifest().replace("1.0.0", "9.0.0-local");
+    std::fs::write(folder.join("manifest.toml"), manifest).unwrap();
+    std::fs::write(folder.join(LIBRARY), "local").unwrap();
+    assert!(fixture.record().local_build);
+    // Its native code was approved before, and is again exactly that.
+    assert!(!fixture.install(&release).await);
+    let record = fixture.record();
+    assert!(!record.local_build && record.backend.as_ref().unwrap().is_approved());
+    assert_eq!(fixture.loaded(), record.backend.unwrap().digests());
 }

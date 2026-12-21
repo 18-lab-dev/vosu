@@ -15,10 +15,28 @@ pub(super) fn migrated_source(source: &str) -> Option<&'static str> {
     }
 }
 
+/// The catalog source that vouches for a discovered package. A package without
+/// one is local, whatever record exists beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CatalogOrigin {
+    pub source: SourceIdentity,
+    pub fixture: bool,
+}
+
+pub(super) fn catalog_origin(record: &InstalledRecord) -> Option<CatalogOrigin> {
+    (!record.local_build).then(|| CatalogOrigin {
+        source: record.source.clone(),
+        fixture: record.fixture,
+    })
+}
+
 /// The installed record is evidence; only the current exact source can
 /// activate fixture authority. Do not store the result in tool preferences.
+/// It says nothing about a local build that replaced the recorded files.
 pub(super) fn installed_source(record: &InstalledRecord) -> (&'static str, bool) {
-    if !record.matches_fixture_source() {
+    if record.local_build {
+        ("user", false)
+    } else if !record.matches_fixture_source() {
         ("user", record.fixture)
     } else if record.source.is_official() {
         (
@@ -34,10 +52,10 @@ pub(super) fn installed_source(record: &InstalledRecord) -> (&'static str, bool)
     }
 }
 
-/// Whether the record installed the tool from an official source, so
-/// discovery derives the tool's official trust from it.
+/// Whether the record installed the tool from an official source, also after a
+/// local build replaced it.
 pub(super) fn official_record(record: &InstalledRecord) -> bool {
-    installed_source(record).0 != "user"
+    record.matches_fixture_source() && record.source.is_official()
 }
 
 /// Whether `identity` is currently marked `trusted: true` in the catalog's

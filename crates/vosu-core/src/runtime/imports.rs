@@ -20,9 +20,12 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use vosu_net::{NetworkError, ZipLimits, streaming};
 use vosu_plugin_api::manifest::{HostSupport, PackageKind, PackageManifest, files};
 
-use super::plugin_management::PluginManagement;
+use super::{
+    plugin_management::PluginManagement,
+    tool_replacement::{ToolImport, ToolImporter, ToolReplacement},
+};
 use crate::{
-    catalog::{install::MAX_PACKAGE_ENTRIES, runtime::CatalogRuntime},
+    catalog::{data_owner::DataQuestion, install::MAX_PACKAGE_ENTRIES, runtime::CatalogRuntime},
     config::ConfigStore,
     plugin::{PackageRegistration, PluginHost},
     server::{
@@ -80,11 +83,14 @@ pub(super) struct Imports {
 
 /// The upload's query: its file name, `replace=true` to replace an existing
 /// local package and, in a build with local official builds, `approve=true`
-/// to approve the uploaded plugin's exact digests and run it at once.
+/// to approve the uploaded native code's exact digests and run it at once.
+/// `hand_over=true` also gives a tool's build the data of the version it
+/// replaces.
 struct ImportOptions {
     name: String,
     replace: bool,
     approve: bool,
+    hand_over: bool,
 }
 
 fn options(query: Option<&str>, local_official: bool) -> Result<ImportOptions, ImportError> {
@@ -92,7 +98,7 @@ fn options(query: Option<&str>, local_official: bool) -> Result<ImportOptions, I
         ImportError::invalid(
             "invalid_request",
             if local_official {
-                "Specify filename and optional replace=true and approve=true"
+                "Specify filename and optional replace=true, approve=true and hand_over=true"
             } else {
                 "Specify filename and optional replace=true"
             },
@@ -101,6 +107,7 @@ fn options(query: Option<&str>, local_official: bool) -> Result<ImportOptions, I
     let mut filename = None;
     let mut replace = None;
     let mut approve = None;
+    let mut hand_over = None;
     for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
         match key.as_ref() {
             "filename" if filename.is_none() => filename = Some(value),
@@ -109,6 +116,9 @@ fn options(query: Option<&str>, local_official: bool) -> Result<ImportOptions, I
             }
             "approve" if approve.is_none() && local_official => {
                 approve = Some(value.parse::<bool>().map_err(|_| invalid())?)
+            }
+            "hand_over" if hand_over.is_none() && local_official => {
+                hand_over = Some(value.parse::<bool>().map_err(|_| invalid())?)
             }
             _ => return Err(invalid()),
         }
@@ -126,15 +136,16 @@ fn options(query: Option<&str>, local_official: bool) -> Result<ImportOptions, I
         name: stem.to_owned(),
         replace: replace.unwrap_or(false),
         approve: approve.unwrap_or(false),
+        hand_over: hand_over.unwrap_or(false),
     })
 }
 
 #[derive(Debug)]
-pub(super) struct ImportError(StatusCode, &'static str, String);
+pub(super) struct ImportError(StatusCode, &'static str, String, Option<Box<DataQuestion>>);
 
 impl ImportError {
     fn invalid(code: &'static str, detail: impl Into<String>) -> Self {
-        Self(StatusCode::BAD_REQUEST, code, detail.into())
+        Self(StatusCode::BAD_REQUEST, code, detail.into(), None)
     }
 
     pub(super) fn manifest(detail: impl Into<String>) -> Self {
@@ -142,7 +153,17 @@ impl ImportError {
     }
 
     pub(super) fn conflict(code: &'static str, detail: impl Into<String>) -> Self {
-        Self(StatusCode::CONFLICT, code, detail.into())
+        Self(StatusCode::CONFLICT, code, detail.into(), None)
+    }
+
+    /// A local build would take over data that belongs to another origin.
+    pub(super) fn data_owner(question: DataQuestion) -> Self {
+        Self(
+            StatusCode::CONFLICT,
+            "data_owner",
+            "The tool's saved data belongs to another source; confirm handing it over".into(),
+            Some(Box::new(question)),
+        )
     }
 
     pub(super) fn io(error: io::Error) -> Self {
@@ -155,6 +176,7 @@ impl ImportError {
             StatusCode::SERVICE_UNAVAILABLE,
             "import_unavailable",
             detail.into(),
+            None,
         )
     }
 
@@ -171,6 +193,7 @@ impl ImportError {
             StatusCode::PAYLOAD_TOO_LARGE,
             "package_too_large",
             detail.into(),
+            None,
         )
     }
 }
@@ -180,6 +203,8 @@ struct Imported {
     errors: Vec<String>,
     /// An in-process plugin build was staged and runs from the next start.
     restart_required: bool,
+    /// A published tool, until it is known to work.
+    tool: Option<ToolReplacement>,
 }
 
 impl PackageImportRoutes for Imports {
@@ -197,8 +222,12 @@ impl PackageImportRoutes for Imports {
                     }
                     (StatusCode::OK, payload)
                 }
-                Err(ImportError(status, code, error)) => {
-                    (status, json!({"code": code, "error": error}))
+                Err(ImportError(status, code, error, question)) => {
+                    let mut payload = json!({"code": code, "error": error});
+                    if let Some(question) = question {
+                        payload["data_owner"] = json!(question);
+                    }
+                    (status, payload)
                 }
             };
             let mut response = (
@@ -267,7 +296,7 @@ impl Imports {
                 biased;
                 () = self.shutdown.cancelled() => return Err(ImportError::shutting_down()),
                 result = tokio::time::timeout(UPLOAD_TIMEOUT, spool(file, request.into_body(), limit)) => {
-                    result.map_err(|_| ImportError(StatusCode::REQUEST_TIMEOUT, "upload_timeout", "The ZIP upload timed out".into()))??
+                    result.map_err(|_| ImportError(StatusCode::REQUEST_TIMEOUT, "upload_timeout", "The ZIP upload timed out".into(), None))??
                 }
             };
             let _actions = tokio::select! {
@@ -303,8 +332,8 @@ impl Imports {
             .await
             .map_err(|error| ImportError::io(io::Error::other(error)))??;
             drop(tool_gate);
-            if kind == PackageKind::Tool && !self.shutdown.is_cancelled() {
-                self.tools.rescan_installed().await;
+            if let Some(replacement) = imported.tool.take() {
+                self.tool_importer().finish(replacement).await?;
                 if let Err(error) = self.tools.discover_import(&imported.id) {
                     imported.errors.push(error);
                 }
@@ -313,6 +342,14 @@ impl Imports {
         })?
         .await
         .map_err(|error| ImportError::io(io::Error::other(error)))?
+    }
+
+    fn tool_importer(&self) -> ToolImporter {
+        let catalog = self.catalog.as_ref();
+        ToolImporter {
+            tools: Arc::clone(&self.tools),
+            installed: catalog.and_then(|catalog| catalog.installed().cloned()),
+        }
     }
 
     fn ensure_running(&self) -> Result<(), ImportError> {
@@ -496,18 +533,31 @@ impl Imports {
                 id: id.to_owned(),
                 errors: replacement.errors,
                 restart_required: replacement.restart_required,
+                tool: None,
+            });
+        }
+        if let Some(PackageManifest::Tool(tool)) = &manifest {
+            let replacement = self.tool_importer().publish(ToolImport {
+                tool,
+                source: &source,
+                destination: &destination,
+                exists,
+                replaces_catalog: local_official_tool,
+                approve: options.approve,
+                hand_over: options.hand_over,
+            })?;
+            return Ok(Imported {
+                id: id.to_owned(),
+                errors: Vec::new(),
+                restart_required: false,
+                tool: Some(replacement),
             });
         }
         if options.approve {
             return Err(ImportError::invalid(
                 "invalid_request",
-                "approve=true applies only to plugin imports",
+                "approve=true does not apply to overlays",
             ));
-        }
-        if kind == PackageKind::Tool {
-            self.tools
-                .prepare_import(id, &destination, local_official_tool)
-                .map_err(ImportError::io)?;
         }
         self.ensure_running()?;
         if exists {
@@ -528,6 +578,7 @@ impl Imports {
             id: id.to_owned(),
             errors: Vec::new(),
             restart_required: false,
+            tool: None,
         })
     }
 }
@@ -651,7 +702,7 @@ fn sole_directory(root: &Path) -> io::Result<Option<PathBuf>> {
 fn read_manifest(root: &Path, kind: PackageKind) -> Result<PackageManifest, ImportError> {
     let text = files::read_file(root, "manifest.toml", files::MAX_MANIFEST_BYTES)
         .map_err(|error| ImportError::manifest(error.to_string()))?;
-    let manifest = PackageManifest::parse(&text)
+    let manifest = crate::catalog::install::parse_package(&text)
         .map_err(|error| ImportError::manifest(format_manifest_error(&text, &error)))?;
     if manifest.kind() != kind {
         return Err(ImportError::manifest(format!(
@@ -664,22 +715,6 @@ fn read_manifest(root: &Path, kind: PackageKind) -> Result<PackageManifest, Impo
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_import_with_a_backend_is_refused_by_name() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::write(
-            root.path().join("manifest.toml"),
-            "manifest_version=1\nkind='tool'\nid='meter'\nname='Meter'\nversion='1.0.0'\nhost='>=2.0.0'\n[ui]\nroot='web'\n[backend]\nroot='backend'\nabi_version=1\n[backend.targets.x86_64-unknown-linux-gnu]\nlibrary='l.so'\n",
-        )
-        .unwrap();
-        let error = read_manifest(root.path(), PackageKind::Tool).unwrap_err();
-        assert!(
-            error.detail().contains("manifest.backend-unsupported"),
-            "{}",
-            error.detail()
-        );
-    }
 
     #[tokio::test]
     async fn import_shutdown_waits_for_detached_work_and_refuses_late_imports() {
@@ -699,7 +734,7 @@ mod tests {
         assert!(futures_util::poll!(&mut join).is_pending());
         assert!(matches!(
             imports.spawn(async {}),
-            Err(ImportError(StatusCode::SERVICE_UNAVAILABLE, _, _))
+            Err(ImportError(StatusCode::SERVICE_UNAVAILABLE, _, _, _))
         ));
         release.send(()).unwrap();
         vosu_proptest::bounded!(join);

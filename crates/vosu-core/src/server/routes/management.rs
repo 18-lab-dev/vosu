@@ -24,7 +24,9 @@ pub(super) fn plugin_management_action(method: &Method, path: &str) -> bool {
 }
 
 /// `GET /api/tools`, `GET /api/tools/<id>[/settings]` and
-/// `POST /api/tools/<id>/{enable,disable,trust,launch,settings}` (A7.2);
+/// `POST /api/tools/<id>/{enable,disable,trust,launch,settings}` (A7.2), plus
+/// `backend/{approval,restart,data,logs}` and `settings/backend` of a tool's
+/// native backend;
 /// the deleted service, log, data and autostart routes are 404.
 pub(super) fn tool_management(method: &Method, path: &str) -> bool {
     if path == "/api/tools" {
@@ -44,7 +46,12 @@ pub(super) fn tool_management(method: &Method, path: &str) -> bool {
         && match action {
             None => method == Method::GET,
             Some("settings") => method == Method::GET || method == Method::POST,
-            Some("enable" | "disable" | "trust" | "launch") => method == Method::POST,
+            Some(
+                "enable" | "disable" | "trust" | "launch" | "settings/backend" | "backend/restart"
+                | "backend/data",
+            ) => method == Method::POST,
+            Some("backend/approval") => method == Method::POST || method == Method::DELETE,
+            Some("backend/logs") => method == Method::GET,
             Some(_) => false,
         }
 }

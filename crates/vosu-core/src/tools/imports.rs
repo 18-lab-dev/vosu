@@ -7,6 +7,13 @@ use std::{
 use vosu_plugin_api::manifest::{ToolManifest, files, settings::MAX_SETTINGS_SCHEMA_BYTES};
 
 use super::{PackageKind, ToolRegistry, catalog, settings};
+use crate::plugin::approval::RevokedApprovals;
+
+/// What an import took from the package it replaced.
+pub(crate) struct ClearedImport {
+    trust: Vec<(String, super::Saved)>,
+    approvals: RevokedApprovals,
+}
 
 impl ToolRegistry {
     /// Switches on local official builds of tools (the `local-official-builds`
@@ -22,8 +29,9 @@ impl ToolRegistry {
     }
 
     /// Whether an import of `id` is a local build of a tool installed from an
-    /// official catalog source: it replaces the catalog copy's files in place,
-    /// and the catalog record stays, so trust still comes from that record.
+    /// official catalog source: it replaces the catalog copy's files in place.
+    /// The record stays, so the catalog version can return, but it vouches for
+    /// nothing meanwhile.
     pub(crate) fn local_official_replacement(&self, id: &str) -> bool {
         self.local_official()
             && self.catalog.as_ref().is_some_and(|store| {
@@ -31,6 +39,61 @@ impl ToolRegistry {
                     .map_record(PackageKind::Tool, id, catalog::official_record)
                     .unwrap_or(false)
             })
+    }
+
+    /// Whether a local build has replaced the catalog version of `entry`.
+    pub(super) fn replaced_by_local_build(&self, entry: &super::Entry) -> bool {
+        entry.source != "dev"
+            && self.catalog.as_ref().is_some_and(|store| {
+                store
+                    .map_record(PackageKind::Tool, &entry.id, |record| record.local_build)
+                    .unwrap_or(false)
+            })
+    }
+
+    pub(crate) fn set_trusted(&self, id: &str, trusted: bool) -> io::Result<()> {
+        super::replaces::edit_saved(&self.config, Some(self), |saved| {
+            let changed = saved.get(id).is_some_and(|state| state.trusted) != trusted;
+            if changed {
+                saved.entry(id.to_owned()).or_default().trusted = trusted;
+            }
+            Ok(changed)
+        })
+    }
+
+    /// The package `id` was uninstalled: whoever uses this id or folder next
+    /// is trusted and approved anew.
+    pub(crate) fn forget_removed(&self, id: &str) -> io::Result<()> {
+        self.forget_backend(id);
+        self.revoke_local_approvals(&self.data.join(id))?;
+        self.set_trusted(id, false)
+    }
+
+    /// Tool ids with a data folder or saved page settings. Blocking.
+    pub(crate) fn stored_ids(&self) -> std::collections::BTreeSet<String> {
+        let names = |folder: PathBuf| {
+            std::fs::read_dir(folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| Some((entry.file_type().ok()?, entry.file_name())))
+                .filter_map(|(kind, name)| Some((kind, name.into_string().ok()?)))
+        };
+        let data = self.tool_data("");
+        let folders = names(data).filter_map(|(kind, name)| kind.is_dir().then_some(name));
+        let settings = names(self.config.join("settings")).filter_map(|(kind, name)| {
+            let id = name.strip_suffix(".json")?;
+            kind.is_file().then(|| id.to_owned())
+        });
+        folders.chain(settings).collect()
+    }
+
+    /// Whether a package with this id exists in any state, readable or not.
+    pub(crate) fn has_package(&self, id: &str) -> bool {
+        self.entries
+            .lock()
+            .values()
+            .any(|entry| entry.id == id || entry.root.file_name().is_some_and(|name| name == id))
     }
 
     pub(crate) fn import_root(&self) -> &Path {
@@ -66,16 +129,11 @@ impl ToolRegistry {
         Ok(destination)
     }
 
-    /// Clear trust before the new files become visible to any registry or
-    /// tool-host snapshot, including ones still tied to the old folder. A
-    /// local official build keeps the saved state: its trust comes from the
-    /// catalog record, which stays.
-    pub(crate) fn prepare_import(
-        &self,
-        id: &str,
-        destination: &Path,
-        local_official: bool,
-    ) -> io::Result<()> {
+    /// Takes trust, approvals and sessions away before the new files become
+    /// visible to any registry or tool-host snapshot, including ones still
+    /// tied to the old folder. No import inherits them, whatever catalog
+    /// record exists beside it. Blocking.
+    pub(crate) fn prepare_import(&self, id: &str, destination: &Path) -> io::Result<ClearedImport> {
         let previous: Vec<_> = self
             .entries
             .lock()
@@ -86,8 +144,16 @@ impl ToolRegistry {
             })
             .map(|(key, entry)| (key == &entry.id, Arc::clone(entry)))
             .collect();
-        if !local_official {
-            self.clear_saved_trust(id, &previous)?;
+        let mut cleared = ClearedImport {
+            trust: self.clear_saved_trust(id, &previous)?,
+            approvals: RevokedApprovals::default(),
+        };
+        match self.revoke_local_approvals(destination) {
+            Ok(approvals) => cleared.approvals = approvals,
+            Err(error) => {
+                self.restore_import(cleared)?;
+                return Err(error);
+            }
         }
         for (primary, entry) in previous {
             entry.package.revoke();
@@ -95,30 +161,43 @@ impl ToolRegistry {
                 self.invalidate_tool(&entry.id);
             }
         }
-        Ok(())
+        Ok(cleared)
+    }
+
+    /// Gives a package that came back what [`Self::prepare_import`] took.
+    pub(crate) fn restore_import(&self, cleared: ClearedImport) -> io::Result<()> {
+        super::replaces::edit_saved(&self.config, Some(self), |saved| {
+            let changed = !cleared.trust.is_empty();
+            saved.extend(cleared.trust);
+            Ok(changed)
+        })?;
+        self.restore_local_approvals(cleared.approvals)
     }
 
     fn clear_saved_trust(
         &self,
         id: &str,
         previous: &[(bool, Arc<super::Entry>)],
-    ) -> io::Result<()> {
+    ) -> io::Result<Vec<(String, super::Saved)>> {
+        let mut cleared = Vec::new();
         super::replaces::edit_saved(&self.config, Some(self), |saved| {
-            let mut changed = false;
             let displaced = previous
                 .iter()
-                .filter(|(primary, _)| *primary)
+                .filter(|(primary, entry)| *primary && entry.id != id)
                 .map(|(_, entry)| entry.id.as_str());
             for id in std::iter::once(id).chain(displaced) {
-                if let Some(state) = saved.get_mut(id) {
-                    changed |= state.trusted || state.official || state.catalog_source.is_some();
+                if let Some(state) = saved.get_mut(id)
+                    && (state.trusted || state.official || state.catalog_source.is_some())
+                {
+                    cleared.push((id.to_owned(), state.clone()));
                     state.trusted = false;
                     state.official = false;
                     state.catalog_source = None;
                 }
             }
-            Ok(changed)
-        })
+            Ok(!cleared.is_empty())
+        })?;
+        Ok(cleared)
     }
 
     pub(crate) fn validate_import(root: &Path, tool: &ToolManifest) -> Result<(), String> {

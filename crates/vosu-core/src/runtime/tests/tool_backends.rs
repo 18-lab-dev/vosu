@@ -1,0 +1,745 @@
+//! A tool's native backend from discovery to the process launch, over the real
+//! registry, catalog stores, approval gate and plugin host. Only the process
+//! itself is a recording one.
+use std::sync::Arc;
+
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode},
+};
+use serde_json::{Value, json};
+use vosu_proptest::bounded;
+
+use super::{
+    package_swap,
+    plugin_management::{PluginManagement, Roster},
+};
+use crate::{
+    catalog::{
+        install::RuntimeHandoff as _,
+        sources::{SourceIdentity, SourceInput},
+    },
+    plugin::{process::control::StartupStage, test_support::LaunchBehavior},
+    tools::backend_owner::BackendOwner,
+};
+
+#[path = "tool_backends/rig.rs"]
+mod rig;
+use rig::*;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_follows_its_tool_from_review_to_removal() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        let folder = tool_folder(base.path());
+        write_tool(&folder, b"one", "");
+        let rig = Rig::open(base.path(), Vec::new()).await;
+
+        // One review: nothing runs before it, and it also trusts the page.
+        let view = rig.view().await;
+        assert_eq!(view["status"], "untrusted");
+        assert_eq!(view["backend"]["state"], "approval_required");
+        assert_eq!(view["backend"]["origin"], json!({"kind": "local"}));
+        assert_eq!(
+            view["backend"]["page_actions"],
+            json!([{"name": "run", "title": "run"}])
+        );
+        let shown = digest(&folder);
+        assert_eq!(
+            view["backend"]["approval"],
+            json!({"required": true, "approved": false, "trusted_folder": false, "folder": null,
+                "backend_sha256": hex(shown.backend_sha256), "library_sha256": hex(shown.library_sha256)})
+        );
+        assert_eq!(rig.launches(), 0);
+        let (status, _) = rig.send(Method::POST, "/meter/launch", Value::Null).await;
+        assert_ne!(status, StatusCode::OK);
+
+        // Only what was shown can be approved, and only without a folder.
+        let stale = json!({"backend_sha256": hex([1; 32]), "library_sha256": hex([2; 32])});
+        let (status, body) = rig
+            .send(Method::POST, "/meter/backend/approval", stale)
+            .await;
+        assert_eq!(
+            (status, &body["code"]),
+            (StatusCode::CONFLICT, &json!("approval_stale"))
+        );
+        let folder_grant = json!({"backend_sha256": hex(shown.backend_sha256),
+            "library_sha256": hex(shown.library_sha256), "trust_folder": folder.canonicalize().unwrap()});
+        let (status, _) = rig
+            .send(Method::POST, "/meter/backend/approval", folder_grant)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(rig.launches(), 0);
+        let (status, view) = rig.approve().await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        assert_eq!(
+            (&view["status"], &view["trusted"]),
+            (&json!("running"), &json!(true))
+        );
+        assert_eq!(view["backend"]["state"], "running");
+        assert_eq!(rig.launches(), 1);
+        rig.settle().await;
+        assert_eq!(rig.launches(), 1, "a settled backend is left alone");
+        let (status, _) = rig.send(Method::POST, "/meter/launch", Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // The approval alone does not keep an untrusted tool's code running.
+        rig.registry.set_trusted("meter", false).unwrap();
+        rig.settle().await;
+        assert_eq!(rig.state().await, "approval_required");
+        assert_eq!(rig.launcher.launches()[0].endpoint.destroy_calls(), 1);
+        rig.approve().await;
+        assert_eq!(rig.state().await, "running");
+        assert_eq!(rig.launches(), 2);
+
+        // It stops and starts with the tool.
+        rig.send(Method::POST, "/meter/disable", Value::Null).await;
+        assert_eq!(rig.state().await, "stopped");
+        assert_eq!(rig.launcher.launches()[1].endpoint.destroy_calls(), 1);
+        rig.send(Method::POST, "/meter/enable", Value::Null).await;
+        rig.settle().await;
+        assert_eq!(rig.state().await, "running");
+        assert_eq!(rig.launches(), 3);
+
+        // Taking the approval back stops it; the tool then needs it again.
+        let (status, view) = rig
+            .send(Method::DELETE, "/meter/backend/approval", Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        assert_eq!(view["backend"]["state"], "approval_required");
+        assert_eq!(view["status"], "blocked");
+        let (status, body) = rig
+            .send(Method::DELETE, "/meter/backend/approval", Value::Null)
+            .await;
+        assert_eq!(
+            (status, &body["code"]),
+            (StatusCode::BAD_REQUEST, &json!("approval_not_applicable"))
+        );
+        rig.approve().await;
+        assert_eq!(rig.state().await, "running");
+
+        std::fs::remove_dir_all(&folder).unwrap();
+        rig.settle().await;
+        assert_eq!(rig.launcher.launches()[3].endpoint.destroy_calls(), 1);
+        assert!(
+            !rig.host
+                .validation_snapshot()
+                .providers
+                .iter()
+                .any(|p| p.id.contains("meter"))
+        );
+        rig.close().await;
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_reads_no_file_and_a_restart_reads_them_all_again() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        let folder = base.path().join("dev/meter");
+        write_tool(&folder, b"one", "");
+        let rig = Rig::open(base.path(), vec![folder.clone()]).await;
+        rig.approve().await;
+        let running = rig.view().await;
+        assert_eq!(running["backend"]["state"], "running");
+
+        // A rebuild: the running backend and what is shown about it stay.
+        std::fs::write(folder.join("backend/lib/meter.bin"), b"two").unwrap();
+        rig.settle().await;
+        assert_eq!(rig.view().await, running);
+
+        let generation = running["backend"]["generation"].clone();
+        let restart = |generation: Value| {
+            rig.send(
+                Method::POST,
+                "/meter/backend/restart",
+                json!({"generation": generation}),
+            )
+        };
+        let (status, body) = restart(json!(77)).await;
+        assert_eq!(
+            (status, &body["code"]),
+            (StatusCode::CONFLICT, &json!("generation_changed"))
+        );
+        let (status, view) = restart(generation).await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        assert_eq!(view["backend"]["state"], "approval_required");
+        assert_eq!(view["backend"]["reason"], "approval_changed");
+        assert_eq!(
+            view["backend"]["approval"]["library_sha256"],
+            hex(digest(&folder).library_sha256)
+        );
+        assert_eq!(rig.launches(), 1);
+
+        // Trusting the development folder covers the next rebuild.
+        let shown = &view["backend"]["approval"];
+        assert_eq!(shown["folder"], json!(folder.canonicalize().unwrap()));
+        let grant = json!({"backend_sha256": shown["backend_sha256"],
+            "library_sha256": shown["library_sha256"], "trust_folder": shown["folder"]});
+        let (_, view) = rig
+            .send(Method::POST, "/meter/backend/approval", grant)
+            .await;
+        assert_eq!(view["backend"]["state"], "running");
+        assert_eq!(view["backend"]["approval"]["trusted_folder"], true);
+        std::fs::write(folder.join("backend/lib/meter.bin"), b"three").unwrap();
+        let (_, view) = restart(view["backend"]["generation"].clone()).await;
+        assert_eq!(view["backend"]["state"], "running", "{view}");
+        assert_eq!(rig.launches(), 3);
+
+        // The grant is the backend's own: it does not grow with it, while the
+        // page may ask for more.
+        let edit = |extra: &str| {
+            write_tool(&folder, b"four", extra);
+        };
+        let manifest = folder.join("manifest.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let page = text.replacen(
+            "[ui]",
+            "[[optional]]\nid='field:vosu.play'\nversion='*'\n[ui]",
+            1,
+        );
+        std::fs::write(&manifest, page).unwrap();
+        rig.settle().await;
+        assert_eq!(rig.state().await, "running", "{}", rig.view().await);
+        edit("[[backend.optional]]\nid='field:vosu.play'\nversion='*'");
+        rig.settle().await;
+        assert_eq!(rig.state().await, "approval_required");
+        rig.close().await;
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crashed_backend_blocks_its_tool_until_it_is_back() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        write_tool(&tool_folder(base.path()), b"one", "");
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        rig.approve().await;
+        rig.crash();
+        rig.wait_state("backoff").await;
+        let view = rig.view().await;
+        assert_eq!(view["status"], "blocked");
+        assert_eq!(view["backend"]["reason"], "exited");
+        assert_eq!(view["backend"]["crash_events"], 1);
+        rig.wait_state("running").await;
+        assert_eq!(rig.view().await["status"], "running");
+        assert_eq!(rig.launches(), 2);
+
+        // It crashes again after its files changed: it stays down, however
+        // often the registry looks, until the user restarts it.
+        std::fs::write(tool_folder(base.path()).join("backend/extra"), "x").unwrap();
+        rig.crash();
+        rig.wait_state("failed").await;
+        rig.settle().await;
+        let view = rig.view().await;
+        assert_eq!(view["backend"]["reason"], "backend_changed", "{view}");
+        assert_eq!(rig.launches(), 2);
+        std::fs::remove_file(tool_folder(base.path()).join("backend/extra")).unwrap();
+        let generation = view["backend"]["generation"].clone();
+        let (_, view) = rig
+            .send(
+                Method::POST,
+                "/meter/backend/restart",
+                json!({"generation": generation}),
+            )
+            .await;
+        assert_eq!(view["backend"]["state"], "running", "{view}");
+        rig.close().await;
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_waits_for_what_it_requires() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        let needs = "[[backend.requires]]\nid='field:vosu.play'\nversion='*'";
+        write_tool(&tool_folder(base.path()), b"one", needs);
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        rig.approve().await;
+        assert_eq!(rig.state().await, "running", "{}", rig.view().await);
+        *rig.providers.missing.lock() = Some("field:vosu.play");
+        rig.settle().await;
+        let view = rig.view().await;
+        assert_eq!(view["backend"]["state"], "waiting");
+        assert!(
+            view["status_detail"]
+                .as_str()
+                .unwrap()
+                .contains("field:vosu.play")
+        );
+        assert_eq!(view["backend"]["requires"][0]["satisfied"], false);
+        assert_eq!(rig.launcher.launches()[0].endpoint.destroy_calls(), 1);
+        *rig.providers.missing.lock() = None;
+        rig.settle().await;
+        assert_eq!(rig.state().await, "running");
+        rig.close().await;
+    });
+}
+
+/// Another source's tool with the same id gets no setting, secret or file
+/// before the user chooses, also when only one kind is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_source_gets_nothing_before_the_user_chooses() {
+    for (keep_data, keep_settings, choice) in [
+        (true, true, "hand_over"),
+        (true, true, "delete"),
+        (false, true, "hand_over"),
+        (true, false, "hand_over"),
+    ] {
+        bounded!(async {
+            let base = tempfile::tempdir().unwrap();
+            write_tool(&tool_folder(base.path()), b"one", "");
+            record(base.path(), ACME, true);
+            let rig = Rig::open(base.path(), Vec::new()).await;
+            assert_eq!(rig.state().await, "running", "{}", rig.view().await);
+            let values =
+                json!([{"uniqueID": "API_KEY", "value": SECRET}, {"uniqueID": "rate", "value": 7}]);
+            let (status, body) = rig
+                .send(Method::POST, "/meter/settings/backend", values)
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            rig.write_data();
+            // The user deleted one of the two; the owner stays.
+            if !keep_data {
+                rig.registry.remove_installed_data("meter").await.unwrap();
+            }
+            if !keep_settings {
+                rig.registry
+                    .remove_installed_settings("meter")
+                    .await
+                    .unwrap();
+            }
+            rig.close().await;
+
+            write_tool(&tool_folder(base.path()), b"theirs", "");
+            record(base.path(), OTHER, true);
+            let rig = Rig::open(base.path(), Vec::new()).await;
+            let view = rig.view().await;
+            assert_eq!(view["backend"]["state"], "data_owner", "{view}");
+            assert_eq!(view["status"], "blocked");
+            assert_eq!(rig.launches(), 0);
+            let question = &view["backend"]["data_owner"];
+            assert_eq!(question["from"], json!({"kind": "catalog", "source": ACME}));
+            assert_eq!(question["to"], json!({"kind": "catalog", "source": OTHER}));
+            assert_eq!(question["settings"], if keep_settings { 2 } else { 0 });
+            assert_eq!(question["secrets"], keep_settings);
+            assert_eq!(
+                question["paths"].as_array().unwrap().len(),
+                usize::from(keep_data)
+            );
+            // Neither read nor written through the settings either.
+            let (_, settings) = rig.send(Method::GET, "/meter/settings", Value::Null).await;
+            assert_eq!(settings["backend"]["values"]["rate"], 1, "{settings}");
+            assert_eq!(settings["backend"]["secrets"]["API_KEY"], false);
+            let (status, body) = rig
+                .send(
+                    Method::POST,
+                    "/meter/settings/backend",
+                    json!([{"uniqueID": "rate", "value": 9}]),
+                )
+                .await;
+            assert_eq!(
+                (status, &body["code"]),
+                (StatusCode::CONFLICT, &json!("data_owner"))
+            );
+            // A question nobody asked is not answered.
+            let wrong = json!({"choice": "delete", "from": null, "to": question["to"]});
+            let (status, body) = rig.send(Method::POST, "/meter/backend/data", wrong).await;
+            assert_eq!(
+                (status, &body["code"]),
+                (StatusCode::CONFLICT, &json!("data_owner_changed"))
+            );
+            assert_eq!(rig.data().exists(), keep_data);
+
+            let (status, view) = rig.answer(choice).await;
+            assert_eq!(status, StatusCode::OK, "{view}");
+            assert_eq!(view["backend"]["state"], "running", "{view}");
+            let kept = choice == "hand_over";
+            assert_eq!(rig.data().exists(), keep_data && kept);
+            assert_eq!(
+                rig.settings().len(),
+                if keep_settings && kept { 2 } else { 0 }
+            );
+            let init = rig.launcher.launches()[0].init.clone();
+            let delivered = init.windows(SECRET.len()).any(|w| w == SECRET.as_bytes());
+            assert_eq!(delivered, keep_settings && kept);
+            rig.close().await;
+        });
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unowned_data_asks_and_the_owner_goes_with_the_last_of_its_data() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        write_tool(&tool_folder(base.path()), b"one", "");
+        std::fs::create_dir_all(base.path().join("tool-data/meter")).unwrap();
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        rig.approve().await;
+        let view = rig.view().await;
+        assert_eq!(view["backend"]["state"], "data_owner", "{view}");
+        assert_eq!(view["backend"]["data_owner"]["from"], Value::Null);
+        rig.answer("hand_over").await;
+        assert_eq!(rig.state().await, "running");
+
+        // Both settings stores and the data are one tool's, chosen apart.
+        rig.send(
+            Method::POST,
+            "/meter/settings/backend",
+            json!([{"uniqueID": "rate", "value": 3}]),
+        )
+        .await;
+        let page = base.path().join("config/tools/settings/meter.json");
+        std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+        std::fs::write(&page, "{}").unwrap();
+        let owner = || rig.registry.backend_owners().owner("meter").unwrap();
+        assert_eq!(owner(), Some(BackendOwner::Local {}));
+        rig.registry
+            .remove_installed_settings("meter")
+            .await
+            .unwrap();
+        assert!(!page.exists() && rig.settings().is_empty());
+        assert_eq!(owner(), Some(BackendOwner::Local {}), "the data is left");
+        rig.registry.remove_installed_data("meter").await.unwrap();
+        assert_eq!(owner(), None);
+        rig.close().await;
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catalog_tool_is_trusted_by_its_source_or_its_approval_and_loses_both() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        write_tool(&tool_folder(base.path()), b"one", "");
+        record(base.path(), ACME, false);
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        let source = SourceIdentity::parse(ACME).unwrap().identity;
+        rig.catalog
+            .replace_sources(vec![SourceInput {
+                source: ACME.into(),
+                enabled: true,
+            }])
+            .await
+            .unwrap();
+        assert_eq!(rig.view().await["status"], "untrusted");
+        assert_eq!(rig.state().await, "approval_required");
+
+        // A trusted source needs no approval.
+        rig.catalog.set_trust(source.clone(), true).await.unwrap();
+        let view = rig.view().await;
+        assert_eq!(view["status"], "running", "{view}");
+        assert_eq!(view["backend"]["approval"]["required"], false);
+        rig.catalog.set_trust(source.clone(), false).await.unwrap();
+        let view = rig.view().await;
+        assert_eq!(
+            (&view["status"], &view["trusted"]),
+            (&json!("untrusted"), &json!(false))
+        );
+        assert_eq!(rig.launcher.launches()[0].endpoint.destroy_calls(), 1);
+
+        // Neither does an approved one, until trust in the source is revoked.
+        let (status, view) = rig.approve().await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        assert_eq!(
+            (&view["status"], &view["trusted"]),
+            (&json!("running"), &json!(true))
+        );
+        rig.catalog.set_trust(source.clone(), true).await.unwrap();
+        rig.catalog.set_trust(source, false).await.unwrap();
+        let view = rig.view().await;
+        assert_eq!(view["backend"]["state"], "approval_required", "{view}");
+        assert_eq!(view["status"], "untrusted");
+        rig.close().await;
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_starts_while_the_package_is_being_replaced() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        write_tool(&tool_folder(base.path()), b"one", "");
+        record(base.path(), OFFICIAL, false);
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        assert_eq!(rig.state().await, "running", "{}", rig.view().await);
+        let handoff = Arc::clone(&rig.handoff);
+        let held = tokio::task::spawn_blocking(move || handoff.stop_process("tool.meter"));
+        assert_eq!(held.await.unwrap(), Ok(true));
+        rig.settle().await;
+        assert_eq!(rig.state().await, "stopped");
+        let (status, body) = rig
+            .send(
+                Method::POST,
+                "/meter/backend/restart",
+                json!({"generation": 1}),
+            )
+            .await;
+        assert_eq!(
+            (status, &body["code"]),
+            (StatusCode::CONFLICT, &json!("busy"))
+        );
+        assert_eq!(rig.launches(), 1);
+        let handoff = Arc::clone(&rig.handoff);
+        tokio::task::spawn_blocking(move || handoff.resume_process("tool.meter"))
+            .await
+            .unwrap();
+        assert_eq!(rig.state().await, "running");
+
+        // The catalog's tampered files stay refused, whoever vouches for them.
+        std::fs::write(tool_folder(base.path()).join("backend/lib/meter.bin"), "x").unwrap();
+        let generation = rig.view().await["backend"]["generation"].clone();
+        let (_, view) = rig
+            .send(
+                Method::POST,
+                "/meter/backend/restart",
+                json!({"generation": generation}),
+            )
+            .await;
+        assert_eq!(view["backend"]["state"], "failed", "{view}");
+        assert_eq!(view["backend"]["reason"], "backend_changed");
+        rig.close().await;
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn official_to_local_and_back_each_ask_once_and_never_use_the_records_trust() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        write_tool(&tool_folder(base.path()), b"official", "");
+        record(base.path(), OFFICIAL, false);
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        rig.write_data();
+        assert_eq!(rig.state().await, "running");
+
+        // Without the confirmation nothing changes.
+        let refused = rig.import(b"local", true, false).await.unwrap_err();
+        assert!(refused.contains("another source"), "{refused}");
+        assert!(!rig.local_build());
+        assert_eq!(rig.launches(), 1);
+
+        // Imported without an approval, it does not run on the record's trust.
+        rig.import(b"local", false, false).await.unwrap();
+        let view = rig.view().await;
+        assert_eq!(
+            (&view["source"], &view["local_build"]),
+            (&json!("user"), &json!(true))
+        );
+        assert_eq!(view["status"], "untrusted", "{view}");
+        assert_eq!(view["backend"]["state"], "approval_required");
+        assert_eq!(rig.launches(), 1);
+
+        rig.import(b"local", true, true).await.unwrap();
+        assert_eq!(rig.state().await, "running", "{}", rig.view().await);
+        assert_eq!(rig.view().await["version"], "9.0.0");
+        // The second local build has the same origin and does not ask.
+        rig.import(b"local two", true, false).await.unwrap();
+        assert_eq!(rig.state().await, "running");
+        assert!(rig.data().join("queue").is_file());
+        rig.close().await;
+
+        // It stays local across a restart, then the catalog version returns.
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        assert_eq!(rig.state().await, "running");
+        assert_eq!(rig.view().await["source"], "user");
+        rig.close().await;
+        std::fs::remove_dir_all(tool_folder(base.path())).unwrap();
+        write_tool(&tool_folder(base.path()), b"official", "");
+        record(base.path(), OFFICIAL, false);
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        assert_eq!(rig.state().await, "data_owner");
+        rig.answer("hand_over").await;
+        assert_eq!(rig.state().await, "running");
+        rig.close().await;
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        assert_eq!(rig.state().await, "running");
+        rig.close().await;
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_build_that_does_not_start_gives_everything_back() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        let folder = tool_folder(base.path());
+        write_tool(&folder, b"official", "");
+        record(base.path(), OFFICIAL, false);
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        rig.write_data();
+        let before = digest(&folder);
+        rig.launcher
+            .set_behavior(LaunchBehavior::FailStartup(StartupStage::Create));
+        let error = rig.import(b"broken", true, true).await.unwrap_err();
+        assert!(error.contains("previous version was restored"), "{error}");
+        rig.launcher.set_behavior(LaunchBehavior::Ready);
+        assert_eq!(digest(&folder), before);
+        assert!(!rig.local_build());
+        assert_eq!(
+            rig.registry.backend_owners().owner("meter").unwrap(),
+            Some(BackendOwner::Catalog {
+                source: SourceIdentity::parse(OFFICIAL).unwrap().identity
+            })
+        );
+        let view = rig.view().await;
+        assert_eq!(
+            (&view["source"], &view["trusted"]),
+            (&json!("official"), &json!(true))
+        );
+        // The old version started, or tried to, with what was its own.
+        let generation = view["backend"]["generation"].clone();
+        rig.send(
+            Method::POST,
+            "/meter/backend/restart",
+            json!({"generation": generation}),
+        )
+        .await;
+        assert_eq!(rig.state().await, "running", "{}", rig.view().await);
+
+        // The same for a local version, whose approval is its own.
+        rig.import(b"local", true, true).await.unwrap();
+        let before = digest(&folder);
+        rig.launcher
+            .set_behavior(LaunchBehavior::FailStartup(StartupStage::Create));
+        rig.import(b"broken", true, false).await.unwrap_err();
+        rig.launcher.set_behavior(LaunchBehavior::Ready);
+        assert_eq!(digest(&folder), before);
+        assert!(rig.local_build());
+        let view = rig.view().await;
+        assert_eq!(view["backend"]["approval"]["approved"], true, "{view}");
+        assert_eq!(view["trusted"], true);
+        let leftovers: Vec<_> = std::fs::read_dir(base.path().join("tools"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .filter(|name| !name.starts_with(".stage"))
+            .collect();
+        assert_eq!(leftovers, ["meter"]);
+        rig.close().await;
+    });
+}
+
+/// A crash at any step of a replacement leaves either the old version with its
+/// own data, or a new one that must ask.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_during_a_replacement_never_gives_the_new_package_the_old_data() {
+    for visible in [false, true] {
+        bounded!(async {
+            let base = tempfile::tempdir().unwrap();
+            let folder = tool_folder(base.path());
+            write_tool(&folder, b"official", "");
+            record(base.path(), OFFICIAL, false);
+            let rig = Rig::open(base.path(), Vec::new()).await;
+            rig.write_data();
+            rig.installed().set_local_build("meter", true).unwrap();
+            rig.close().await;
+            let staged = base.path().join("tools/.stage-local");
+            write_tool(&staged, b"local", "");
+            let backup = base.path().join("tools/.catalog-meter");
+            let stopped = package_swap::publish(&staged, &folder, Some(&backup), || {
+                if visible {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other("crash"))
+                }
+            });
+            assert_eq!(stopped.is_ok(), visible);
+
+            let rig = Rig::open(base.path(), Vec::new()).await;
+            assert!(!backup.exists());
+            assert_eq!(rig.local_build(), visible);
+            if visible {
+                assert_eq!(rig.state().await, "approval_required");
+                rig.approve().await;
+                assert_eq!(rig.state().await, "data_owner");
+                assert_eq!(rig.launches(), 0);
+            } else {
+                assert_eq!(rig.state().await, "running", "{}", rig.view().await);
+            }
+            rig.close().await;
+        });
+    }
+}
+
+/// An installed tool and a `--tool` folder with its id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_development_folder_must_ask_for_the_installed_tools_data() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        write_tool(&tool_folder(base.path()), b"official", "");
+        record(base.path(), OFFICIAL, false);
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        rig.write_data();
+        rig.close().await;
+        let folder = base.path().join("dev/meter");
+        write_tool(&folder, b"official", "");
+        let rig = Rig::open(base.path(), vec![folder]).await;
+        // The very same files: still not the installed package.
+        assert_eq!(rig.state().await, "approval_required");
+        rig.approve().await;
+        let view = rig.view().await;
+        assert_eq!(
+            (&view["source"], &view["status"]),
+            (&json!("dev"), &json!("blocked"))
+        );
+        assert_eq!(view["backend"]["state"], "data_owner", "{view}");
+        // Its data is in use, so uninstalling the catalog copy keeps it.
+        assert!(rig.registry.remove_installed_data("meter").await.is_err());
+        assert!(
+            rig.registry
+                .remove_installed_settings("meter")
+                .await
+                .is_err()
+        );
+        assert!(rig.data().exists());
+        rig.close().await;
+    });
+}
+
+/// A running backend's settings and process are reached only through its tool,
+/// which checks whose they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_plugin_route_lists_or_reaches_a_running_backend() {
+    use crate::server::service::PluginManagementRoutes as _;
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        write_tool(&tool_folder(base.path()), b"one", "");
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        rig.approve().await;
+        assert_eq!(rig.state().await, "running");
+        let mut plugins = PluginManagement::new(
+            Arc::clone(&rig.host),
+            Arc::clone(&rig.approvals),
+            Roster::default(),
+        );
+        plugins.attach_catalog(Arc::clone(&rig.catalog), Arc::clone(&rig.handoff));
+        plugins.attach_tools(&rig.registry);
+        let plugins = Arc::new(plugins);
+        let call = async |method: Method, path: &str| {
+            let request = Request::builder().method(method).uri(path);
+            let request = request.body(Body::empty()).unwrap();
+            let response = Arc::clone(&plugins).handle(request, "[]".into()).await;
+            let status = response.status();
+            let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            (status, String::from_utf8(body.to_vec()).unwrap())
+        };
+        let (_, listed) = call(Method::GET, "/api/plugins").await;
+        assert!(!listed.contains("meter"), "{listed}");
+        for (method, action) in [
+            (Method::GET, "settings"),
+            (Method::POST, "settings"),
+            (Method::GET, "logs"),
+            (Method::POST, "approval"),
+            (Method::DELETE, "approval"),
+            (Method::POST, "restart"),
+            (Method::POST, "stop"),
+            (Method::POST, "runtime/stop"),
+        ] {
+            for id in ["tool.meter", "tool%2Emeter"] {
+                let path = format!("/api/plugins/{id}/{action}");
+                let (status, body) = call(method.clone(), &path).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {body}");
+                assert!(body.contains("unknown_plugin"), "{body}");
+            }
+        }
+        assert_eq!(rig.state().await, "running");
+        rig.close().await;
+    });
+}

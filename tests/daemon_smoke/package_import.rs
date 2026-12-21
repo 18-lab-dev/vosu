@@ -337,6 +337,26 @@ async fn package_import_routes_publish_only_valid_local_packages() {
     let view = tool(&displaced_tool).await;
     assert_eq!(view["status"], "untrusted", "{view}");
 
+    // The parser vosu ships still refuses a tool with a native backend.
+    let id = Kind::Tool.id("native");
+    let native = Kind::Tool.manifest(&id)
+        + "[backend]\nroot='backend'\nabi_version=1\n[backend.targets.x86_64-unknown-linux-gnu]\nlibrary='l.so'\n";
+    let native = native.replace("host='=", "host='>=");
+    let result = bounded!(
+        post("/api/tools/import?filename=native.zip")
+            .body(zip_files(&[
+                ("manifest.toml", native.as_bytes()),
+                ("web/index.html", b"page"),
+                ("backend/l.so", b"library"),
+            ]))
+            .send()
+    )
+    .unwrap();
+    let error = assert_error(result, 400, "invalid_manifest").await;
+    let detail = error["error"].as_str().unwrap();
+    assert!(detail.contains("manifest.backend-unsupported"), "{error}");
+    assert!(!data.join("tools").join(&id).exists());
+
     let legacy_url = format!("{dashboard}/api/counters/import?filename=legacy.zip");
     let legacy = |bytes| {
         client
@@ -404,8 +424,9 @@ async fn package_import_routes_publish_only_valid_local_packages() {
 }
 
 /// A build with `local-official-builds` replaces a tool installed from the
-/// official catalog source with an uploaded local build, in place, and the
-/// tool keeps the official trust its catalog record grants; any other build
+/// official catalog source with an uploaded local build, in place. The one
+/// confirmation trusts the build, and the record vouches for it no more; any
+/// other build
 /// refuses the upload as catalog-managed and leaves the catalog copy alone.
 #[tokio::test]
 async fn a_local_build_of_an_official_catalog_tool_replaces_it_only_with_the_feature() {
@@ -478,7 +499,8 @@ async fn a_local_build_of_an_official_catalog_tool_replaces_it_only_with_the_fea
     let response = bounded!(
         client
             .post(format!(
-                "{dashboard}/api/tools/import?filename=local.zip&replace=true"
+                "{dashboard}/api/tools/import?filename=local.zip&replace=true{}",
+                if local_official { "&approve=true" } else { "" }
             ))
             .header("Origin", &dashboard)
             .header("X-Vosu-CSRF", &csrf)
@@ -500,7 +522,8 @@ async fn a_local_build_of_an_official_catalog_tool_replaces_it_only_with_the_fea
         b"local build"
     );
     let view = get(format!("/api/tools/{id}")).await;
-    assert_eq!(view["source"], "official", "{view}");
+    assert_eq!(view["source"], "user", "{view}");
+    assert_eq!(view["local_build"], true, "{view}");
     assert_eq!(view["trusted"], true, "{view}");
     assert_eq!(view["status"], "running", "{view}");
     let served = bounded!(
@@ -515,6 +538,7 @@ async fn a_local_build_of_an_official_catalog_tool_replaces_it_only_with_the_fea
         serde_json::from_slice(&fs::read(data.join("catalog/catalog-installed.json")).unwrap())
             .unwrap();
     assert_eq!(records["records"][0]["id"], id.as_str(), "{records}");
+    assert_eq!(records["records"][0]["local_build"], true, "{records}");
 }
 
 async fn assert_error(response: reqwest::Response, status: u16, code: &str) -> Value {

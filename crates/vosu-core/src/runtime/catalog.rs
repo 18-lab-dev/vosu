@@ -20,13 +20,16 @@ use super::plugin_management::ManagedPlugin;
 use super::*;
 use crate::{
     catalog::{
+        data_owner::DataQuestion,
         install::{
             HandoffFuture, InstallError, InstallLayout, InstalledRecord, LoadRequest, LoadStatus,
             MigrationHandoff, PackageTransport, PublicPackageTransport, RuntimeHandoff,
         },
         installed::UninstallService,
+        plans::DataAnswer,
         resolver::BuiltinProviders,
         runtime::{CatalogHost, CatalogRuntime},
+        sources::SourceIdentity,
     },
     plugin::{
         DEFAULT_QUEUE_CAPACITY, HostError, LoadedPlugin, PluginInstanceId, WorkerPool,
@@ -39,7 +42,9 @@ use std::{
     path::Path,
     sync::{OnceLock, atomic::AtomicU64},
 };
-use vosu_plugin_api::manifest::{HostSupport, PackageKind, PackageManifest, Runtime};
+use vosu_plugin_api::manifest::{
+    BACKEND_NAMESPACE, HostSupport, PackageKind, PackageManifest, Runtime,
+};
 
 /// Catalog-loaded instance ids start far above bundled and `--plugin` ones.
 const FIRST_CATALOG_INSTANCE: u64 = 1 << 32;
@@ -79,6 +84,11 @@ impl CatalogRoots {
     }
 }
 
+/// The tool whose backend has the host identity `id`.
+fn backend_tool(id: &str) -> Option<&str> {
+    id.strip_prefix(BACKEND_NAMESPACE)?.strip_prefix('.')
+}
+
 /// Native load through the plugin host; web packages through their hosts.
 pub(super) struct RootHandoff {
     host: Arc<PluginHost>,
@@ -109,6 +119,12 @@ impl RuntimeHandoff for RootHandoff {
     }
 
     fn stop_process(&self, id: &str) -> Result<bool, String> {
+        if let Some(tool) = backend_tool(id) {
+            return Ok(self
+                .tools
+                .get()
+                .is_some_and(|tools| tools.hold_backend(tool)));
+        }
         let Some(plugin) = self.process(id) else {
             return Ok(false);
         };
@@ -127,7 +143,26 @@ impl RuntimeHandoff for RootHandoff {
         }
     }
 
+    fn revoke_process(&self, id: &str) -> Result<(), String> {
+        match backend_tool(id) {
+            // It lost its authority, which is what stops it.
+            Some(tool) => {
+                if let Some(tools) = self.tools.get() {
+                    tools.settle_backend(tool);
+                }
+                Ok(())
+            }
+            None => self.stop_process(id).map(|_| ()),
+        }
+    }
+
     fn resume_process(&self, id: &str) {
+        if let Some(tool) = backend_tool(id) {
+            if let Some(tools) = self.tools.get() {
+                tools.release_backend(tool);
+            }
+            return;
+        }
         if let Some(plugin) = self.process(id)
             && let Err(error) = self.host.restart_process_instance(plugin.instance())
         {
@@ -135,7 +170,37 @@ impl RuntimeHandoff for RootHandoff {
         }
     }
     fn forget_process(&self, id: &str) {
-        self.remove_process(id);
+        match backend_tool(id) {
+            Some(tool) => {
+                if let Some(tools) = self.tools.get() {
+                    tools.forget_backend(tool);
+                }
+            }
+            None => self.remove_process(id),
+        }
+    }
+
+    fn data_question(
+        &self,
+        tool: &str,
+        source: &SourceIdentity,
+    ) -> Result<Option<DataQuestion>, String> {
+        match self.tools.get() {
+            Some(tools) => tools.install_data_question(tool, source),
+            None => Err("vosu is still starting".to_owned()),
+        }
+    }
+
+    fn answer_data_question(&self, answer: &DataAnswer) -> Result<bool, String> {
+        match self.tools.get() {
+            Some(tools) => tools.answer_data_question(
+                &answer.tool,
+                answer.from.as_ref(),
+                &answer.to,
+                answer.choice,
+            ),
+            None => Ok(false),
+        }
     }
 
     fn rescan_web(&self) -> HandoffFuture<'_, ()> {
@@ -195,6 +260,11 @@ impl RootHandoff {
             overlay: OnceLock::new(),
             migration: None,
         }
+    }
+
+    #[cfg(all(test, feature = "test-harness"))]
+    pub(super) fn attach_tools_for_test(&self, tools: Arc<crate::tools::ToolRegistry>) {
+        let _ = self.tools.set(tools);
     }
 
     #[cfg(all(test, feature = "test-harness"))]
@@ -498,6 +568,21 @@ impl CatalogComposition {
             migration.attach_tools(&tools);
         }
         let _ = self.handoff.tools.set(tools);
+    }
+
+    /// Lets the attached registry run its tools' native backends.
+    pub(super) fn attach_backends(
+        &self,
+        tools: &crate::tools::ToolRegistry,
+        approvals: Arc<ApprovalStore>,
+    ) {
+        tools.attach_backends(crate::tools::BackendParts {
+            host: Arc::clone(&self.handoff.host),
+            approvals,
+            catalog: Arc::downgrade(&self.runtime),
+            pool: Arc::clone(&self.handoff.pool),
+            migrating: Box::new(|_, _| false),
+        });
     }
 
     pub(super) fn migration_summary(&self) -> Option<crate::migration::SharedSummary> {

@@ -433,6 +433,10 @@ impl PluginManagement {
         self
     }
 
+    pub(super) fn approval_store(&self) -> Arc<ApprovalStore> {
+        Arc::clone(&self.store)
+    }
+
     pub(super) fn approvals(&self) -> &ApprovalStore {
         &self.store
     }
@@ -889,6 +893,8 @@ impl PluginManagement {
             .strip_prefix("/api/plugins/")
             .and_then(|rest| rest.split_once('/'))
             .and_then(|(id, action)| Some((decode_segment(id)?, action)))
+            // A tool's backend is managed on the tool, never as a plugin.
+            .filter(|(id, _)| !crate::actions::private::in_private_namespace(id))
         else {
             return refusal(StatusCode::NOT_FOUND, "unknown_plugin", "no such plugin");
         };

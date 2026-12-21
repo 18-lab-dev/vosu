@@ -1067,7 +1067,7 @@ errors are fixed redacted diagnostics `{"error"}`.
 | `POST /api/catalog/refresh` | One explicit S0/F0 fetch and SDK-validated publication; resolves normal-root migration intents |
 | `GET /api/catalog/entries` | Every validated candidate (alternatives included) with support, size and installed state |
 | `POST /api/catalog/install` `{"kind","id","source"}` or `{"migration_intent"}`, each with an optional `"optional":[{"id","source"}]` | A registered, reviewable plan (`409` when sources changed, were never fetched, or the named intent is no longer actionable) |
-| `POST /api/catalog/plans/<plan_id>/confirm` `{"approve":[…]}` | `{"job_id"}`; P0 status codes |
+| `POST /api/catalog/plans/<plan_id>/confirm` `{"approve":[…],"data":{…}}` | `{"job_id"}`; P0 status codes. `data` answers a [tool's data question](tool-backends.md#installing) |
 | `GET /api/catalog/jobs/<job_id>` | The catalog `{id,status,phase,tool,error}` envelope |
 | `GET /api/catalog/installed` | Installed records (kind, id, version, exact source, `installed_for`, runtime, approval presence) |
 | `POST /api/catalog/uninstall/preview` `{"kind","id","source"}` | The U0 removal closure and the stored `data` and saved settings of each package in it, or `409` with `detail.dependents` |
@@ -1516,7 +1516,10 @@ What was kept can be deleted later, with the same two choices:
   finished is never listed, because the migration still has to move its
   settings; nothing is listed either while the migration journal cannot be read.
 
-Leftovers of removed tools are not listed.
+- **Tools page:** a `<data>/tool-data/<id>` folder, the page's saved settings or
+  the backend's saved settings of a tool that has no installed record and no
+  folder. A 1.x tool whose replacement or data transfer is not finished is never
+  listed, and no tool is while the migration journal cannot be read.
 
 A file the operating system still holds open, such as a loaded DLL on Windows,
 can make a move fail; the whole removal then rolls back. Promoting an installed

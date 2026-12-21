@@ -52,7 +52,8 @@ pub use recovery::{JOURNAL_FILE, Resolution, recover};
 
 use crate::catalog::{
     approvals::Approval,
-    plans::{CatalogExecutor, CatalogOperation, PinnedPlan},
+    data_owner::DataQuestion,
+    plans::{CatalogExecutor, CatalogOperation, DataAnswer, PinnedPlan},
     sources::{SourceGeneration, SourceIdentity, SourceRecord, SourceSnapshot},
     trust::{CurrentPolicy, InstalledPolicy, PolicyError, Requirement},
 };
@@ -65,10 +66,10 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use vosu_plugin_api::manifest::{PackageKind, PackageManifest, Runtime, ValidationError};
 
-/// Every staged and installed manifest is read here. vosu refuses a tool with
-/// a native backend until it can run one; only this crate's unit tests read
-/// the full format, so that they can install such a tool.
-fn parse_package(text: &str) -> Result<PackageManifest, ValidationError> {
+/// Every staged, installed, imported and discovered manifest is read here.
+/// vosu refuses a tool with a native backend for now; only this crate's unit
+/// tests read the full format, so that they can install and run such a tool.
+pub(crate) fn parse_package(text: &str) -> Result<PackageManifest, ValidationError> {
     if cfg!(test) {
         PackageManifest::parse_with_backends(text)
     } else {
@@ -301,8 +302,27 @@ pub trait RuntimeHandoff: Send + Sync {
     fn stop_process(&self, _id: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// Stops what the current source policy no longer allows. Nothing resumes
+    /// it: it starts again only once it has the authority.
+    fn revoke_process(&self, id: &str) -> Result<(), String> {
+        self.stop_process(id).map(|_| ())
+    }
     fn resume_process(&self, _id: &str) {}
     fn forget_process(&self, _id: &str) {}
+    /// What must be asked before `tool`'s backend from `source` may use the
+    /// data already stored under that id. Blocking.
+    fn data_question(
+        &self,
+        _tool: &str,
+        _source: &SourceIdentity,
+    ) -> Result<Option<DataQuestion>, String> {
+        Ok(None)
+    }
+    /// Applies one answer while the tool's backend is stopped. `false`: the
+    /// question changed and nothing was applied. Blocking.
+    fn answer_data_question(&self, _answer: &DataAnswer) -> Result<bool, String> {
+        Ok(false)
+    }
     fn rescan_web(&self) -> HandoffFuture<'_, ()>;
     /// The installed graph durably published a new generation (before any
     /// load). Composition refreshes generation-pinned consumers such as G0
@@ -492,9 +512,9 @@ impl CatalogExecutor for InstallExecutor {
 async fn run(shared: Arc<Shared>, operation: CatalogOperation) {
     let confirmed = operation
         .confirmed()
-        .map(|c| (Arc::clone(&c.plan), c.approvals.clone()));
+        .map(|c| (Arc::clone(&c.plan), c.approvals.clone(), c.data.clone()));
     let result = match confirmed {
-        Some((plan, approvals)) => execute(&shared, &operation, plan, approvals).await,
+        Some((plan, approvals, data)) => execute(&shared, &operation, plan, approvals, data).await,
         None => Err(InstallError::NoPlan),
     };
     operation.finish(result.map_err(|error| error.to_string()));
@@ -505,6 +525,7 @@ async fn execute(
     operation: &CatalogOperation,
     plan: Arc<PinnedPlan>,
     approvals: Vec<Approval>,
+    data: Vec<DataAnswer>,
 ) -> Result<(), InstallError> {
     let layout = shared.store.layout().clone();
     let recovered = layout.clone();
@@ -590,6 +611,19 @@ async fn execute(
                     migration.recover(store.layout(), &committed.document)
                 });
                 store.published(committed.document);
+                // Only now, so a failed install changes nothing about the
+                // data. Unanswered, the tool asks the same question itself.
+                for answer in &data {
+                    match handoff.answer_data_question(answer) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            tracing::warn!(tool = %answer.tool, "the owner of its data changed; the choice was not applied");
+                        }
+                        Err(error) => {
+                            tracing::warn!(tool = %answer.tool, %error, "the choice about its data was not applied");
+                        }
+                    }
+                }
                 for (id, _) in stopped {
                     handoff.forget_process(&id);
                 }

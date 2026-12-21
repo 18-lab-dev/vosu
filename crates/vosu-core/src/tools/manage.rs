@@ -33,12 +33,14 @@ fn error(status: StatusCode, message: impl AsRef<str>) -> Response {
 impl ToolRegistry {
     /// `GET /api/tools[/<id>[/settings]]`,
     /// `POST /api/tools/{open-root,rescan}`, and
-    /// `POST /api/tools/<id>/{enable,disable,trust,launch,settings}`.
+    /// `POST /api/tools/<id>/{enable,disable,trust,launch,settings}`; the
+    /// native backend's own routes are in `backends/routes.rs`.
     pub async fn dashboard(self: &Arc<Self>, request: Request, body: Bytes) -> Response {
         if request.method() == Method::POST {
             match request.uri().path() {
                 "/api/tools/rescan" => {
-                    self.rescan_installed().await;
+                    self.rescan().await;
+                    self.settle_idle_backends();
                     return no_store_json(StatusCode::OK, json!({"ok": true}));
                 }
                 "/api/tools/open-root" => {
@@ -62,13 +64,29 @@ impl ToolRegistry {
                 _ => {}
             }
         }
+        let rest = request.uri().path().strip_prefix("/api/tools/");
+        if let Some((id, action)) = rest.and_then(|rest| rest.split_once('/'))
+            && (action.starts_with("backend/") || action == "settings/backend")
+        {
+            let (owner, method) = (Arc::clone(self), request.method().clone());
+            let (id, action) = (id.to_owned(), action.to_owned());
+            return tokio::task::spawn_blocking(move || {
+                owner.backend_route(&method, &id, &action, &body)
+            })
+            .await
+            .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "the request failed"));
+        }
         match self.dashboard_result(request, body).await {
             Ok(value) => json_response(StatusCode::OK, value),
             Err(message) => error(StatusCode::BAD_REQUEST, message),
         }
     }
 
-    async fn dashboard_result(&self, request: Request, body: Bytes) -> Result<Value, String> {
+    async fn dashboard_result(
+        self: &Arc<Self>,
+        request: Request,
+        body: Bytes,
+    ) -> Result<Value, String> {
         let path = request
             .uri()
             .path()
@@ -95,10 +113,12 @@ impl ToolRegistry {
                 "" => Ok(self.dashboard_view(&entry, &self.dependency_index().await?)),
                 "settings" => {
                     let values = self.settings(&entry)?;
-                    Ok(match &entry.settings {
+                    let mut view = match &entry.settings {
                         Some(schema) => schema.dashboard(values),
                         None => json!({"settings": [], "values": {}, "secrets": {}}),
-                    })
+                    };
+                    view["backend"] = self.backend_settings_view(&entry)?;
+                    Ok(view)
                 }
                 _ => Err("unknown tool action".into()),
             };
@@ -121,24 +141,28 @@ impl ToolRegistry {
                 if action == "trust" && !entry.package.is_live() {
                     return Err("tool package changed; review it again".into());
                 }
-                {
-                    let mut saved = self.saved.lock();
-                    let mut next = saved.clone();
-                    let state = next.entry(id.into()).or_default();
+                super::replaces::edit_saved(&self.config, Some(self), |saved| {
+                    let state = saved.entry(id.into()).or_default();
                     if action == "trust" {
                         state.trusted = true;
                     } else {
                         state.enabled = Some(action == "enable");
                     }
-                    atomic_json(&self.config.join("state.json"), &next)
-                        .map_err(|e| e.to_string())?;
-                    *saved = next;
-                }
+                    Ok(true)
+                })
+                .map_err(|e| e.to_string())?;
                 if action == "disable" {
                     self.invalidate_tool(id);
                 }
                 drop(_gate);
                 self.publish();
+                if action == "disable" && entry.has_backend() {
+                    // Answered once the backend is gone.
+                    let (owner, id) = (Arc::clone(self), id.to_owned());
+                    let _ = tokio::task::spawn_blocking(move || owner.settle_backend(&id)).await;
+                } else {
+                    self.settle_idle_backends();
+                }
                 Ok(json!({"result": "success"}))
             }
             "launch" => {

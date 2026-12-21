@@ -183,6 +183,7 @@ async fn tool_view_has_exactly_the_2_0_fields() {
         keys,
         [
             "author",
+            "backend",
             "banner_url",
             "dependencies",
             "description",
@@ -203,6 +204,7 @@ async fn tool_view_has_exactly_the_2_0_fields() {
             "version",
         ]
     );
+    assert_eq!(view["backend"], Value::Null, "a web-only tool");
     assert_eq!(view["dependencies"], json!([]));
     assert_eq!(view["status"], "running");
     assert_eq!(view["ui_url"], "http://127.0.0.1:25150/tools/demo/");

@@ -2500,6 +2500,7 @@ owner's existing contract says so, otherwise 404. Every route not listed is
 | `POST /api/tools/<id>/{enable,disable,trust}` | D (management) | `ToolHost::dashboard` | Core; `enable` of a legacy package is 400 `needs-2.0-update`. |
 | `POST /api/tools/<id>/launch` `{"theme"}` | D (management) | `ToolHost::dashboard` | Core, response `{"url"}` (A7.2 limits). Since 2026-12-21 the URL opens the launch page below. |
 | `GET`, `POST /api/tools/<id>/settings` | D (POST management) | `ToolHost::dashboard` | Core, `ToolSettings`. |
+| `POST /api/tools/<id>/settings/backend`, `POST`/`DELETE /api/tools/<id>/backend/approval`, `POST …/backend/{restart,data}`, `GET …/backend/logs` | D (management) | `ToolRegistry::backend_route` | Core, since 2.0.0-alpha.3: a tool's [native backend](tool-backends.md#dashboard-api). |
 | `POST /api/tools/<id>/{start,stop,restart,open-data,clear-cache}`, `GET /api/tools/<id>/logs`, `PUT /api/tools/<id>/autostart` | D | `ToolHost::dashboard` | **Deleted** (404). |
 | `GET /tools` on O | O 302 | core | Core 302 to D; 404 when off. |
 | `POST /tools/_host/v1/session` | O | `ToolHost::host_api` | Core (A7.2), O only; `OPTIONS` handles CORS preflight for the exact exchange. |

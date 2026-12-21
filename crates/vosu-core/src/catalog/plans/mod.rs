@@ -27,7 +27,7 @@ pub use build::{
     OptionalOffer, PinnedAdd, PinnedPlan, PlanAdd, PlanView, Prerequisites, Reason, build,
     build_with_optional,
 };
-pub use confirm::{CatalogExecutor, CatalogOperation, ConfirmedPlan};
+pub use confirm::{CatalogExecutor, CatalogOperation, Confirmation, ConfirmedPlan, DataAnswer};
 pub use permissions::{BackendReview, PageAction, Permission, PermissionChange};
 pub use registry::{
     CatalogJob, ConfirmResponse, MAX_PENDING_PLANS, PLAN_TTL, PlanError, PlanRegistry,

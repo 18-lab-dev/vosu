@@ -13,6 +13,7 @@
 
 mod backends;
 
+pub(crate) use backends::BackendConsent;
 pub use backends::{BACKEND_CHANGED, BACKEND_UNVERIFIED};
 
 use std::fmt;

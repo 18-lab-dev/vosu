@@ -2,6 +2,7 @@ use super::permissions::{BackendReview, Permission, PermissionChange, changes, p
 use crate::{
     catalog::{
         approvals::{Approval, Artifact, BackendArtifact},
+        data_owner::DataQuestion,
         resolver::{self, Node, Request, Snapshot},
         sources::SourceIdentity,
         trust::{CurrentPolicy, TrustTier},
@@ -152,6 +153,28 @@ impl PinnedPlan {
     }
     pub(crate) fn for_migration(mut self, intent_id: String) -> Self {
         self.migration_intent = Some(intent_id);
+        self.fingerprint = self.calculate_fingerprint();
+        self
+    }
+    /// Adds what each tool's backend data asks before this plan may go ahead.
+    pub(crate) fn with_data_questions(
+        mut self,
+        ask: impl Fn(&str, &SourceIdentity) -> Result<Option<DataQuestion>, String>,
+    ) -> Self {
+        for add in &mut self.view.adds {
+            let Some(backend) = &mut add.backend else {
+                continue;
+            };
+            match ask(&add.id, &add.source) {
+                Ok(question) => backend.data_owner = question,
+                Err(error) => self.view.errors.push(format!("{}: {error}", add.id)),
+            }
+        }
+        if !self.view.errors.is_empty() {
+            self.adds.clear();
+            self.view.adds.clear();
+            self.view.optional.clear();
+        }
         self.fingerprint = self.calculate_fingerprint();
         self
     }

@@ -9,6 +9,8 @@ pub mod action_authority;
 #[path = "tests/action_authority.rs"]
 mod action_authority_tests;
 pub mod backend_owner;
+mod backends;
+pub use backends::BackendParts;
 pub mod capabilities;
 mod catalog;
 mod lease;
@@ -16,6 +18,7 @@ mod manage;
 mod manifest;
 pub(crate) use manifest::format_manifest_error;
 mod imports;
+pub(crate) use imports::ClearedImport;
 mod replaces;
 mod settings;
 #[cfg(test)]
@@ -80,6 +83,8 @@ struct Entry {
     identity: ToolPackageIdentity,
     root: PathBuf,
     source: &'static str,
+    /// Who vouches for these files; `None` for every local package.
+    catalog: Option<catalog::CatalogOrigin>,
     inactive_fixture: bool,
     /// The validated v2 package; `None` for legacy and unreadable packages.
     manifest: Option<ToolPackage>,
@@ -139,6 +144,9 @@ pub struct ToolRegistry {
     /// unset (no update) until the catalog composition attaches it.
     updates: std::sync::OnceLock<UpdateSource>,
     dependencies: std::sync::OnceLock<DependencySource>,
+    owners: backend_owner::BackendOwnerStore,
+    /// Runs tools' native backends; unset until composition attaches it.
+    backends: std::sync::OnceLock<backends::Backends>,
     /// Catalog source trust check, used to treat tools installed from a
     /// source the user already marked `trusted: true` as trusted automatically.
     trusted_sources: std::sync::OnceLock<TrustedSourceCheck>,
@@ -352,7 +360,10 @@ impl ToolRegistry {
         if migrated {
             atomic_json(&config.join("state.json"), &saved)?;
         }
+        let owners = backend_owner::BackendOwnerStore::open(&config);
         let registry = Arc::new(Self {
+            owners,
+            backends: std::sync::OnceLock::new(),
             entries: Mutex::new(BTreeMap::new()),
             saved: Mutex::new(saved),
             codes: Mutex::new(HashMap::new()),
@@ -403,18 +414,31 @@ impl ToolRegistry {
     pub(crate) fn migration_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.gate.blocking_lock()
     }
-    fn installed_from_trusted_source(&self, id: &str) -> bool {
-        let (Some(catalog), Some(check)) = (&self.catalog, self.trusted_sources.get()) else {
+    /// Whether the catalog vouches for `entry`'s page: its source is trusted,
+    /// or the user approved its native backend, which trusts the whole tool.
+    /// Never for a local package, even beside a record of the same id.
+    fn vouched_by_catalog(&self, entry: &Entry) -> bool {
+        let (Some(origin), Some(catalog)) = (&entry.catalog, &self.catalog) else {
             return false;
         };
-        let Some(Some(source_id)) = catalog.map_record(PackageKind::Tool, id, |record| {
-            record
-                .matches_fixture_source()
-                .then(|| record.source.clone())
-        }) else {
+        catalog
+            .map_record(PackageKind::Tool, &entry.id, |record| {
+                catalog::catalog_origin(record).as_ref() == Some(origin)
+                    && record.matches_fixture_source()
+                    && record.backend.as_ref().is_some_and(|b| b.is_approved())
+            })
+            .unwrap_or(false)
+            || self.source_is_trusted(entry)
+    }
+    fn source_is_trusted(&self, entry: &Entry) -> bool {
+        let (Some(origin), Some(check)) = (&entry.catalog, self.trusted_sources.get()) else {
             return false;
         };
-        check(&source_id)
+        origin.fixture == origin.source.is_official_fixture() && check(&origin.source)
+    }
+    /// Who owns the data and settings of tools' backends.
+    pub fn backend_owners(&self) -> &backend_owner::BackendOwnerStore {
+        &self.owners
     }
     fn update_available(&self, id: &str) -> bool {
         self.updates.get().is_some_and(|source| source(id))
@@ -457,7 +481,7 @@ impl ToolRegistry {
         !entry.inactive_fixture
             && (entry.source != "user"
                 || self.saved.lock().get(&entry.id).is_some_and(|s| s.trusted)
-                || self.installed_from_trusted_source(&entry.id))
+                || self.vouched_by_catalog(entry))
     }
     fn enabled_and_trusted(&self, entry: &Entry) -> bool {
         if entry.legacy || entry.inactive_fixture {
@@ -471,9 +495,7 @@ impl ToolRegistry {
                 state.is_some_and(|s| s.trusted),
             )
         };
-        let trusted = entry.source != "user"
-            || locally_trusted
-            || self.installed_from_trusted_source(&entry.id);
+        let trusted = entry.source != "user" || locally_trusted || self.vouched_by_catalog(entry);
         enabled && trusted
     }
     fn entry(&self, id: &str) -> Result<Arc<Entry>, String> {
@@ -520,6 +542,9 @@ impl ToolRegistry {
             return ("disabled", None);
         }
         if let Some(reason) = self.blocked_capabilities(entry) {
+            return ("blocked", Some(reason));
+        }
+        if let Some(reason) = self.blocked_backend(entry) {
             return ("blocked", Some(reason));
         }
         ("running", None)
@@ -571,6 +596,7 @@ impl ToolRegistry {
     /// rescan.
     pub async fn rescan_installed(self: &Arc<Self>) {
         self.rescan().await;
+        self.settle_backends().await;
     }
     /// U0 removal (M6b H0): end the tool's launch sessions and codes before
     /// its package directory moves.
@@ -585,10 +611,14 @@ impl ToolRegistry {
     pub(crate) fn installed_data_paths(&self, id: &str) -> [PathBuf; 2] {
         [self.tool_data(id), self.cache.join(id)]
     }
-    /// U0 removal of a removed tool's durable data (user choice only).
+    /// U0 removal of a removed tool's durable data (user choice only). The
+    /// owner stays recorded while the backend's settings are still there.
     pub async fn remove_installed_data(&self, id: &str) -> io::Result<()> {
         if !crate::server::ids::valid_id(id) {
             return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if self.developed(id) {
+            return Err(io::ErrorKind::ResourceBusy.into());
         }
         let paths = self.installed_data_paths(id);
         tokio::task::spawn_blocking(move || {
@@ -601,20 +631,26 @@ impl ToolRegistry {
             Ok(())
         })
         .await
-        .map_err(io::Error::other)?
+        .map_err(io::Error::other)??;
+        self.forget_empty_owner(id)
     }
-    /// The removed tool's saved settings, if it has any.
+    /// The removed tool's page settings, if it has any.
     pub(crate) fn installed_settings_file(&self, id: &str) -> Option<PathBuf> {
         let path = self.tool_settings(id);
         (crate::server::ids::valid_id(id) && path.is_file()).then_some(path)
     }
-    /// U0 removal of a removed tool's saved settings (user choice only).
+    /// U0 removal of a removed tool's saved settings, the page's and the
+    /// backend's (user choice only).
     pub async fn remove_installed_settings(&self, id: &str) -> io::Result<()> {
         let _gate = self.gate.lock().await;
-        match self.installed_settings_file(id) {
-            Some(path) => tokio::fs::remove_file(path).await,
-            None => Ok(()),
+        if self.developed(id) {
+            return Err(io::ErrorKind::ResourceBusy.into());
         }
+        if let Some(path) = self.installed_settings_file(id) {
+            tokio::fs::remove_file(path).await?;
+        }
+        self.remove_backend_settings(id)?;
+        self.forget_empty_owner(id)
     }
     async fn rescan(self: &Arc<Self>) {
         let _gate = self.gate.lock().await;
@@ -626,6 +662,7 @@ impl ToolRegistry {
             path: PathBuf,
             candidate: Found,
             source: &'static str,
+            catalog: Option<catalog::CatalogOrigin>,
             inactive_fixture: bool,
             dir_matches_id: bool,
         }
@@ -668,22 +705,27 @@ impl ToolRegistry {
                             .map_record(PackageKind::Tool, &id, |_| true)
                             .unwrap_or(false)
                     });
-                let (source, inactive_fixture) = if *root_source == "user" && dir_matches_id {
-                    self.catalog
-                        .as_ref()
-                        .and_then(|store| {
-                            store.map_record(PackageKind::Tool, &id, catalog::installed_source)
+                let recorded = self
+                    .catalog
+                    .as_ref()
+                    .filter(|_| *root_source == "user" && dir_matches_id)
+                    .and_then(|store| {
+                        store.map_record(PackageKind::Tool, &id, |record| {
+                            (
+                                catalog::installed_source(record),
+                                catalog::catalog_origin(record),
+                            )
                         })
-                        .unwrap_or_else(|| {
-                            let saved = self.saved.lock();
-                            if saved.get(&id).is_some_and(|state| state.official) {
-                                ("official", false)
-                            } else {
-                                ("user", false)
-                            }
-                        })
-                } else {
-                    (*root_source, false)
+                    });
+                let ((source, inactive_fixture), origin) = match recorded {
+                    Some(recorded) => recorded,
+                    None if *root_source == "user"
+                        && dir_matches_id
+                        && self.saved.lock().get(&id).is_some_and(|s| s.official) =>
+                    {
+                        (("official", false), None)
+                    }
+                    None => ((*root_source, false), None),
                 };
                 if catalog_has_id && !dir_matches_id && candidate.error.is_none() {
                     candidate.error = Some("directory name must equal manifest id".into());
@@ -692,6 +734,7 @@ impl ToolRegistry {
                     path,
                     candidate,
                     source,
+                    catalog: origin,
                     inactive_fixture,
                     dir_matches_id,
                 });
@@ -710,6 +753,7 @@ impl ToolRegistry {
                 path,
                 mut candidate,
                 source,
+                catalog,
                 inactive_fixture,
                 ..
             } in scanned
@@ -735,6 +779,7 @@ impl ToolRegistry {
                 if let Some(old) = old
                     && old.root == path
                     && old.source == source
+                    && old.catalog == catalog
                     && old.inactive_fixture == inactive_fixture
                     && old.fingerprint == candidate.fingerprint
                     // A revoked (uninstalling) package is rediscovered fresh.
@@ -751,6 +796,7 @@ impl ToolRegistry {
                         package: lease::PackageRoot::new(path.clone()),
                         root: path,
                         source,
+                        catalog,
                         inactive_fixture,
                         manifest: candidate.manifest,
                         legacy: candidate.legacy,
@@ -819,6 +865,8 @@ impl ToolRegistry {
             // The timer also follows provider, trust and settings changes
             // that no file event reports; unchanged views are not republished.
             self.rescan().await;
+            // Never waits: a slow start must not hold up discovery.
+            self.settle_idle_backends();
         }
     }
     fn tool_data(&self, id: &str) -> PathBuf {

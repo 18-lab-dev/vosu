@@ -105,6 +105,7 @@ mod discovery;
 mod entry;
 mod imports;
 mod lifecycle;
+mod package_swap;
 mod plugin_management;
 mod projection;
 mod service;
@@ -115,6 +116,10 @@ mod status;
 mod test_paths;
 #[cfg(feature = "test-harness")]
 mod test_support;
+#[cfg(all(test, feature = "test-harness"))]
+#[path = "runtime/tests/tool_backends.rs"]
+mod tool_backend_tests;
+mod tool_replacement;
 mod tracing_log;
 mod worker;
 

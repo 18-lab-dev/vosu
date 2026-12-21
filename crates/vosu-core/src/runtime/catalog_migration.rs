@@ -85,6 +85,24 @@ impl MigrationRuntime {
         )
     }
 
+    /// 1.x tools whose data or settings the migration may still copy. `None`
+    /// when the journal cannot be read.
+    pub(super) fn unfinished_tools(&self) -> Option<Vec<String>> {
+        let journal = load_journal(&self.config).ok()?;
+        let intents = journal.map(|journal| journal.pending_intents);
+        Some(
+            intents
+                .into_iter()
+                .flatten()
+                .filter(|intent| {
+                    intent.kind != IntentKind::OfficialOverlayReplacement
+                        && intent.status != IntentStatus::Completed
+                })
+                .map(|intent| intent.legacy_id)
+                .collect(),
+        )
+    }
+
     fn tools(&self) -> Option<Arc<ToolRegistry>> {
         self.tools.get()?.upgrade()
     }

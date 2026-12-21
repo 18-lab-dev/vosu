@@ -261,9 +261,9 @@ async fn mismatched_drop_in_sorting_before_catalog_tool_does_not_shadow_it() {
 
 /// A local official build may replace only a tool installed from an official
 /// catalog source, only once the `local-official-builds` startup switch is
-/// on; the replaced files keep the trust the catalog record grants.
+/// on; the catalog record stays but no longer vouches for the files.
 #[tokio::test]
-async fn local_official_builds_replace_only_official_catalog_tools_and_keep_their_trust() {
+async fn local_official_builds_replace_only_official_catalog_tools_and_need_their_own_trust() {
     use crate::catalog::install::{
         InstallLayout, InstalledFor, InstalledKind, InstalledRecord, InstalledStore, RECORDS_FILE,
     };
@@ -313,7 +313,7 @@ async fn local_official_builds_replace_only_official_catalog_tools_and_keep_thei
         root.path().join("cache"),
         ExtraRoots {
             dev: Vec::new(),
-            catalog: Some(installed),
+            catalog: Some(Arc::clone(&installed)),
         },
         "http://127.0.0.1:25150".into(),
         Some("http://127.0.0.1:25151".into()),
@@ -339,12 +339,19 @@ async fn local_official_builds_replace_only_official_catalog_tools_and_keep_thei
 
     // The import's own steps: revoke the old package, swap the files in, rescan.
     let folder = tools_dir.join("z-cat");
-    registry.prepare_import("z-cat", &folder, true).unwrap();
+    registry.prepare_import("z-cat", &folder).unwrap();
+    installed.set_local_build("z-cat", true).unwrap();
     fs::write(folder.join("web/index.html"), "local build").unwrap();
     bounded!(registry.rescan_installed());
     let entry = registry.entry("z-cat").unwrap();
     assert_eq!(entry.root, folder);
-    assert_eq!(entry.source, "official");
+    assert_eq!(entry.source, "user");
+    assert_eq!(registry.status(&entry).0, "untrusted");
+    let view = registry.tool_view(&entry);
+    assert_eq!(view["local_build"], true);
+    // The next local build can still replace this one.
+    assert!(registry.local_official_replacement("z-cat"));
+    registry.set_trusted("z-cat", true).unwrap();
     assert_eq!(registry.status(&entry).0, "running");
     assert_eq!(
         post(&registry, "/api/tools/z-cat/launch", b"")

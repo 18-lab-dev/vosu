@@ -2,7 +2,11 @@ use super::{
     ConfirmResponse, PinnedPlan, PlanError, PlanRegistry, Prerequisites,
     registry::{CatalogJob, State, unique_id},
 };
-use crate::catalog::approvals::Approval;
+use crate::catalog::{
+    approvals::Approval,
+    data_owner::{BackendOwner, DataChoice},
+};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::{sync::Arc, time::Instant};
 
@@ -12,7 +16,44 @@ use std::{sync::Arc, time::Instant};
 pub struct ConfirmedPlan {
     pub plan: Arc<PinnedPlan>,
     pub approvals: Vec<Approval>,
+    /// Applied after the packages are committed, each only if its question is
+    /// still the same.
+    pub data: Vec<DataAnswer>,
     pub job_id: String,
+}
+/// What the user decided about one tool's data (`BackendReview::data_owner`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataAnswer {
+    pub tool: String,
+    pub from: Option<BackendOwner>,
+    pub to: BackendOwner,
+    pub choice: DataChoice,
+}
+/// Everything the user agrees to beyond the plan itself.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Confirmation<'a> {
+    /// Ids whose native code is approved.
+    pub approve: &'a [String],
+    /// Answers to the plan's data questions, by tool id.
+    pub data: Option<&'a BTreeMap<String, DataChoice>>,
+}
+impl<'a> From<&'a [String]> for Confirmation<'a> {
+    fn from(approve: &'a [String]) -> Self {
+        Self {
+            approve,
+            data: None,
+        }
+    }
+}
+impl<'a, const N: usize> From<&'a [String; N]> for Confirmation<'a> {
+    fn from(approve: &'a [String; N]) -> Self {
+        Self::from(approve.as_slice())
+    }
+}
+impl<'a> From<&'a Vec<String>> for Confirmation<'a> {
+    fn from(approve: &'a Vec<String>) -> Self {
+        Self::from(approve.as_slice())
+    }
 }
 /// Implemented by I0's bounded worker dispatcher. On error the operation must be
 /// dropped; never retain it and also report failure. Executor owns worker handles,
@@ -114,23 +155,24 @@ impl PlanRegistry {
     /// never against fresh catalog entries. Missing/extraneous/duplicate IDs fail.
     /// `current` must read coherent in-memory prerequisites only. It executes
     /// under the operation gate before single-use consumption; never do I/O here.
-    pub fn confirm(
+    pub fn confirm<'a>(
         &self,
         id: &str,
-        approve: &[String],
+        confirmation: impl Into<Confirmation<'a>>,
         current: impl FnOnce() -> Prerequisites,
         executor: &impl CatalogExecutor,
     ) -> Result<ConfirmResponse, PlanError> {
-        self.confirm_at(id, approve, current, executor, Instant::now())
+        self.confirm_at(id, confirmation, current, executor, Instant::now())
     }
-    pub(super) fn confirm_at(
+    pub(super) fn confirm_at<'a>(
         &self,
         id: &str,
-        approve: &[String],
+        confirmation: impl Into<Confirmation<'a>>,
         current: impl FnOnce() -> Prerequisites,
         executor: &impl CatalogExecutor,
         now: Instant,
     ) -> Result<ConfirmResponse, PlanError> {
+        let Confirmation { approve, data } = confirmation.into();
         let mut state = self.state.lock().expect("catalog registry poisoned");
         state.expire(now);
         let record = state.plans.get(id).ok_or(PlanError::NotFound)?;
@@ -174,6 +216,23 @@ impl PlanRegistry {
         {
             return Err(PlanError::InvalidApprovals);
         }
+        let mut answers = Vec::new();
+        for add in &plan.view.adds {
+            let question = add.backend.as_ref().and_then(|b| b.data_owner.as_ref());
+            match (question, data.and_then(|data| data.get(&add.id))) {
+                (Some(question), Some(&choice)) => answers.push(DataAnswer {
+                    tool: add.id.clone(),
+                    from: question.from.clone(),
+                    to: question.to.clone(),
+                    choice,
+                }),
+                (None, None) => {}
+                _ => return Err(PlanError::InvalidDataChoice),
+            }
+        }
+        if data.is_some_and(|data| data.len() != answers.len()) {
+            return Err(PlanError::InvalidDataChoice);
+        }
         let job_id = unique_id(&state.jobs)?;
         // Bound completed polling records as well as plans; never evict a job
         // silently while it is still in its advertised retention lifetime.
@@ -205,6 +264,7 @@ impl PlanRegistry {
             Some(ConfirmedPlan {
                 plan,
                 approvals,
+                data: answers,
                 job_id: job_id.clone(),
             }),
         );

@@ -120,7 +120,10 @@ mod tests {
         assert_eq!(reopened.owner("meter"), Ok(Some(BackendOwner::Local {})));
         reopened.set("meter", None).unwrap();
         let file = config.path().join(OWNERS_FILE);
-        assert_eq!(BackendOwnerStore::open(config.path()).owner("meter"), Ok(None));
+        assert_eq!(
+            BackendOwnerStore::open(config.path()).owner("meter"),
+            Ok(None)
+        );
 
         std::fs::write(&file, "{broken").unwrap();
         let broken = BackendOwnerStore::open(config.path());

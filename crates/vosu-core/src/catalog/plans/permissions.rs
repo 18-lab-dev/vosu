@@ -1,5 +1,6 @@
 //! What a plan shows about a tool's page and its native backend
 //! (`docs/v2/tool-backends.md` "Approval").
+use crate::catalog::data_owner::DataQuestion;
 use serde::Serialize;
 use vosu_plugin_api::{catalog::CatalogBackend, manifest::Capability};
 
@@ -35,6 +36,10 @@ pub struct BackendReview {
     pub changed: bool,
     pub permissions: Vec<Permission>,
     pub page_actions: Vec<PageAction>,
+    /// Data another origin left under this tool id. The user decides about it
+    /// when confirming the plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_owner: Option<DataQuestion>,
 }
 impl BackendReview {
     pub(super) fn new(backend: &CatalogBackend, changed: bool) -> Self {
@@ -50,6 +55,7 @@ impl BackendReview {
                     title: action.title.clone(),
                 })
                 .collect(),
+            data_owner: None,
         }
     }
 }

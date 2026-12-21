@@ -66,6 +66,53 @@ async fn tool_corpus_uses_real_discovery_and_dashboard() {
     }).await.expect("bounded tool corpus");
 }
 
+/// The parser vosu ships still refuses a tool with a native backend.
+#[tokio::test]
+async fn a_tool_with_a_backend_is_neither_served_nor_launched() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("dev/native");
+    std::fs::create_dir_all(dir.join("web")).unwrap();
+    std::fs::write(dir.join("web/index.html"), "tool").unwrap();
+    std::fs::write(
+        dir.join("manifest.toml"),
+        "manifest_version=1\nkind='tool'\nid='native'\nname='Native'\nversion='1.0.0'\nhost='>=2.0.0-alpha.3'\n[ui]\nroot='web'\n[backend]\nroot='backend'\nabi_version=1\n[backend.targets.x86_64-unknown-linux-gnu]\nlibrary='l.so'\n",
+    )
+    .unwrap();
+    let extra = vosu_core::tools::ExtraRoots {
+        dev: vec![dir],
+        catalog: None,
+    };
+    let host = vosu_core::tools::ToolRegistry::new(
+        root.path().join("config"),
+        root.path().join("data"),
+        root.path().join("cache"),
+        extra,
+        "http://127.0.0.1:1".into(),
+        Some("http://127.0.0.1:2".into()),
+        vosu::BUNDLE.version(),
+    )
+    .await
+    .unwrap();
+    let call = |method: &str, path: &str| {
+        let request = axum::http::Request::builder().method(method).uri(path);
+        host.dashboard(
+            request.body(axum::body::Body::empty()).unwrap(),
+            bytes::Bytes::new(),
+        )
+    };
+    let view = call("GET", "/api/tools/native").await;
+    let view = axum::body::to_bytes(view.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let view: Value = serde_json::from_slice(&view).unwrap();
+    assert_eq!(view["status"], "invalid", "{view}");
+    let detail = view["status_detail"].as_str().unwrap();
+    assert!(detail.contains("manifest.backend-unsupported"), "{detail}");
+    let launch = call("POST", "/api/tools/native/launch").await;
+    assert_ne!(launch.status(), axum::http::StatusCode::OK);
+    host.shutdown().await;
+}
+
 #[cfg(feature = "test-harness")]
 #[test]
 fn plugin_corpus_uses_real_core_bundled_loader() {
