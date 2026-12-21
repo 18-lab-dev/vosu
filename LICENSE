@@ -434,6 +434,7 @@ the corresponding production modules.
 | `src/scoring.rs` | `src/any/score_state.rs` and `src/osu/score_state.rs` `OsuScoreOrigin::Stable`; mode score-state types | `osu.Game/Rulesets/Scoring/ScoreProcessor.cs` total score; osu-tools `PerformanceCalculator/Simulate/{Osu,Taiko,Catch,Mania}SimulateCommand.cs` and `PerformanceCalculatorGUI/RulesetHelper.cs` |
 | `src/hit_windows.rs` | public beatmap attribute builder | `HitWindows.cs` (`EmptyHitWindows`), `OsuHitWindows.cs`, `TaikoHitWindows.cs`, `ManiaHitWindows.cs`, `CatchHitObject.cs`, catch catcher sizing |
 | `src/beatmap.rs`, `src/beatmap/random.rs`, `src/mods.rs` | beatmap conversion and `Difficulty` builders; `src/util/random/csharp.rs` | `ModDifficultyAdjust.cs`; `ManiaMod{Mirror,HoldOff,Invert,Random}.cs`; `TaikoMod{SimplifiedRhythm,Random}.cs`; `OsuModRandom.cs` and `OsuHitObjectGenerationUtils.cs`; dotnet/runtime `Random.CompatImpl.cs` |
+| `rosu-pp-api/src/model/beatmap/decode.rs` | rosu-pp `src/model/beatmap/decode.rs` | hit-object number and sample-info leniency follows `osu.Game/Rulesets/Objects/Legacy/ConvertHitObjectParser.cs` |
 | `src/score_multiplier.rs` | structured mod settings supplied through `rosu-mods` | `OsuScoreMultiplierCalculatorV2.cs`, `TaikoScoreMultiplierCalculator.cs`, `CatchScoreMultiplierCalculator.cs`, `ManiaScoreMultiplierCalculator.cs` |
 
 Historical parity evidence (not a production source)

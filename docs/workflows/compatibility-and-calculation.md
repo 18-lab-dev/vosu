@@ -48,6 +48,13 @@ replaced by the maximum score's hit-result count.
 
 JSON number formatting is shared across v1, stream companion, v2, and runtime projection writers through `src/model/root/helpers.rs::write_js_json_number`. The formatter writes finite ECMAScript-compatible numbers directly to the output, emits `null` for non-finite values, normalizes signed zero to `0`, and avoids the former temporary `String` allocation; boundary tests in `src/model/root/tests.rs` cover the representation thresholds and special values. Preserve this helper when changing serializers rather than reintroducing per-value allocation.
 
+Where the upstream calculator disagrees with osu!, vosu follows osu!. Its values
+differ from upstream's in these cases:
+
+- Maps with long notes written `end,sample` instead of `end:sample`, as in O2Jam
+  conversions. Upstream drops those notes, so its stars and pp are too low, also
+  in `/api/calculate/pp`.
+
 Pinned calculator, map-parser, and osu! framework revisions are declared in `Cargo.toml` metadata and evidenced under `tools/oracle/`, `crates/vosu-pp/rosu-map-api/`, and `crates/vosu-pp/rosu-pp-api/`. Treat these pinned API forks and their licenses/source mappings as provenance rather than ordinary application code.
 
 ## Upstream tosu 4.25.0 → 2359305 coverage

@@ -4,6 +4,10 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 ## Unreleased
 
+### Stars and pp
+
+- Stars, pp and maximum combo include long notes written without a colon after their end time, as in most O2Jam conversions. vosu dropped them, so such osu!mania maps showed far too few stars, and maps made only of them showed no values. This also applies to `/api/calculate/pp`.
+
 ### Performance
 
 - Maps with hundreds of thousands of timing points load in about a second instead of more than half a minute.

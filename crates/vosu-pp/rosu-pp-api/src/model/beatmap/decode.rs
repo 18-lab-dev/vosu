@@ -615,9 +615,19 @@ impl DecodeBeatmap for Beatmap {
         };
 
         let start_time = f64::parse(start_time)?;
-        let hit_object_type: HitObjectType = kind.parse()?;
+        // Like osu!, allow surrounding whitespace in both numbers.
+        let hit_object_type: HitObjectType = kind.trim().parse()?;
 
-        let mut sound: HitSoundType = sound_type.parse()?;
+        let mut sound: HitSoundType = sound_type.trim().parse()?;
+
+        // osu! reads only the two banks of a slider's own sample info.
+        let numbers = if hit_object_type.has_flag(HitObjectType::SLIDER)
+            && !hit_object_type.has_flag(HitObjectType::CIRCLE)
+        {
+            2
+        } else {
+            4
+        };
 
         let mut parse_custom_sound = |bank_info: Option<&str>| {
             let mut split = match bank_info {
@@ -625,10 +635,14 @@ impl DecodeBeatmap for Beatmap {
                 _ => return Ok::<_, ParseNumberError>(()),
             };
 
-            let _ = split.next().map(i32::parse).transpose()?; // normal bank
-            let _ = split.next().map(i32::parse).transpose()?; // additional bank
-            let _ = split.next().map(i32::parse).transpose()?; // custom sample bank
-            let _ = split.next().map(i32::parse).transpose()?; // volume
+            // normal bank, additional bank, custom sample bank, volume
+            for index in 0..4 {
+                let number = split.next();
+
+                if index < numbers {
+                    let _ = number.map(i32::parse).transpose()?;
+                }
+            }
 
             // filename
             match split.next() {
@@ -711,9 +725,9 @@ impl DecodeBeatmap for Beatmap {
             HitObjectKind::Spinner(Spinner { duration })
         } else if hit_object_type.has_flag(HitObjectType::HOLD) {
             let end_time = if let Some(s) = split.next().filter(|s| !s.is_empty()) {
-                let (end_time, bank_info) = s
-                    .split_once(':')
-                    .ok_or(ParseBeatmapError::InvalidHitObjectLine)?;
+                // osu! accepts an end time without sample info, as in O2Jam
+                // conversions that write `end,sample` instead of `end:sample`.
+                let (end_time, bank_info) = s.split_once(':').unwrap_or((s, ""));
 
                 parse_custom_sound(Some(bank_info))?;
 
