@@ -3,7 +3,8 @@
 //! (missing schema bytes, a mirror mismatch, an unknown registration, a
 //! `vosu.` id from a non-official source, an escaping asset, an
 //! unsupported host, and the action-schema, settings-schema and path rules
-//! the host enforces) fails.
+//! the host enforces) fails. A tool backend adds its own: a digest that is
+//! not the one of its files, and a link anywhere in its folder.
 #![cfg_attr(
     test,
     expect(
@@ -17,7 +18,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
-use super::{Args, check, parse_args};
+use super::{Args, backend_digest, check, parse_args};
 use crate::context::RegistryContext;
 
 const LINUX: &str = "x86_64-unknown-linux-gnu";
@@ -116,6 +117,33 @@ host = ">=2.0.0-alpha.1, <3.0.0"
 root = "ui"
 "#;
 
+const BACKEND_MANIFEST: &str = r#"manifest_version = 1
+kind = "tool"
+id = "acme-native"
+name = "Native tool"
+version = "1.0.0"
+host = ">=2.0.0-alpha.3, <3.0.0"
+
+[ui]
+root = "ui"
+
+[backend]
+root = "backend"
+abi_version = 1
+settings_schema = "settings.schema.json"
+
+[backend.targets.x86_64-unknown-linux-gnu]
+library = "lib/libnative.so"
+
+[[backend.actions]]
+name = "run"
+title = "Run"
+args_schema = "schemas/args.json"
+result_schema = "schemas/result.json"
+session = "none"
+"#;
+const BACKEND_DIR: &str = "packages/tools/acme-native/x86_64-unknown-linux-gnu";
+
 /// One plugin and one web tool, both mirrored and extracted.
 struct Fixture {
     scratch: Scratch,
@@ -159,6 +187,46 @@ impl Fixture {
         fixture.write_context(json!([]));
         fixture.write_catalog();
         fixture
+    }
+
+    /// The same catalog with a third package: a tool with its own backend,
+    /// listed under the digest of its files.
+    fn with_backend() -> Self {
+        let mut fixture = Self::new("acme.game");
+        for (path, text) in [
+            ("manifest.toml", BACKEND_MANIFEST),
+            ("ui/index.html", "<!doctype html>"),
+            ("backend/lib/libnative.so", "not a real library"),
+            ("backend/settings.schema.json", "[]"),
+            ("backend/schemas/args.json", r#"{"type":"object"}"#),
+            ("backend/schemas/result.json", "true"),
+        ] {
+            fixture
+                .scratch
+                .write(&format!("{BACKEND_DIR}/{path}"), text);
+        }
+        let tools = fixture.catalog["tools"].as_array_mut().unwrap();
+        tools.push(
+            json!({"id": "acme-native", "name": "Native tool", "version": "1.0.0",
+            "host": ">=2.0.0-alpha.3, <3.0.0",
+            "backend": {"linux_user_namespaces": false, "actions": [
+                {"name": "run", "title": "Run", "args_schema": "schemas/args.json",
+                 "result_schema": "schemas/result.json", "session": "none"}]},
+            "packages": {LINUX: package()}}),
+        );
+        fixture.list_backend_digest();
+        fixture
+    }
+
+    /// Lists the digest of the backend's current files, as a publisher does.
+    fn list_backend_digest(&mut self) {
+        let digest = backend_digest(&self.scratch.0.join(BACKEND_DIR), LINUX).unwrap();
+        self.catalog["tools"][1]["packages"][LINUX]["backend_sha256"] = json!(digest);
+        self.write_catalog();
+    }
+
+    fn run_backend(&self) -> Result<super::Report, String> {
+        check(&self.args(THIRD_PARTY, "2.0.0-alpha.3"))
     }
 
     fn plugin_dir(&self) -> String {
@@ -429,6 +497,86 @@ fn an_asset_symlink_out_of_the_package_fails() {
     .unwrap();
     let error = fixture.run(THIRD_PARTY).unwrap_err();
     assert!(error.contains("not a confined package path"), "{error}");
+}
+
+#[test]
+fn a_tool_with_a_backend_passes_and_counts_its_actions_and_schemas() {
+    let report = Fixture::with_backend().run_backend().unwrap();
+    assert_eq!(report.packages, 3);
+    assert_eq!(report.actions, 2);
+    assert_eq!(report.schema_assets, 6);
+    assert_eq!(
+        report.artifacts[2],
+        format!(
+            "tools/acme-native/{LINUX}: ui ui/index.html, backend backend/lib/libnative.so, \
+             1 actions, 3 schema assets"
+        )
+    );
+}
+
+/// The digest must be the one of the package's own files: neither a made-up
+/// one passes, nor the right one after any backend file changed.
+#[test]
+fn a_backend_digest_that_is_not_the_one_of_its_files_fails() {
+    let refused = |fixture: &Fixture| {
+        let error = fixture.run_backend().unwrap_err();
+        let place = format!("catalog.mirror at /packages/{LINUX}/backend_sha256");
+        assert!(error.contains(&place), "{error}");
+    };
+    let mut fixture = Fixture::with_backend();
+    fixture.catalog["tools"][1]["packages"][LINUX]["backend_sha256"] = json!("0".repeat(64));
+    fixture.write_catalog();
+    refused(&fixture);
+
+    for path in ["backend/lib/libnative.so", "backend/added.txt"] {
+        let fixture = Fixture::with_backend();
+        fixture
+            .scratch
+            .write(&format!("{BACKEND_DIR}/{path}"), "changed");
+        refused(&fixture);
+    }
+
+    let fixture = Fixture::with_backend();
+    fixture
+        .scratch
+        .write(&format!("{BACKEND_DIR}/ui/index.html"), "a page release");
+    fixture
+        .run_backend()
+        .expect("the page is not in the digest");
+}
+
+/// A link is refused although nothing declares it, and even when it points
+/// into the backend itself. No digest is printed for such a folder either.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_backend_folder_fails() {
+    let fixture = Fixture::with_backend();
+    let package = fixture.scratch.0.join(BACKEND_DIR);
+    std::os::unix::fs::symlink("libnative.so", package.join("backend/lib/alias.so")).unwrap();
+    let error = fixture.run_backend().unwrap_err();
+    assert!(error.contains("backend/lib/alias.so"), "{error}");
+    let error = backend_digest(&package, LINUX).unwrap_err();
+    assert!(error.contains("backend/lib/alias.so"), "{error}");
+}
+
+/// A right digest does not excuse files the host refuses to load.
+#[test]
+fn a_backend_file_the_host_refuses_fails() {
+    for (path, text) in [
+        ("schemas/args.json", r#"{"type":"string","pattern":"x"}"#),
+        ("settings.schema.json", r#"{"type":"object"}"#),
+    ] {
+        let mut fixture = Fixture::with_backend();
+        fixture
+            .scratch
+            .write(&format!("{BACKEND_DIR}/backend/{path}"), text);
+        fixture.list_backend_digest();
+        let error = fixture.run_backend().unwrap_err();
+        assert!(
+            error.contains(&format!("backend: {path}")),
+            "{path}: {error}"
+        );
+    }
 }
 
 #[test]

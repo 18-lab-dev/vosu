@@ -6,7 +6,13 @@
 //! vosu-package-check --catalog <absolute catalog-v2.json>
 //!     --packages-root <absolute directory> --host-version <semver>
 //!     --source <exact source identity> --registry-context <absolute JSON>
+//! vosu-package-check --backend-digest <absolute extracted tool package>
+//!     --target <native target>
 //! ```
+//!
+//! The second form prints the `backend_sha256` a catalog must list for a tool
+//! with its own backend (`docs/v2/tool-backends.md`), so that no publisher
+//! script needs a copy of the digest format.
 //!
 //! It is a thin driver over the SDK's own validators, never a second
 //! validator: `Catalog::parse` (intrinsic), `Catalog::validate_context`
@@ -15,9 +21,10 @@
 //! `manifest::schema::compile` over each package's actual schema bytes,
 //! `catalog::compare_package` (asset-backed mirror equality),
 //! `manifest::action_schema::CompiledActionSchema::compile` and
-//! `manifest::settings::SettingsSchema::parse` over each plugin's action and
-//! settings schemas, and `manifest::files` for every package path and byte
-//! bound; vosu's installer runs the same functions. Each
+//! `manifest::settings::SettingsSchema::parse` over the action and settings
+//! schemas of each plugin and tool backend, `BackendManifest::digest` over
+//! each backend's files, and `manifest::files` for every package path and
+//! byte bound; vosu's installer runs the same functions. Each
 //! catalog entry's package for target `T` must already be extracted at
 //! `<packages-root>/<plugins|tools|overlays>/<id>/<T>/`; download, archive
 //! safety and extraction stay with the publisher's own scripts.
@@ -43,7 +50,7 @@ use vosu_plugin_api::manifest::files::MAX_MANIFEST_BYTES;
 use vosu_plugin_api::manifest::schema::{self, CompiledSchema, SchemaProvenance};
 use vosu_plugin_api::manifest::settings::{MAX_SETTINGS_SCHEMA_BYTES, SettingsSchema};
 use vosu_plugin_api::manifest::{
-    HostSupport, PackageKind, PackageManifest, Registration, ValidationContext,
+    HostSupport, PackageKind, PackageManifest, PluginManifest, Registration, ValidationContext,
 };
 
 use crate::assets::{confined, read_asset};
@@ -51,7 +58,8 @@ use crate::context::RegistryContext;
 
 const USAGE: &str = "usage: vosu-package-check --catalog <absolute catalog-v2.json> \
 --packages-root <absolute directory> --host-version <semver> --source <exact source identity> \
---registry-context <absolute registry-context.json>";
+--registry-context <absolute registry-context.json>
+       vosu-package-check --backend-digest <absolute extracted tool package> --target <native target>";
 
 /// Parsed command line; every path is absolute.
 #[derive(Debug)]
@@ -78,6 +86,22 @@ fn main() -> ExitCode {
     if raw.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
+    }
+    if let [flag, package, target_flag, target] = raw.as_slice()
+        && flag == "--backend-digest"
+        && target_flag == "--target"
+        && Path::new(package).is_absolute()
+    {
+        return match backend_digest(Path::new(package), target) {
+            Ok(digest) => {
+                println!("{digest}");
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("vosu-package-check: failed: {message}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let args = match parse_args(&raw) {
         Ok(args) => args,
@@ -156,13 +180,65 @@ fn array_name(kind: PackageKind) -> &'static str {
     }
 }
 
+/// The catalog's `backend_sha256` for the tool package extracted at `package`.
+fn backend_digest(package: &Path, target: &str) -> Result<String, String> {
+    let text = read_asset(package, "manifest.toml", MAX_MANIFEST_BYTES)?;
+    let manifest = PackageManifest::parse_with_backends(&text).map_err(|e| e.to_string())?;
+    let PackageManifest::Tool(tool) = &manifest else {
+        return Err("only a tool can have a backend".into());
+    };
+    let backend = tool
+        .backend
+        .as_ref()
+        .ok_or("the manifest has no [backend]")?;
+    let digest = backend
+        .digest(package, manifest.fields().id, target)
+        .map_err(|e| e.to_string())?;
+    let mut hex = String::with_capacity(64);
+    for byte in digest.backend_sha256 {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+/// Checks the files that native code declares: its library for `target`, its
+/// settings schema and each action's schemas. `root` is the folder its paths
+/// are relative to. Returns the library path and the schemas checked.
+fn check_native<'a>(
+    native: &'a PluginManifest,
+    root: &Path,
+    target: &str,
+) -> Result<(&'a str, usize), String> {
+    let library = &native
+        .targets
+        .get(target)
+        .ok_or_else(|| format!("manifest has no [targets.{target}]"))?
+        .library;
+    confined(root, library)?;
+    let mut schema_assets = 0;
+    if let Some(path) = &native.settings_schema {
+        let text = read_asset(root, path, MAX_SETTINGS_SCHEMA_BYTES)?;
+        SettingsSchema::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+        schema_assets += 1;
+    }
+    for action in &native.actions {
+        for path in [&action.args_schema, &action.result_schema] {
+            let text = read_asset(root, path, action_schema::MAX_SCHEMA_BYTES)?;
+            CompiledActionSchema::compile(text).map_err(|e| format!("{path}: {e}"))?;
+            schema_assets += 1;
+        }
+    }
+    Ok((library.as_str(), schema_assets))
+}
+
 /// Runs every SDK validation layer over the catalog and each extracted
 /// package target; the first failure is returned with its location.
 fn check(args: &Args) -> Result<Report, String> {
     let context = RegistryContext::load(&args.registry_context)?;
     let catalog_text = assets::read_bounded(&args.catalog, MAX_CATALOG_BYTES)
         .map_err(|e| format!("catalog {}: {e}", args.catalog.display()))?;
-    let catalog = Catalog::parse(&catalog_text).map_err(|e| format!("catalog: {e}"))?;
+    let catalog =
+        Catalog::parse_with_backends(&catalog_text).map_err(|e| format!("catalog: {e}"))?;
 
     let official = context.is_official(&args.source);
     let official_ids: Vec<&str> = if official {
@@ -258,7 +334,8 @@ impl Packages<'_> {
         let root = assets::package_root(self.root, &[array_name(kind), &entry.id, target])
             .map_err(fail)?;
         let text = read_asset(&root, "manifest.toml", MAX_MANIFEST_BYTES).map_err(fail)?;
-        let manifest = PackageManifest::parse(&text).map_err(|e| fail(e.to_string()))?;
+        let manifest =
+            PackageManifest::parse_with_backends(&text).map_err(|e| fail(e.to_string()))?;
         let fields = manifest.fields();
         // Name a wrong package before deeper checks, as the installer does.
         if manifest.kind() != kind {
@@ -303,8 +380,22 @@ impl Packages<'_> {
             );
             schema_assets += 1;
         }
-        compare_package(kind, entry, &manifest, &compiled, None)
-            .map_err(|e| fail(e.to_string()))?;
+        let backend = match &manifest {
+            PackageManifest::Tool(tool) => tool.backend.as_ref(),
+            _ => None,
+        };
+        let digest = backend
+            .map(|backend| backend.digest(&root, fields.id, target))
+            .transpose()
+            .map_err(|e| fail(format!("backend: {e}")))?;
+        compare_package(
+            kind,
+            entry,
+            &manifest,
+            &compiled,
+            digest.as_ref().map(|digest| (target, digest)),
+        )
+        .map_err(|e| fail(e.to_string()))?;
         for art in [fields.icon, fields.banner].into_iter().flatten() {
             confined(&root, art).map_err(fail)?;
         }
@@ -313,32 +404,23 @@ impl Packages<'_> {
         let mut actions = 0;
         match &manifest {
             PackageManifest::Plugin(plugin) => {
-                let library = plugin
-                    .targets
-                    .get(target)
-                    .ok_or_else(|| fail(format!("manifest has no [targets.{target}]")))?;
-                confined(&root, &library.library).map_err(fail)?;
-                let _ = write!(detail, "library {}", library.library);
-                if let Some(path) = &plugin.settings_schema {
-                    let text = read_asset(&root, path, MAX_SETTINGS_SCHEMA_BYTES).map_err(fail)?;
-                    SettingsSchema::parse(&text).map_err(|e| fail(format!("{path}: {e}")))?;
-                    schema_assets += 1;
-                }
-                for action in &plugin.actions {
-                    for path in [&action.args_schema, &action.result_schema] {
-                        let text = read_asset(&root, path, action_schema::MAX_SCHEMA_BYTES)
-                            .map_err(fail)?;
-                        CompiledActionSchema::compile(text)
-                            .map_err(|e| fail(format!("{path}: {e}")))?;
-                        schema_assets += 1;
-                    }
-                    actions += 1;
-                }
+                let (library, schemas) = check_native(plugin, &root, target).map_err(fail)?;
+                let _ = write!(detail, "library {library}");
+                schema_assets += schemas;
+                actions += plugin.actions.len();
             }
             PackageManifest::Tool(tool) => {
                 let entry = format!("{}/{}", tool.ui.root, tool.ui.entry);
                 confined(&root, &entry).map_err(fail)?;
                 let _ = write!(detail, "ui {entry}");
+                if let (Some(backend), Some(host)) = (backend, tool.backend_host()) {
+                    let (library, schemas) =
+                        check_native(&host.manifest, &root.join(&backend.root), target)
+                            .map_err(|e| fail(format!("backend: {e}")))?;
+                    let _ = write!(detail, ", backend {}/{library}", backend.root);
+                    schema_assets += schemas;
+                    actions += backend.actions.len();
+                }
             }
             PackageManifest::Overlay(_) => {
                 confined(&root, "index.html").map_err(fail)?;
