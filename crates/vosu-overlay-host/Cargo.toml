@@ -30,7 +30,7 @@ tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "sync", 
 tokio-util = { version = "0.7.18", features = ["io", "rt"] }
 toml = "=1.1.2"
 tracing = "=0.1.44"
-url = "2.5.8"
+url = "2.5.9"
 vosu-net = { path = "../vosu-net" }
 vosu-plugin-api = { path = "../vosu-plugin-api" }
 # Bundled registration (`export_plugin!(bundled ...)`, AF.9).

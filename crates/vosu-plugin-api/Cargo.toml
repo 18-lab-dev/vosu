@@ -47,7 +47,7 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["preserve_order", "raw_value"] }
 thiserror = "2.0.18"
 toml = "1.1.2"
-url = "2.5.8"
+url = "2.5.9"
 
 # AF.10's publisher-side checker over this SDK's own validators; its unit
 # tests run with `cargo test -p vosu-plugin-api`.

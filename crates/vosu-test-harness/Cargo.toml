@@ -37,4 +37,4 @@ base64 = "=0.22.1"
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 semver = "=1.0.28"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
-url = "=2.5.8"
+url = "=2.5.9"
