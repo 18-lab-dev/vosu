@@ -19,7 +19,7 @@ bench-harness = []
 [dependencies]
 indexmap = { version = "2.13.0", features = ["serde"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order", "raw_value"] }
-tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "sync", "time", "test-util"] }
+tokio = { version = "=1.53.4", features = ["rt-multi-thread", "macros", "sync", "time", "test-util"] }
 tracing = "=0.1.44"
 vosu-osu-calc = { path = "../vosu-osu-calc" }
 vosu-pp = { path = "../vosu-pp" }

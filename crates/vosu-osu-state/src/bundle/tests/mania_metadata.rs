@@ -1,5 +1,6 @@
 use super::epochs::native_mania_map;
 use super::*;
+use md5::Digest as _;
 use vosu_osu_model::memory::{StableReplayFrame, StableReplayFrameBatch};
 use vosu_proptest::bounded;
 #[test]
@@ -108,7 +109,7 @@ fn stale_mania_metadata_never_withholds_judgement_values_past_match_wait() {
     assert!(bundle.gameplay.hit_errors.release.is_empty());
 }
 
-/// Reproduces a real osu!stable map load against the real `LiveStateCalculationBackend`:
+/// Reproduces an osu!stable map load against the real `LiveStateCalculationBackend`:
 /// the first regular tick sees the selected beatmap's folder as the sentinel "."
 /// (`BeatmapReadiness::RetainTheme`) with nothing previously parsed to retain, so the
 /// calculation settles nothing (`CalculationApplyOutcome::MatchedEmpty`); a precise tick
@@ -120,20 +121,39 @@ fn stale_mania_metadata_never_withholds_judgement_values_past_match_wait() {
 /// lands a tick later.
 #[tokio::test]
 async fn real_calculation_backend_resolves_mania_metadata_despite_a_retain_theme_tick() {
-    let songs_folder = "/home/user/.local/share/osu-wine/osu!/Songs";
-    let set_folder = "100000000 Various Artists - Sxlvia's mania SV grindset";
-    let filename = "Various Artists - Sxlvia's mania SV grindset (Red Lips (Mendus Remix) - Hard (SV) 1.8x (180bpm) HP6.7 OD9 (Hydria)).osu";
-    let path = std::path::Path::new(songs_folder)
-        .join(set_folder)
-        .join(filename);
-    let content = std::fs::read_to_string(&path).expect("read real map");
-    let mut hasher = md5::Md5::new();
-    use md5::Digest as _;
-    hasher.update(content.as_bytes());
-    let checksum = hasher
-        .finalize()
+    const CHART: &str = "osu file format v14
+
+[General]
+Mode: 3
+
+[Metadata]
+Title:Retain theme
+Artist:vosu
+Creator:vosu
+Version:4K
+
+[Difficulty]
+HPDrainRate:7
+CircleSize:4
+OverallDifficulty:9
+
+[TimingPoints]
+0,333.33,4,2,0,50,1,0
+
+[HitObjects]
+192,192,1000,1,0,0:0:0:0:
+448,192,1333,1,0,0:0:0:0:
+64,192,1666,128,0,2000:0:0:0:0:
+";
+    let set_folder = "1 vosu - Retain theme";
+    let filename = "vosu - Retain theme (vosu) [4K].osu";
+    let game = tempfile::tempdir().unwrap();
+    let songs_folder = game.path().join("Songs");
+    std::fs::create_dir_all(songs_folder.join(set_folder)).unwrap();
+    std::fs::write(songs_folder.join(set_folder).join(filename), CHART).unwrap();
+    let checksum = md5::Md5::digest(CHART)
         .iter()
-        .map(|b| format!("{b:02x}"))
+        .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
 
     let mut bundle = StateBundle::new(
@@ -141,8 +161,8 @@ async fn real_calculation_backend_resolves_mania_metadata_despite_a_retain_theme
         90,
         Arc::new(crate::state_backend::LiveStateCalculationBackend::new()),
     );
-    bundle.global.game_folder = "/home/user/.local/share/osu-wine/osu!".into();
-    bundle.global.songs_folder = songs_folder.into();
+    bundle.global.game_folder = game.path().to_str().unwrap().into();
+    bundle.global.songs_folder = songs_folder.to_str().unwrap().into();
 
     let empty_precise = |sequence| {
         RawPreciseSnapshotBuilder::new(
