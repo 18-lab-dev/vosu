@@ -631,7 +631,7 @@ fn installed_schema_provenance_follows_the_official_source_identity() {
     // from a user source is refused by the SDK context before any dlopen.
     assert!(matches!(
         registry::load_installed(&version, &snapshot, dir.path(), "alice/plugins", false),
-        Err(crate::plugin::HostError::Manifest(_))
+        Err(crate::plugin::HostError::ReservedNamespace { plugin_id, .. }) if plugin_id == "vosu.osu"
     ));
     // A trusted/user installed package and the debug `--plugin` override
     // (unchanged) get `Untrusted`, so their `x-visibility` stays refused.

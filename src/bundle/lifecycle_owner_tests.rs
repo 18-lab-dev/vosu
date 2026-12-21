@@ -24,6 +24,8 @@ const PLUGIN_DESTROY_GRACE: Duration = Duration::from_secs(5);
 
 #[path = "lifecycle_owner_tests/dashboard_off.rs"]
 mod dashboard_off;
+#[path = "lifecycle_owner_tests/local_namespace.rs"]
+mod local_namespace;
 #[path = "lifecycle_owner_tests/shutdown_close.rs"]
 mod shutdown_close;
 #[path = "lifecycle_owner_tests/startup_ready.rs"]

@@ -685,18 +685,17 @@ pub struct RegistrationInputs {
     revisions: Vec<(String, semver::Version, SchemaProvenance)>,
 }
 impl RegistrationInputs {
+    /// Live providers first, so an inadmissible or overlapping installed
+    /// record is left out instead of failing every catalog validation.
     pub fn registrations(&self) -> Vec<Registration<'_>> {
-        self.packages
-            .iter()
-            .map(|package| Registration {
-                kind: package.kind,
-                id: &package.id,
-                source: &package.source,
-                official: package.official,
-                builtin: package.builtin,
-                replaces: &package.replaces,
-            })
-            .collect()
+        crate::plugin::admitted_registrations(self.packages.iter().map(|package| Registration {
+            kind: package.kind,
+            id: &package.id,
+            source: &package.source,
+            official: package.official,
+            builtin: package.builtin,
+            replaces: &package.replaces,
+        }))
     }
     pub fn revisions(&self) -> Vec<NamespaceRevision<'_>> {
         self.revisions

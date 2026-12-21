@@ -42,6 +42,42 @@ pub struct ValidationSnapshot {
     pub packages: Vec<PackageRegistration>,
 }
 
+/// Whether `registration` can own its namespace on its own: a plugin id that
+/// is valid, not reserved, outside every core namespace and, for a `vosu.`
+/// id, from an official source. Collisions with other registrations are not
+/// considered.
+pub fn owns_valid_namespace(registration: &Registration<'_>) -> bool {
+    registration.kind != PackageKind::Plugin
+        || core_namespace_index()
+            .insert(registration.id, registration.official)
+            .is_ok()
+}
+
+/// Keeps, in order, every registration that can own its namespace beside the
+/// ones kept before it. A plugin registration that fails
+/// [`owns_valid_namespace`] or overlaps an earlier kept one is left out, so one
+/// bad local, development or installed package never fails validation for
+/// every other package that shares the context. The left-out package still
+/// fails its own validation (its id is checked with its own officialness), so
+/// it is refused alone, and it never reserves a namespace for anyone else.
+/// Callers order trusted registrations (live, bundled) first.
+pub fn admitted_registrations<'a>(
+    registrations: impl IntoIterator<Item = Registration<'a>>,
+) -> Vec<Registration<'a>> {
+    let mut index = core_namespace_index();
+    registrations
+        .into_iter()
+        .filter(|registration| {
+            registration.kind != PackageKind::Plugin
+                || index.insert(registration.id, registration.official).is_ok()
+        })
+        .collect()
+}
+
+fn core_namespace_index<'a>() -> NamespaceIndex<'a> {
+    NamespaceIndex::new(&[]).expect("an index of only the core namespaces is always valid")
+}
+
 impl ValidationSnapshot {
     pub fn validate(
         &self,
@@ -50,30 +86,30 @@ impl ValidationSnapshot {
         source: &str,
         official: bool,
     ) -> Result<HostSupport, ValidationError> {
-        let registrations: Vec<_> = self
-            .providers
-            .iter()
-            .map(|provider| Registration {
-                kind: PackageKind::Plugin,
-                id: &provider.id,
-                source: if provider.builtin {
-                    "bundled"
-                } else {
-                    "development"
-                },
-                official: provider.official,
-                builtin: provider.builtin,
-                replaces: &provider.replaces,
-            })
-            .chain(self.packages.iter().map(|package| Registration {
-                kind: package.kind,
-                id: &package.id,
-                source: &package.source,
-                official: false,
-                builtin: false,
-                replaces: &package.replaces,
-            }))
-            .collect();
+        let registrations = admitted_registrations(
+            self.providers
+                .iter()
+                .map(|provider| Registration {
+                    kind: PackageKind::Plugin,
+                    id: &provider.id,
+                    source: if provider.builtin {
+                        "bundled"
+                    } else {
+                        "development"
+                    },
+                    official: provider.official,
+                    builtin: provider.builtin,
+                    replaces: &provider.replaces,
+                })
+                .chain(self.packages.iter().map(|package| Registration {
+                    kind: package.kind,
+                    id: &package.id,
+                    source: &package.source,
+                    official: false,
+                    builtin: false,
+                    replaces: &package.replaces,
+                })),
+        );
         let revisions: Vec<_> = self
             .core_revisions
             .iter()
@@ -430,5 +466,53 @@ version = '^1.0.0'
             .unwrap_err();
         assert_eq!(err.rule, "manifest.unknown-namespace");
         assert_eq!(err.pointer, "/requires/0/id");
+    }
+
+    #[test]
+    fn one_inadmissible_provider_fails_only_its_own_validation() {
+        let app_version = semver::Version::parse("2.0.0-alpha.2").unwrap();
+        let provider = |id: &str, official: bool| ProviderRegistration {
+            id: id.to_owned(),
+            official,
+            builtin: official,
+            replaces: Vec::new(),
+            revision: None,
+        };
+        let snapshot = ValidationSnapshot {
+            providers: vec![
+                provider("vosu.osu", true),
+                provider("vosu.tools.x", false),
+                provider("acme.game", false),
+                provider("acme.game.child", false),
+            ],
+            ..ValidationSnapshot::default()
+        };
+        let package = |id: &str| {
+            PackageManifest::parse(&format!(
+                "kind = 'plugin'\nmanifest_version = 1\nid = '{id}'\nname = 'P'\nversion = '1.0.0'\nhost = '>=2.0.0-alpha.1, <3.0.0'\nabi_version = 1\nruntime = 'in-process'\n"
+            ))
+            .unwrap()
+        };
+        for (id, official) in [
+            ("vosu.osu", true),
+            ("acme.game", false),
+            ("other.plugin", false),
+            ("vosu.tools.x", true),
+        ] {
+            assert_eq!(
+                snapshot
+                    .validate(&package(id), &app_version, "development", official)
+                    .unwrap(),
+                HostSupport::Supported,
+                "{id}"
+            );
+        }
+        for id in ["vosu.tools.x", "acme.game.child"] {
+            let error = snapshot
+                .validate(&package(id), &app_version, "development", false)
+                .unwrap_err();
+            assert_eq!(error.rule, "manifest.namespace", "{id}");
+            assert_eq!(error.pointer, "/id", "{id}");
+        }
     }
 }

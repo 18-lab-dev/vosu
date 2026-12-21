@@ -57,7 +57,10 @@ use crate::identity::PluginInstanceId;
 use crate::logging::Logger;
 use crate::state::StateRuntime;
 
-pub use capabilities::validation::{PackageRegistration, ProviderRegistration, ValidationSnapshot};
+pub use capabilities::validation::{
+    PackageRegistration, ProviderRegistration, ValidationSnapshot, admitted_registrations,
+    owns_valid_namespace,
+};
 
 /// One registered instance's metadata alongside its [`PluginInstance`]:
 /// enough to attribute its logs (§6.10) without re-deriving the plugin id

@@ -561,7 +561,21 @@ fn parse_plugin(
         vosu_plugin_api::manifest::PackageManifest::parse(text).map_err(HostError::from)?;
     let support = snapshot
         .validate(&package, application_version, source, official)
-        .map_err(HostError::from)?;
+        .map_err(|error| {
+            let plugin_id = package.fields().id;
+            if !official
+                && error.rule == "manifest.namespace"
+                && error.pointer == "/id"
+                && plugin_id.starts_with("vosu.")
+            {
+                HostError::ReservedNamespace {
+                    plugin_id: plugin_id.to_owned(),
+                    error,
+                }
+            } else {
+                HostError::Manifest(error)
+            }
+        })?;
     if support != vosu_plugin_api::manifest::HostSupport::Supported {
         return Err(HostError::State(
             "plugin manifest host range does not support this daemon".into(),

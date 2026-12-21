@@ -111,7 +111,8 @@ pub use host::resource_requests::{
 pub use host::resources::{OverlayRootRetirement, RootCapability};
 pub use host::{
     ArtifactSource, DiagnosticSession, DiscoveryObserver, PackageRegistration, PluginHost,
-    ProcessRecord, ProviderRegistration, ValidationSnapshot,
+    ProcessRecord, ProviderRegistration, ValidationSnapshot, admitted_registrations,
+    owns_valid_namespace,
 };
 pub use host_services::PluginHostHandler;
 pub use instance::{DEFAULT_QUEUE_CAPACITY, PluginInstance};

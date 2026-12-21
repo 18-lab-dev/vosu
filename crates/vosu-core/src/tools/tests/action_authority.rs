@@ -444,16 +444,10 @@ async fn validation_context_cache_hits_on_unchanged_topology_and_invalidates_imm
         fn validation_snapshot(&self) -> crate::plugin::ValidationSnapshot {
             self.snapshot_calls.fetch_add(1, Ordering::AcqRel);
             let mut snapshot = self.inner.validation_snapshot();
+            // An inadmissible registration is left out of the context rather
+            // than failing it, so the conflict is the action provider leaving.
             if self.conflict.load(Ordering::Acquire) {
-                snapshot
-                    .providers
-                    .push(crate::plugin::ProviderRegistration {
-                        id: "action-web".into(),
-                        official: false,
-                        builtin: false,
-                        replaces: Vec::new(),
-                        revision: None,
-                    });
+                snapshot.providers.clear();
             }
             snapshot
         }

@@ -160,6 +160,10 @@ impl TestDaemon {
     pub fn logger(&self) -> &Logger {
         &self.runtime.logger
     }
+    /// `<data>/local-plugins/`, scanned by [`Self::load_all`].
+    pub fn local_plugins_dir(&self) -> PathBuf {
+        dev_plugins::local_plugins_dir(&self.runtime.paths)
+    }
     pub fn plugins(&self) -> &Arc<PluginHost> {
         &self.runtime.plugins
     }

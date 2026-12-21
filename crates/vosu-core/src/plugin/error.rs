@@ -13,6 +13,12 @@ use super::process::control::StartupFailure;
 #[derive(Debug)]
 pub enum HostError {
     Manifest(ValidationError),
+    /// A non-official package claimed a `vosu.` plugin id; `error` is the
+    /// SDK's `manifest.namespace` diagnostic for it.
+    ReservedNamespace {
+        plugin_id: String,
+        error: ValidationError,
+    },
     Io(std::io::Error),
     Load(libloading::Error),
     /// `vosu_plugin_entry_v1` returned `NULL`.
@@ -107,6 +113,10 @@ impl fmt::Display for HostError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Manifest(e) => write!(f, "manifest: {e}"),
+            Self::ReservedNamespace { plugin_id, error } => write!(
+                f,
+                "manifest: {error}: plugin id `{plugin_id}` is in the reserved `vosu.` namespace, which only an official source (a bundled plugin or the official catalog) may claim; a local, development or third-party package must use its own id"
+            ),
             Self::Io(e) => write!(f, "{e}"),
             Self::Load(e) => write!(f, "{e}"),
             Self::MissingEntry => write!(f, "vosu_plugin_entry_v1 returned NULL"),
@@ -177,7 +187,7 @@ impl fmt::Display for HostError {
 impl std::error::Error for HostError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Manifest(e) => Some(e),
+            Self::Manifest(e) | Self::ReservedNamespace { error: e, .. } => Some(e),
             Self::Io(e) => Some(e),
             Self::Load(e) => Some(e),
             Self::MatcherRegister(e) => Some(e),

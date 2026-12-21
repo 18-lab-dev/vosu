@@ -221,3 +221,47 @@ fn sources_context_rejects_cross_source_namespace_collisions() {
             .all(|(_, r)| r.is_ok())
     );
 }
+
+#[test]
+fn sources_context_confines_a_reserved_id_to_its_own_catalog() {
+    use semver::Version;
+    use serde_json::json;
+    use vosu_plugin_api::catalog::Catalog;
+    let catalog =
+        |id: &str| {
+            Catalog::parse(&json!({
+            "catalog_version": 2, "name": "Catalog", "published": "2026-11-24T00:00:00Z",
+            "plugins": [{"id": id, "name": "Plugin", "version": "1.0.0", "host": "^2",
+                "runtime": "process", "provides": [{"id": format!("field:{id}"),
+                    "version": "1.0.0", "schema_version": "1.0.0", "lanes": []}],
+                "packages": {"x86_64-unknown-linux-gnu": {"url": "https://example.org/p.zip",
+                    "sha256": "a".repeat(64), "size": 42}}}]
+        }).to_string())
+        .unwrap()
+        };
+    let good = catalog("acme.game");
+    let reserved = catalog("vosu.tools.x");
+    let root = tempfile::tempdir().unwrap();
+    let store = SourceStore::open(root.path(), Arc::new(Lifecycle::default())).unwrap();
+    store
+        .replace(&[input("a/b", true), input("c/d", true)])
+        .unwrap();
+    let records = store.snapshot().unwrap().1;
+    assert!(!records[1].identity.is_official());
+    let catalogs = [
+        SourceCatalog {
+            source: &records[0],
+            catalog: &good,
+        },
+        SourceCatalog {
+            source: &records[1],
+            catalog: &reserved,
+        },
+    ];
+    let version = Version::new(2, 0, 0);
+    let result = validate_catalogs(&catalogs, &[], &[], &version);
+    assert_eq!(result[0].0.as_str(), "a/b");
+    assert!(result[0].1.is_ok(), "{:?}", result[0].1);
+    assert_eq!(result[1].0.as_str(), "c/d");
+    assert_eq!(result[1].1.as_ref().unwrap_err().rule, "manifest.namespace");
+}
