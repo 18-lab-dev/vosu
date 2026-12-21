@@ -44,4 +44,4 @@ libc = "=0.2.186"
 proptest = "1.12"
 tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "sync", "time", "test-util"] }
 vosu-proptest = { path = "../vosu-proptest" }
-zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }

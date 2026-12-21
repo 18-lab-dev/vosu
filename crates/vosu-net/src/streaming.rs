@@ -533,7 +533,9 @@ pub use archive::{
     StagedTree, extract_zip_atomic, extract_zip_atomic_validated, extract_zip_staged,
     rename_directory_no_replace, replace_directory,
 };
-pub use archive::{open_preflighted_zip, preflight_zip_entries, validate_zip_entry};
+pub use archive::{
+    open_preflighted_zip, preflight_zip_entries, validate_zip_entry, zip_entry_unix_mode,
+};
 
 #[cfg(test)]
 mod tests;

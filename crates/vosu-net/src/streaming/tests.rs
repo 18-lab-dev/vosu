@@ -800,6 +800,7 @@ fn zip_rejects_traversal_symlink_and_caps() {
                 .by_index(0)
                 .unwrap()
                 .name()
+                .unwrap()
         );
     }
     let zip = make_zip(&[("a", b"123", None), ("b", b"4", None)]);

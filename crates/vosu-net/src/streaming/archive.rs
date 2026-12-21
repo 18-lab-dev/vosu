@@ -22,6 +22,17 @@ pub fn open_preflighted_zip<R: Read + Seek>(
     }
     Ok(archive)
 }
+
+/// The Unix mode an entry declares, whichever system it names as its maker.
+/// `ZipFile::unix_mode` ignores these bits for entries marked as made on DOS,
+/// and in such archives they are the only sign of a symlink.
+pub fn zip_entry_unix_mode<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> Option<u32> {
+    match entry.external_attributes() >> 16 {
+        0 => entry.unix_mode(),
+        mode => Some(mode),
+    }
+}
+
 /// Shared counter/import entry preflight. Reject nonportable separators and
 /// Windows prefixes/alternate streams even when validation runs on Unix, plus
 /// Windows device names and the trailing dot/space Windows silently strips
@@ -330,8 +341,8 @@ fn extract_entries(
             return Err(NetworkError::Cancelled);
         }
         let mut entry = archive.by_index(index)?;
-        let unix_mode = entry.unix_mode();
-        let enclosed = validate_zip_entry(entry.name(), unix_mode)?;
+        let unix_mode = zip_entry_unix_mode(&entry);
+        let enclosed = validate_zip_entry(&entry.name()?, unix_mode)?;
         claim_portable(&mut claimed, &enclosed, entry.is_dir())?;
         let entry_size = entry.size();
         let remaining = limits

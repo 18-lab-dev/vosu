@@ -1,6 +1,10 @@
 use super::*;
 
-fn patch_zip_unix_modes(path: &Path, modes: &[(&str, u32)]) {
+/// ZIP "version made by" hosts.
+const DOS: u8 = 0;
+const UNIX: u8 = 3;
+
+fn patch_zip_unix_modes(path: &Path, host: u8, modes: &[(&str, u32)]) {
     let mut bytes = std::fs::read(path).unwrap();
     let eocd = bytes
         .windows(4)
@@ -18,9 +22,9 @@ fn patch_zip_unix_modes(path: &Path, modes: &[(&str, u32)]) {
         let comment_len = u16::from_le_bytes([bytes[cursor + 32], bytes[cursor + 33]]) as usize;
         let name = std::str::from_utf8(&bytes[cursor + 46..cursor + 46 + name_len]).unwrap();
         if let Some((_, mode)) = modes.iter().find(|(entry_name, _)| *entry_name == name) {
-            // Mark version-made-by host OS as Unix (3) and store full 16-bit
-            // POSIX mode in external_file_attributes high 16 bits.
-            bytes[cursor + 5] = 3;
+            // Store the full 16-bit POSIX mode in external_file_attributes'
+            // high 16 bits.
+            bytes[cursor + 5] = host;
             bytes[cursor + 38..cursor + 42].copy_from_slice(&(mode << 16).to_le_bytes());
             patched += 1;
         }
@@ -48,7 +52,7 @@ fn zip_preserves_safe_execute_bit_and_strips_special_and_write_bits() {
         ("bin/sticky_exec", b"#!/bin/sh\n", None),
         ("data/plain.txt", b"hello", None),
     ]);
-    patch_zip_unix_modes(zip.path(), &modes);
+    patch_zip_unix_modes(zip.path(), UNIX, &modes);
 
     // Confirm the archive carries the raw POSIX modes (including setuid,
     // setgid, sticky, and world-write) before extraction.
@@ -56,7 +60,7 @@ fn zip_preserves_safe_execute_bit_and_strips_special_and_write_bits() {
         let mut archive = zip::ZipArchive::new(zip.reopen().unwrap()).unwrap();
         for (name, expected_mode) in modes {
             assert_eq!(
-                archive.by_name(name).unwrap().unix_mode(),
+                zip_entry_unix_mode(&archive.by_name(name).unwrap()),
                 Some(expected_mode),
                 "archive mode mismatch for {name}"
             );
@@ -124,6 +128,7 @@ fn zip_strips_group_and_world_write_bits_on_dirs_and_files() {
     }
     patch_zip_unix_modes(
         zip.path(),
+        UNIX,
         &[
             ("runtime/", 0o040777),
             ("runtime/vosulay", 0o100777),
@@ -163,4 +168,26 @@ fn zip_strips_group_and_world_write_bits_on_dirs_and_files() {
         0,
         "root dir retained write bits: {root_mode:#o}"
     );
+}
+
+/// `ZipFile::unix_mode` reports such an entry as a regular file.
+#[test]
+fn symlinks_and_devices_marked_as_made_on_dos_are_refused() {
+    let root = tempfile::tempdir().unwrap();
+    for mode in [0o120777, 0o010644, 0o060644] {
+        let zip = make_zip(&[("link", b"/etc/passwd", None)]);
+        patch_zip_unix_modes(zip.path(), DOS, &[("link", mode)]);
+        let destination = root.path().join("out");
+        let result = extract_zip_atomic(
+            zip.path(),
+            &destination,
+            ZipLimits::default(),
+            &CancellationToken::new(),
+        );
+        assert!(
+            matches!(&result, Err(NetworkError::UnsafeZip(message)) if message == "non-regular archive entry"),
+            "{mode:o}: {result:?}"
+        );
+        assert!(!destination.exists());
+    }
 }

@@ -7,6 +7,7 @@ use tempfile::NamedTempFile;
 use tokio_util::sync::CancellationToken;
 use vosu_net::streaming::{
     NetworkError, open_preflighted_zip, preflight_zip_entries, validate_zip_entry,
+    zip_entry_unix_mode,
 };
 
 use super::{ImportError, check_cancel};
@@ -117,7 +118,11 @@ fn validate(
         let mut entry = zip
             .by_index(index)
             .map_err(|_| ImportError::InvalidArchive)?;
-        let path = validate_zip_entry(entry.name(), entry.unix_mode()).map_err(network_error)?;
+        let path = validate_zip_entry(
+            &entry.name().map_err(|_| ImportError::InvalidArchive)?,
+            zip_entry_unix_mode(&entry),
+        )
+        .map_err(network_error)?;
         let is_chart = !entry.is_dir()
             && path
                 .extension()

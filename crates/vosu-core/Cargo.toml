@@ -61,7 +61,7 @@ vosu-plugin-api = { path = "../vosu-plugin-api" }
 vosu-plugin-internal = { path = "../vosu-plugin-internal" }
 vosu-surface = { path = "../vosu-surface" }
 vosu-sys = { path = "../vosu-sys" }
-zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 zmij = "=1.0.23"
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -1,5 +1,7 @@
 use super::*;
-pub(super) use vosu_net::streaming::{open_preflighted_zip, preflight_zip_entries};
+pub(super) use vosu_net::streaming::{
+    open_preflighted_zip, preflight_zip_entries, zip_entry_unix_mode,
+};
 
 /// Download, verify and extract the one expected root executable. The caller
 /// may then spawn `helper_path`, wait for its exact identity, and call
@@ -214,13 +216,11 @@ pub(super) fn validate_archive_shape(
         if !is_executable && !is_license {
             return Err(UpdateError::Metadata(format!(
                 "unexpected archive member {}",
-                entry.name()
+                String::from_utf8_lossy(raw)
             )));
         }
         if entry.is_dir()
-            || entry
-                .unix_mode()
-                .is_some_and(|mode| mode & 0o170000 == 0o120000)
+            || zip_entry_unix_mode(&entry).is_some_and(|mode| mode & 0o170000 == 0o120000)
         {
             return Err(UpdateError::Metadata(
                 "archive directory or symlink is forbidden".into(),
@@ -287,13 +287,11 @@ pub(super) fn extract_staged_binary_with_limit(
         if !is_executable && !is_license {
             return Err(UpdateError::Metadata(format!(
                 "unexpected archive member {}",
-                entry.name()
+                String::from_utf8_lossy(raw)
             )));
         }
         if entry.is_dir()
-            || entry
-                .unix_mode()
-                .is_some_and(|mode| mode & 0o170000 == 0o120000)
+            || zip_entry_unix_mode(&entry).is_some_and(|mode| mode & 0o170000 == 0o120000)
         {
             return Err(UpdateError::Metadata(
                 "archive directories and symlinks are forbidden".into(),
