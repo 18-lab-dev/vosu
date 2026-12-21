@@ -1051,8 +1051,8 @@ errors are fixed redacted diagnostics `{"error"}`.
 | `GET /api/catalog/installed` | Installed records (kind, id, version, exact source, `installed_for`, runtime, approval presence) |
 | `POST /api/catalog/uninstall/preview` `{"kind","id","source"}` | The U0 removal closure and the stored `data` and saved settings of each package in it, or `409` with `detail.dependents` |
 | `POST /api/catalog/uninstall` `{"kind","id","source","remove_data":[{"kind","id"}],"remove_settings":[{"kind","id"}]}` | `{"job_id"}`; `409` when either list names a package this uninstall keeps. Leaving out `remove_settings` keeps all settings |
-| `GET /api/catalog/leftover-data` | `{"data":[…]}`: stored data and saved settings of plugins that are no longer present |
-| `POST /api/catalog/leftover-data/remove` `{"id","data","settings"}` | `{"job_id"}`; `data` and `settings` are booleans, at least one `true`; `404` when that plugin left nothing behind |
+| `GET /api/catalog/leftover-data` | `{"data":[…]}`: stored data and saved settings of plugins and overlays that are no longer present |
+| `POST /api/catalog/leftover-data/remove` `{"kind","id","data","settings"}` | `{"job_id"}`; `data` and `settings` are booleans, at least one `true`; `404` when that package left nothing behind |
 | `POST /api/catalog/promote` `{"kind","id","source"}` | `{"promoted"}` |
 | `GET /api/catalog/offers`, `POST /api/catalog/offers/<offer_id>/accept` | G0 offers; a requested-reason plan |
 | `GET /api/catalog/art?url=` | Listed art only, inert sandboxed document |
@@ -1449,9 +1449,20 @@ The request then names exactly the packages whose data (`remove_data`) and
 whose settings (`remove_settings`) the user chose; everything else stays. The
 dashboard shows an unchecked choice for each and says that settings include any
 passwords and API keys. A failed deletion is reported after the others have
-run. What was kept from a plugin can be deleted later on the Plugins page, with
-the same two choices: a `<data>/plugins/<id>` folder or saved settings whose id
-belongs to no bundled, installed, local or development plugin in any state.
+run.
+
+What was kept can be deleted later, with the same two choices:
+
+- **Plugins page:** a `<data>/plugins/<id>` folder or saved settings whose id
+  belongs to no bundled, installed, local or development plugin in any state.
+- **Overlays page:** saved settings of an overlay that has no installed record
+  and no folder, neither in the current static folder nor in the one vosu
+  started with. Overlays store no other data. While one of those folders cannot
+  be read, nothing is listed. An official 1.x overlay whose replacement is not
+  finished is never listed, because the migration still has to move its
+  settings; nothing is listed either while the migration journal cannot be read.
+
+Leftovers of removed tools are not listed.
 
 A file the operating system still holds open, such as a loaded DLL on Windows,
 can make a move fail; the whole removal then rolls back. Promoting an installed

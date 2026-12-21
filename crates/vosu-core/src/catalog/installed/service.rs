@@ -46,9 +46,10 @@ pub trait RemovalRuntime: Send + Sync {
     /// What `remove_data` and `remove_settings` would delete for each target
     /// that has either.
     fn stored_data(&self, targets: Vec<DataTarget>) -> HandoffFuture<'_, Vec<StoredData>>;
-    /// Ids that have a plugin data folder or saved settings but no plugin:
-    /// not bundled, not installed, not a local or development package.
-    fn leftover_plugins(&self) -> HandoffFuture<'_, Vec<String>>;
+    /// Packages that are gone but left data or saved settings: plugins that
+    /// are not bundled, installed, local or in development, and overlays with
+    /// no folder.
+    fn leftovers(&self) -> HandoffFuture<'_, Vec<DataTarget>>;
 }
 
 /// Exact installed identity plus the user's explicit data choices.
@@ -120,23 +121,13 @@ impl UninstallService {
         let data = self.shared.runtime.stored_data(targets).await;
         Ok(RemovalPreview { plan, data })
     }
-    /// Data folders and saved settings of plugins that are no longer present.
+    /// Data and saved settings of plugins and overlays that are gone.
     pub async fn leftover_data(&self) -> Vec<StoredData> {
-        let targets = self
-            .shared
-            .runtime
-            .leftover_plugins()
-            .await
-            .into_iter()
-            .map(|id| DataTarget {
-                kind: InstalledKind::Plugin,
-                id,
-            })
-            .collect();
+        let targets = self.shared.runtime.leftovers().await;
         self.shared.runtime.stored_data(targets).await
     }
-    /// Delete what the user chose of one removed plugin's leftovers as a
-    /// catalog job. The gate keeps an install from bringing the plugin back
+    /// Delete what the user chose of one removed package's leftovers as a
+    /// catalog job. The gate keeps an install from bringing the package back
     /// while they go away.
     pub async fn remove_leftover_data(
         &self,
@@ -146,19 +137,19 @@ impl UninstallService {
         if self.shared.cancel.is_cancelled() {
             return Err(UninstallError::Shutdown);
         }
+        let target = [DataTarget {
+            kind: choice.kind,
+            id: choice.id,
+        }];
         let operation = registry.begin_operation()?;
-        let leftover = self.shared.runtime.leftover_plugins().await;
-        if !leftover.contains(&choice.id) {
-            return Err(UninstallError::NoLeftoverData(choice.id));
+        if !self.shared.runtime.leftovers().await.contains(&target[0]) {
+            let [target] = target;
+            return Err(UninstallError::NoLeftoverData(target.id));
         }
         let response = operation.track_job("removing data")?;
         let shared = Arc::clone(&self.shared);
         *self.worker.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(self.runtime.spawn(async move {
-                let target = [DataTarget {
-                    kind: InstalledKind::Plugin,
-                    id: choice.id,
-                }];
                 let chosen = |on: bool| if on { &target[..] } else { &[] };
                 let result = delete(
                     &shared,

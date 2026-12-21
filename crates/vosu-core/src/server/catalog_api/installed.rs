@@ -151,14 +151,14 @@ pub(super) async fn uninstall(inner: &Inner, body: &[u8]) -> ApiResult {
     Ok(json(StatusCode::OK, &response))
 }
 
-/// `GET /api/catalog/leftover-data`: data folders and saved settings of
-/// removed plugins.
+/// `GET /api/catalog/leftover-data`: data and saved settings of removed
+/// plugins and overlays.
 pub(super) async fn leftover_data(inner: &Inner) -> ApiResult {
     let data = uninstaller(inner)?.leftover_data().await;
     Ok(json(StatusCode::OK, &json!({"data": data})))
 }
 
-/// Deletes what the user chose of the one named plugin's leftovers as a
+/// Deletes what the user chose of the one named package's leftovers as a
 /// catalog job; choosing nothing is a malformed request.
 pub(super) async fn remove_leftover_data(inner: &Inner, body: &[u8]) -> ApiResult {
     let choice: LeftoverRemoval = parse(body)?;

@@ -115,6 +115,13 @@ def main():
         plugin_settings.parent.mkdir(parents=True, exist_ok=True)
         plugin_settings.write_text(json.dumps({
             'version': 1, 'plugins': {'acme.extra': {'API_KEY': PLUGIN_SECRET, 'RATE': 1}}}), encoding='utf-8')
+        # Overlay settings: one overlay is gone, in two profiles, and the other
+        # is installed by the browser phase.
+        overlay_settings = daemon.config / 'settings'
+        (overlay_settings / 'profiles/stream').mkdir(parents=True)
+        (overlay_settings / 'profiles.json').write_text(json.dumps({'active': 'default', 'profiles': ['default', 'stream']}), encoding='utf-8')
+        for name in ['gone-overlay', 'profiles/stream/gone-overlay', 'catalog-overlay']:
+            (overlay_settings / f'{name}.settings.values.toml').write_text(f'token = "{PLUGIN_SECRET}"\n', encoding='utf-8')
         official = root / 'official'
         (official / 'lib').mkdir(parents=True)
         shutil.copy2(process_library, official / 'lib' / process_library.name)
@@ -206,6 +213,7 @@ def main():
                 # Only the removed plugin's settings went from the shared file.
                 saved = json.loads(plugin_settings.read_text(encoding='utf-8'))['plugins']
                 assert 'acme.extra' not in saved and saved['acme.echo']['LABEL'] == 'from the dashboard', list(saved)
+                assert [path.name for path in overlay_settings.rglob('*.settings.values.toml')] == ['catalog-overlay.settings.values.toml']
                 status = api('status', headers)
                 assert 'acme.echo' in status['pending_restart'], status
                 # D1: reviewing the game offer downloaded nothing (its review was cancelled).

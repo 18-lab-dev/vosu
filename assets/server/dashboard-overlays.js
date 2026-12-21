@@ -3,6 +3,7 @@
 // order, name or author), Grid/List view and lazy live previews. The cards
 // are the overlay host's server-rendered markup; this module only hides,
 // orders and styles them, so a live preview frame is never rebuilt.
+import { mountLeftovers } from './dashboard-catalog-flow.js';
 import { arrange, byName, createListToolbar } from './dashboard-list.js';
 
 export function normalizeSearchText(value) {
@@ -115,8 +116,9 @@ export function observePreviews(root = document) {
 
 // Mounts the toolbar above `results` and returns the list controller.
 // `pinnedIds()` is the pin order; `afterChange()` runs after cards were
-// shown, hidden or moved (keyboard grid refresh).
-export function mountOverlayList({ results, searchInput, pinnedIds, announce, afterChange }) {
+// shown, hidden or moved (keyboard grid refresh). What removed overlays left
+// behind is listed below the cards.
+export function mountOverlayList({ results, searchInput, pinnedIds, announce, afterChange, requestJson, notify, errorText }) {
   const cards = () => Array.from(results.querySelectorAll(':scope > .counter-card[data-overlay-id]'));
   const toolbar = createListToolbar({
     page: 'overlays',
@@ -128,6 +130,8 @@ export function mountOverlayList({ results, searchInput, pinnedIds, announce, af
     onChange: () => { applyView(); order(); filter(); },
   });
   results.before(toolbar.element);
+  const leftovers = mountLeftovers({ kind: 'overlay', requestJson, notify, errorText });
+  results.after(leftovers.element);
 
   function applyView() {
     results.dataset.view = toolbar.state.view;
@@ -194,7 +198,7 @@ export function mountOverlayList({ results, searchInput, pinnedIds, announce, af
   applyView();
   return {
     // A new list (load, rescan, delete): order, filter and start watching.
-    refresh() { order(); filter(); observePreviews(results); },
+    refresh() { order(); filter(); observePreviews(results); leftovers.load(); },
     order() { order(); filter(); },
     filter,
   };

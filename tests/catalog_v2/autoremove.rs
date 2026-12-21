@@ -72,7 +72,7 @@ impl RemovalRuntime for Lifecycle {
     fn stored_data(&self, _: Vec<DataTarget>) -> HandoffFuture<'_, Vec<StoredData>> {
         Box::pin(async { Vec::new() })
     }
-    fn leftover_plugins(&self) -> HandoffFuture<'_, Vec<String>> {
+    fn leftovers(&self) -> HandoffFuture<'_, Vec<DataTarget>> {
         Box::pin(async { Vec::new() })
     }
 }

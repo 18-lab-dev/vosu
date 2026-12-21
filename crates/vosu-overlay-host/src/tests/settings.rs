@@ -31,7 +31,17 @@ fn removing_saved_values_covers_every_profile_of_one_overlay_only() {
     let files = store.saved_value_files("counter").unwrap();
     assert_eq!(files.len(), 3, "{files:?}");
     assert!(files.contains(&older) && files.contains(&store.values_path("counter")));
+    // Only an overlay whose folder is gone counts as removed.
+    assert!(store.orphaned_values().unwrap().is_empty());
+    std::fs::remove_dir_all(root.path().join("static/counter")).unwrap();
+    assert_eq!(store.orphaned_values().unwrap(), ["counter"]);
+    // Without the overlay folder nothing can be called removed.
+    let folder = root.path().join("static");
+    std::fs::rename(&folder, root.path().join("unmounted")).unwrap();
+    assert!(store.orphaned_values().is_err());
+    std::fs::rename(root.path().join("unmounted"), &folder).unwrap();
     store.remove_saved_values("counter").unwrap();
+    assert!(store.orphaned_values().unwrap().is_empty());
     assert!(files.iter().all(|path| !path.exists()));
     assert_eq!(store.saved_value_files("other").unwrap().len(), 1);
     assert!(store.remove_saved_values("../other").is_err());

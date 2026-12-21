@@ -428,6 +428,38 @@ impl SettingsStore {
         Ok(files)
     }
 
+    /// Names with saved values in any profile, but no folder of that name
+    /// under the overlay root. A root that cannot be read is an error: then
+    /// nobody can tell which overlays are gone.
+    pub fn orphaned_values(&self) -> Result<Vec<String>, SettingsError> {
+        let _guard = PROFILE_MUTATIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        fs::read_dir(&self.static_root)?;
+        let mut names = std::collections::BTreeSet::new();
+        for profile in self.profiles_locked()?.profiles {
+            let entries = match fs::read_dir(self.profile_root(&profile)?) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            for entry in entries {
+                let file = entry?.file_name();
+                let name = file.to_str().and_then(|file| {
+                    file.strip_suffix(".settings.values.toml")
+                        .or_else(|| file.strip_suffix(".values.json"))
+                });
+                if let Some(name) = name
+                    && validate_component(name).is_ok()
+                    && fs::symlink_metadata(self.static_root.join(name)).is_err()
+                {
+                    names.insert(name.to_owned());
+                }
+            }
+        }
+        Ok(names.into_iter().collect())
+    }
+
     /// Deletes [`Self::saved_value_files`], for an uninstalled overlay whose
     /// settings the user chose to delete.
     pub fn remove_saved_values(&self, name: &str) -> Result<(), SettingsError> {

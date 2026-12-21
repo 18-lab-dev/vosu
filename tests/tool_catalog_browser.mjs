@@ -332,6 +332,29 @@ try {
   await overlay.getByText('Installed', { exact: true }).waitFor({ timeout: 15000 });
   await overlay.screenshot({ path: `${evidence}/overlay-installed.png` });
 
+  // 8b. The Overlays page lists settings of overlays that are gone. The one
+  // just installed has saved settings too, and is not listed.
+  await page.goto(`${DASHBOARD}/`);
+  const overlayLeftover = page.locator('#catalog-leftover');
+  await overlayLeftover.waitFor({ timeout: 15000 });
+  await overlayLeftover.locator('summary').click();
+  check(await overlayLeftover.locator('summary h2').textContent() === 'Data and settings of removed overlays', 'the Overlays page does not say whose leftovers it lists');
+  const gone = overlayLeftover.locator('[data-leftover]');
+  check(await gone.count() === 1 && await gone.getAttribute('data-leftover') === 'gone-overlay',
+    `the leftovers are not exactly the removed overlay: ${await overlayLeftover.textContent()}`);
+  check((await gone.textContent()).split('gone-overlay.settings.values.toml').length === 3, 'a settings profile of the removed overlay is not named');
+  check(!(await page.content()).includes(pluginSecret), 'a saved overlay secret is shown');
+  await overlayLeftover.getByRole('button', { name: 'Delete what gone-overlay left behind', exact: true }).click();
+  dialog = page.locator('dialog.catalog-leftover[open]');
+  await dialog.waitFor();
+  check(await dialog.locator('[data-remove-data]').count() === 0, 'data is offered for an overlay that stored none');
+  const goneSettings = dialog.locator('[data-remove-settings="gone-overlay"]');
+  check(!await goneSettings.isChecked() && await dialog.getByRole('button', { name: 'Delete selected', exact: true }).isDisabled(), 'deleting overlay settings is preselected');
+  await goneSettings.check();
+  await dialog.screenshot({ path: `${evidence}/leftover-overlay.png` });
+  await dialog.getByRole('button', { name: 'Delete selected', exact: true }).click();
+  await overlayLeftover.waitFor({ state: 'hidden', timeout: 15000 });
+
   // 9. Untrust while acme.echo runs in-process: revocation pending restart.
   // The UI must say it is still running, never that it stopped.
   ({ row, toggle } = await trustToggle(page, first));

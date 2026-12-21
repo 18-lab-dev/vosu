@@ -97,6 +97,9 @@ mod tests {
         fn saved_value_files(&self, _: &str) -> Result<Vec<PathBuf>, String> {
             unreachable!("fixture has no saved values")
         }
+        fn orphaned_values(&self) -> Result<Vec<String>, String> {
+            unreachable!("fixture has no saved values")
+        }
         fn remove_saved_values(&self, _: &str) -> Result<(), String> {
             unreachable!("fixture has no saved values")
         }

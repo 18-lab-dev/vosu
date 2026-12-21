@@ -289,9 +289,10 @@ async fn uninstall_preview_start_and_promote_share_the_operation_gate() {
     request["remove_settings"] = json!([]);
     // Leftovers: both choices are stated, and at least one is made.
     for body in [
-        json!({"id":"acme.gone"}),
-        json!({"id":"acme.gone","data":true}),
-        json!({"id":"acme.gone","data":false,"settings":false}),
+        json!({"id":"acme.gone","data":true,"settings":true}),
+        json!({"kind":"plugin","id":"acme.gone"}),
+        json!({"kind":"plugin","id":"acme.gone","data":true}),
+        json!({"kind":"plugin","id":"acme.gone","data":false,"settings":false}),
     ] {
         let (status, _) = fixture
             .dashboard(Method::POST, "/api/catalog/leftover-data/remove", body)

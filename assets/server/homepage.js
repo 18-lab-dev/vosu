@@ -1888,7 +1888,7 @@ import {
   window.addEventListener('vosu:catalog-changed', refreshPluginCount);
   if (pageKey() === 'installed' && !requestedOverlay && results) {
     state.overlayList = mountOverlayList({
-      results, searchInput, pinnedIds: () => state.pinnedIds, announce: announceSoon, afterChange: () => state.roving?.refresh(),
+      results, searchInput, pinnedIds: () => state.pinnedIds, announce: announceSoon, afterChange: () => state.roving?.refresh(), requestJson, notify, errorText,
     });
   }
   const listed = (pageKey() === 'installed' || pageKey() === 'available') && !requestedOverlay;

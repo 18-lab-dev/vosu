@@ -143,6 +143,7 @@ async fn saved_settings_go_only_by_their_own_choice() {
     // The same two choices for what was left behind.
     let remove = |data, settings| {
         let choice = LeftoverRemoval {
+            kind: InstalledKind::Plugin,
             id: "acme.app".into(),
             data,
             settings,
@@ -180,6 +181,7 @@ async fn data_kept_by_an_uninstall_can_be_deleted_later_but_never_an_installed_p
     assert_eq!(left, [data_of("acme.app"), data_of("acme.dep")]);
     let remove = |id: &'static str| {
         let choice = LeftoverRemoval {
+            kind: InstalledKind::Plugin,
             id: id.into(),
             data: true,
             settings: false,
@@ -188,6 +190,20 @@ async fn data_kept_by_an_uninstall_can_be_deleted_later_but_never_an_installed_p
             .service
             .remove_leftover_data(&fixture.registry, choice)
     };
+    // The same id as another kind of package is not this plugin.
+    let overlay = LeftoverRemoval {
+        kind: InstalledKind::Overlay,
+        id: "acme.dep".into(),
+        data: true,
+        settings: true,
+    };
+    let refused = fixture
+        .service
+        .remove_leftover_data(&fixture.registry, overlay);
+    assert_eq!(
+        refused.await.unwrap_err(),
+        UninstallError::NoLeftoverData("acme.dep".into())
+    );
     for id in ["acme.other", "../data", "acme.unknown"] {
         let error = remove(id).await.unwrap_err();
         assert_eq!(error, UninstallError::NoLeftoverData(id.into()));

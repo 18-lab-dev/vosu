@@ -230,7 +230,7 @@ impl RemovalRuntime for Recorder {
             .collect();
         Box::pin(async { stored })
     }
-    fn leftover_plugins(&self) -> HandoffFuture<'_, Vec<String>> {
+    fn leftovers(&self) -> HandoffFuture<'_, Vec<DataTarget>> {
         let store = InstalledStore::open(self.layout.lock().unwrap().clone().unwrap()).unwrap();
         let mut ids: Vec<_> = std::fs::read_dir(self.data.lock().unwrap().clone().unwrap())
             .unwrap()
@@ -238,7 +238,12 @@ impl RemovalRuntime for Recorder {
             .filter(|id| store.plugin(id).is_none())
             .collect();
         ids.sort();
-        Box::pin(async { ids })
+        let targets = ids.into_iter().map(|id| DataTarget {
+            kind: InstalledKind::Plugin,
+            id,
+        });
+        let targets = targets.collect();
+        Box::pin(async { targets })
     }
 }
 

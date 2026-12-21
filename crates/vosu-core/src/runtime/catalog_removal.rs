@@ -75,6 +75,22 @@ impl RootRemoval {
         }
     }
 
+    /// Blocking. Overlays whose folder is gone but whose settings are not.
+    fn leftover_overlays(handoff: &RootHandoff, installed: &BTreeSet<String>) -> Vec<String> {
+        let orphaned = |overlay: &Arc<dyn OverlayComposition>| overlay.orphaned_values().ok();
+        let unfinished = match &handoff.migration {
+            Some(migration) => migration.unfinished_overlays(),
+            None => Some(Vec::new()),
+        };
+        unused_overlay_settings(
+            handoff.overlay.get().and_then(orphaned),
+            handoff.overlays.as_deref(),
+            unfinished,
+            installed,
+        )
+        .unwrap_or_default()
+    }
+
     /// Blocking. Settings that cannot be read are not offered.
     fn stored_settings(
         handoff: &RootHandoff,
@@ -103,6 +119,27 @@ impl RootRemoval {
             values,
         })
     }
+}
+
+/// The `orphaned` overlays whose settings nothing can still need: not an
+/// installed record, not a folder in the root vosu `started` with (catalog
+/// overlays stay there when the static folder changes, K0), and not a 1.x
+/// overlay whose migration is `unfinished`. `None` while any of that cannot be
+/// told. Blocking.
+fn unused_overlay_settings(
+    orphaned: Option<Vec<String>>,
+    started: Option<&std::path::Path>,
+    unfinished: Option<Vec<String>>,
+    installed: &BTreeSet<String>,
+) -> Option<Vec<String>> {
+    let (mut ids, started, unfinished) = (orphaned?, started?, unfinished?);
+    fs::read_dir(started).ok()?;
+    ids.retain(|id| {
+        !installed.contains(id)
+            && !unfinished.contains(id)
+            && fs::symlink_metadata(started.join(id)).is_err()
+    });
+    Some(ids)
 }
 
 impl RemovalRuntime for RootRemoval {
@@ -302,7 +339,17 @@ impl RemovalRuntime for RootRemoval {
         })
     }
 
-    fn leftover_plugins(&self) -> HandoffFuture<'_, Vec<String>> {
+    fn leftovers(&self) -> HandoffFuture<'_, Vec<DataTarget>> {
+        let catalog = self.runtime.get().and_then(Weak::upgrade);
+        let installed: BTreeSet<_> = catalog
+            .as_ref()
+            .and_then(|catalog| catalog.installed())
+            .map(|store| store.snapshot().records)
+            .into_iter()
+            .flatten()
+            .filter(|record| record.kind == InstalledKind::Overlay)
+            .map(|record| record.id)
+            .collect();
         let known = self.known.get().cloned();
         let live = self.live();
         let handoff = Arc::clone(&self.handoff);
@@ -311,6 +358,7 @@ impl RemovalRuntime for RootRemoval {
                 let Some(known) = known.and_then(|known| known()) else {
                     return Vec::new();
                 };
+                let overlays = Self::leftover_overlays(&handoff, &installed);
                 let settings = handoff.host.settings().stored_plugins();
                 let ids: BTreeSet<_> = fs::read_dir(&handoff.plugin_data)
                     .into_iter()
@@ -332,7 +380,11 @@ impl RemovalRuntime for RootRemoval {
                             && !live.contains(id)
                     })
                     .collect();
-                ids.into_iter().collect()
+                let target = |kind| move |id| DataTarget { kind, id };
+                ids.into_iter()
+                    .map(target(InstalledKind::Plugin))
+                    .chain(overlays.into_iter().map(target(InstalledKind::Overlay)))
+                    .collect()
             })
             .await
             .unwrap_or_default()
@@ -343,6 +395,69 @@ impl RemovalRuntime for RootRemoval {
 #[cfg(all(test, feature = "test-harness"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_settings_that_something_may_still_need_are_no_leftovers() {
+        let root = tempfile::tempdir().unwrap();
+        let started = root.path().join("static");
+        fs::create_dir_all(started.join("elsewhere")).unwrap();
+        let ids = |ids: &[&str]| Some(ids.iter().map(|&id| id.to_owned()).collect::<Vec<_>>());
+        let orphaned = ids(&["elsewhere", "gone", "pending", "recorded"]);
+        let installed = BTreeSet::from(["recorded".to_owned()]);
+        assert_eq!(
+            unused_overlay_settings(
+                orphaned.clone(),
+                Some(&started),
+                ids(&["pending"]),
+                &installed
+            ),
+            ids(&["gone"])
+        );
+        // An unreadable overlay folder or migration journal decides nothing.
+        let missing = root.path().join("unmounted");
+        for (orphaned, started, unfinished) in [
+            (None, Some(started.as_path()), ids(&[])),
+            (orphaned.clone(), Some(missing.as_path()), ids(&[])),
+            (orphaned.clone(), None, ids(&[])),
+            (orphaned, Some(started.as_path()), None),
+        ] {
+            assert_eq!(
+                unused_overlay_settings(orphaned, started, unfinished, &installed),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn an_unfinished_overlay_migration_keeps_its_settings() {
+        use crate::migration::{IntentStatus, load_journal, save_journal};
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        let migration = catalog_migration::MigrationRuntime::open(&config, None);
+        assert_eq!(migration.unfinished_overlays(), Some(Vec::new()));
+        fs::create_dir_all(config.join("tools")).unwrap();
+        fs::write(
+            config.join("tools/overlay-catalog-state.json"),
+            r#"{"pp-counter":{"source":"18-lab-dev/vosu-overlays","version":"0.4.0"}}"#,
+        )
+        .unwrap();
+        // Runs the first-start migration, which queues the replacement.
+        crate::migration::tests_intents::seed_legacy_runtime(
+            &config,
+            &root.path().join("data"),
+            &[],
+        );
+        assert_eq!(
+            migration.unfinished_overlays(),
+            Some(vec!["pp-counter".to_owned()])
+        );
+        let mut journal = load_journal(&config).unwrap().unwrap();
+        journal.pending_intents[0].status = IntentStatus::Completed;
+        save_journal(&config, &mut journal).unwrap();
+        assert_eq!(migration.unfinished_overlays(), Some(Vec::new()));
+        fs::write(config.join("migration-v2-journal.json"), "broken").unwrap();
+        assert_eq!(migration.unfinished_overlays(), None);
+    }
 
     #[tokio::test]
     async fn leftover_data_is_only_what_a_removed_plugin_left_behind() {
@@ -395,18 +510,18 @@ mod tests {
             known: OnceLock::new(),
         };
         // Nothing is offered before the present plugins are known.
-        assert!(removal.leftover_plugins().await.is_empty());
+        assert!(removal.leftovers().await.is_empty());
         let _ = removal
             .known
             .set(Arc::new(|| Some(BTreeSet::from(["acme.installed".into()]))));
-        assert_eq!(
-            removal.leftover_plugins().await,
-            ["acme.gone", "acme.keyed", "vosu.tools.gone"]
-        );
         let target = |id: &str| DataTarget {
             kind: InstalledKind::Plugin,
             id: id.into(),
         };
+        assert_eq!(
+            removal.leftovers().await,
+            ["acme.gone", "acme.keyed", "vosu.tools.gone"].map(target)
+        );
         let settings = Some(StoredSettings {
             files: vec![settings_file.display().to_string()],
             values: Some(2),
@@ -456,8 +571,8 @@ mod tests {
         assert!(reopened.load("acme.gone").unwrap().is_empty());
         assert_eq!(reopened.load("acme.keyed").unwrap().len(), 2);
         assert_eq!(
-            removal.leftover_plugins().await,
-            ["acme.keyed", "vosu.tools.gone"]
+            removal.leftovers().await,
+            ["acme.keyed", "vosu.tools.gone"].map(target)
         );
         logger.shutdown().await.unwrap();
     }

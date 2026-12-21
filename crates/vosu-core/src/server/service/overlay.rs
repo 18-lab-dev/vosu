@@ -35,7 +35,10 @@ pub trait OverlayComposition: Send + Sync {
     /// The files that hold `id`'s saved values, in every settings profile
     /// (catalog removal). Blocking.
     fn saved_value_files(&self, id: &str) -> Result<Vec<PathBuf>, String>;
-    /// Deletes exactly those files. Blocking.
+    /// Overlays with saved values but no folder in the current overlay root;
+    /// an error when that root cannot be read. Blocking.
+    fn orphaned_values(&self) -> Result<Vec<String>, String>;
+    /// Deletes exactly the files `saved_value_files` names. Blocking.
     fn remove_saved_values(&self, id: &str) -> Result<(), String>;
     /// Whether `name` is one overlay folder component the host accepts.
     fn valid_folder(&self, name: &str) -> bool;

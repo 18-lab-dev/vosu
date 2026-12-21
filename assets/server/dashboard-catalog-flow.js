@@ -339,11 +339,11 @@ function pathList(...items) {
 }
 
 // The exact files and folders that deleting one package's data removes.
-export const storedPaths = (data) => pathList(...data.paths.map((entry) => [node('code', entry.path), ` · ${sizeText(entry.bytes)}`]));
+const storedPaths = (data) => pathList(...data.paths.map((entry) => [node('code', entry.path), ` · ${sizeText(entry.bytes)}`]));
 
 // Where its saved settings are. Plugins share one file, so only this
 // package's values in it go.
-export const storedSettings = ({ files, values }) => pathList(...files.map((file) => (values === null
+const storedSettings = ({ files, values }) => pathList(...files.map((file) => (values === null
   ? [node('code', file)]
   : [`${values} saved ${values === 1 ? 'setting' : 'settings'} in `, node('code', file)])));
 
@@ -449,8 +449,51 @@ export async function uninstallFlow({ target, name, requestJson, notify, errorTe
   return preview;
 }
 
-// What one removed plugin left behind: the same two choices, then the job.
-export function deleteLeftoverData({ data, requestJson, notify, errorText }) {
+const GONE = {
+  plugin: 'This plugin is no longer installed.',
+  overlay: 'This overlay is no longer in your overlay folder.',
+};
+
+// What removed packages of one kind left behind, as a folded section that is
+// hidden while there is nothing. `load()` reads the list again.
+export function mountLeftovers({ kind, ...context }) {
+  const title = node('h2', `Data and settings of removed ${kind}s`); title.id = 'catalog-leftover-title';
+  const count = node('span', '', 'catalog-installed__count');
+  const summary = node('summary');
+  summary.append(title, count);
+  const items = node('ul', undefined, 'catalog-installed__list');
+  const element = node('details', undefined, 'catalog-installed');
+  element.id = 'catalog-leftover';
+  element.hidden = true;
+  element.setAttribute('aria-labelledby', title.id);
+  element.append(summary, items);
+  async function load() {
+    let list = [];
+    try { list = (await context.requestJson('/api/catalog/leftover-data')).data ?? []; } catch (_error) { /* a disabled catalog is named elsewhere */ }
+    list = list.filter((data) => data.kind === kind);
+    element.hidden = !list.length;
+    count.textContent = String(list.length);
+    items.replaceChildren(...list.map((data) => {
+      const item = node('li', undefined, 'catalog-installed__item');
+      item.dataset.leftover = data.id;
+      const label = node('p');
+      label.append(node('strong', data.id));
+      const controls = node('div', undefined, 'tool-card__actions');
+      controls.append(button('Delete…', () => deleteLeftoverData({ data, ...context, load }), {
+        className: 'button button-danger', describe: `Delete what ${data.id} left behind`,
+      }));
+      const stored = node('div');
+      stored.append(storedPaths(data));
+      if (data.settings) stored.append(storedSettings(data.settings));
+      item.append(label, stored, controls);
+      return item;
+    }));
+  }
+  return { element, load };
+}
+
+// What one removed package left behind: the same two choices, then the job.
+function deleteLeftoverData({ data, load, requestJson, notify, errorText }) {
   const { dialog, body } = createActionDialog(`Delete what ${data.id} left behind?`, { dismiss: 'explicit' });
   dialog.classList.add('catalog-dialog', 'catalog-leftover');
   const progress = node('p', '', 'field-help');
@@ -460,7 +503,7 @@ export function deleteLeftoverData({ data, requestJson, notify, errorText }) {
   const box = storedChoices(data, data.id, choices, 'Delete');
   const picked = (part) => chosenTargets(choices, part).length > 0;
   const remove = button('Delete selected', async () => {
-    const choice = { id: data.id, data: picked('data'), settings: picked('settings') };
+    const choice = { kind: data.kind, id: data.id, data: picked('data'), settings: picked('settings') };
     const controls = [cancel, remove, ...choices.map(({ check }) => check)];
     for (const control of controls) control.disabled = true;
     try {
@@ -472,12 +515,12 @@ export function deleteLeftoverData({ data, requestJson, notify, errorText }) {
     } catch (error) {
       progress.textContent = errorText(error);
       for (const control of controls) control.disabled = false;
-    } finally { changed(); }
+    } finally { load(); }
   }, { className: 'button button-danger button-danger--solid', disabled: true });
   for (const { check } of choices) {
     check.addEventListener('change', () => { remove.disabled = !choices.some((entry) => entry.check.checked); });
   }
-  body.append(node('p', 'This plugin is no longer installed. Deleting cannot be undone.'), box, progress, actions(cancel, remove));
+  body.append(node('p', `${GONE[data.kind]} Deleting cannot be undone.`), box, progress, actions(cancel, remove));
   cancel.focus();
 }
 

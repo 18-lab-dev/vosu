@@ -1,7 +1,8 @@
 //! Durable data and saved settings of packages being removed, and of plugins
-//! already removed. The two are separate choices, because settings can hold
-//! passwords and API keys. Nothing is deleted unless the user picked it for
-//! that exact package; everything here only names what a choice would delete.
+//! and overlays already removed. The two are separate choices, because
+//! settings can hold passwords and API keys. Nothing is deleted unless the
+//! user picked it for that exact package; everything here only names what a
+//! choice would delete.
 use super::RemovalPlan;
 use crate::catalog::install::InstalledKind;
 use serde::{Deserialize, Serialize};
@@ -36,10 +37,11 @@ pub struct StoredSettings {
     pub values: Option<usize>,
 }
 
-/// The user's choices for one removed plugin.
+/// The user's choices for one removed plugin or overlay.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LeftoverRemoval {
+    pub kind: InstalledKind,
     pub id: String,
     pub data: bool,
     pub settings: bool,

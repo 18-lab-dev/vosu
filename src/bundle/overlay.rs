@@ -200,6 +200,14 @@ impl OverlayComposition for Overlay {
             .map_err(|error| error.to_string())
     }
 
+    fn orphaned_values(&self) -> Result<Vec<String>, String> {
+        self.root
+            .counters
+            .settings_store()
+            .orphaned_values()
+            .map_err(|error| error.to_string())
+    }
+
     fn remove_saved_values(&self, id: &str) -> Result<(), String> {
         self.root
             .counters
