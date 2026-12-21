@@ -215,6 +215,16 @@ There is no per-publication task or reducer polling timer. Heavy
 PP/progressive calculation runs through the blocking pool, while capture and
 shutdown retain their existing generation checks and bounded lifecycle.
 
+A regular tick waits for its calculation only briefly: 50 ms for the first one
+of a map, mode and mods, 5 ms afterwards. If it takes longer, the tick publishes
+the values read from the game and the calculation runs on. No other starts until
+it ends, and later ticks do not wait for it. Its result is applied by the next
+regular tick, unless the map, mode, mods or play it was for is over. Until a map
+has values of its own, or if it cannot be calculated, its map values publish as
+they do before any calculation (zero, empty or null), never as another map's. The
+one exception is a selection without a folder, such as osu!'s theme music, which
+keeps the previous map's values.
+
 Authorized ABI and bundled-surface subscriptions drive sampling lanes. The game plugin synchronously combines direct and tournament-source demand. Gameplay-only lanes stay dormant outside play; root configuration no longer supplies legacy input flags.
 
 Each connection owns a selector plan and schema-local RAII lease. Replacement updates that subscription atomically; disconnect and shutdown release only that lease. API v1 retains independent demand.

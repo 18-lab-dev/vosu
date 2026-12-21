@@ -3,6 +3,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -128,6 +129,7 @@ pub struct StateBundle {
     read_mania_scroll_speed: bool,
     show_mp_commands: bool,
     calculation: Arc<dyn StateCalculationBackend>,
+    running_calculation: Option<reducer::RunningCalculation>,
     calculation_failures: u64,
     published_regular: Option<Arc<RegularState>>,
     published_precise: Option<Arc<PreciseState>>,

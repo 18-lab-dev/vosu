@@ -583,7 +583,7 @@ impl LiveStateCalculationBackend {
 }
 
 impl StateCalculationBackend for LiveStateCalculationBackend {
-    fn calculate<'a>(&'a self, request: StateCalculationRequest) -> StateCalculationFuture<'a> {
+    fn calculate(&self, request: StateCalculationRequest) -> StateCalculationFuture {
         let state = Arc::clone(&self.state);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || Self::calculate_sync(&state, request))

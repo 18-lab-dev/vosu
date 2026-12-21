@@ -105,9 +105,9 @@ pub struct StateCalculationResult {
     pub result: Option<ResultPerformance>,
 }
 
-pub type StateCalculationFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<StateCalculationResult, StateWorkerError>> + Send + 'a>>;
+pub type StateCalculationFuture =
+    Pin<Box<dyn Future<Output = Result<StateCalculationResult, StateWorkerError>> + Send>>;
 
 pub trait StateCalculationBackend: Send + Sync + 'static {
-    fn calculate<'a>(&'a self, request: StateCalculationRequest) -> StateCalculationFuture<'a>;
+    fn calculate(&self, request: StateCalculationRequest) -> StateCalculationFuture;
 }

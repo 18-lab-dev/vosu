@@ -97,6 +97,12 @@ All notable user-visible changes to vosu are documented here. Older sections are
   whose map vosu cannot read or calculate, such as some O2Jam conversions; only
   pp, stars and graphs are missing. Counts osu! runs through while it loads a
   map no longer flash on overlays either.
+- Judgement counts, combo, score, hit errors and game time no longer wait for a
+  map that takes long to calculate. pp, stars and graphs follow when they are
+  ready, and until then read as empty instead of showing the previous map's
+  values. This also applies to maps that cannot be calculated.
+- Maps with hundreds of thousands of timing points load in under a second
+  instead of more than half a minute.
 - osu!stable tournament client: the first search for multiplayer chat no
   longer holds back the other tournament values.
 

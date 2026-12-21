@@ -586,8 +586,12 @@ async fn editor_graph_change_retries_same_time_after_transient_failure() {
         .expect("initial editor calculation");
     failures.store(1, std::sync::atomic::Ordering::Release);
     bounded!(bundle.apply_regular(snapshot(2, RawMenu::Full(menu("new")))))
-        .expect("transient editor calculation is retained");
-    assert_eq!(bundle.previous_state_key, "old:0:");
+        .expect("transient editor calculation keeps the reducer running");
+    assert_eq!(bundle.previous_state_key, "");
+    assert_eq!(
+        bundle.beatmap.checksum, None,
+        "the old map's values are gone"
+    );
     bounded!(bundle.apply_regular(snapshot(
         3,
         RawMenu::Checksum(vosu_osu_model::memory::MenuChecksum {

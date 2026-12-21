@@ -24,14 +24,14 @@ use vosu_osu_state::{
 // (including boot and both clients), or to every prepared-tick result.
 const EXPECTED: [[&str; 4]; 2] = [
     [
-        "094b055c55bdf4f1b4f95bcc80972874e8a075cea97c813f3fcfd75ba9283d07",
-        "2eca3da7c38ccbff3f61a8ec3bf3e26acbe7a051f57490bf7edba78791535806",
+        "6a22863073aa2b6fc815ff0bb3c4dbba5df3b7ffdcde203916967f228394bb47",
+        "0e426f6ca741e5c8e1210f24268aa5953659ea72d2790f098ec8e1430c34781a",
         "98d9cc3ca3cfdb8707a9c20e3d7997a40fc1886fa07294ba19659afcb7d46308",
         "46a1220b1a9e770453b18f02a91d0750281fb3eccd2fbff17f325d61a6acc826",
     ],
     [
-        "9ffbac43295899a5b9c3f05811b6b6c2d9d0cbb975174e712e90c3f51a971fa7",
-        "c97d1428abc17af73d2c46f286ef7dd2a0c8469db37b0d678b94460419659334",
+        "15d2809aa49649e0512f7bc0810cf4adc8877947fe6bebb10b99a7a440282bb0",
+        "be3c80e0d9d3b7d3d8a33e7d324edb233be0d06a450913452a3de028a9785dad",
         "2ed04819e92d36cc59d637ddbc11d5d0851e2df21775a106542811a84f800062",
         "dc3cb45747e66e209d57ec6af94a22cefb4da37ec70f3fa10ac84f8dd4619052",
     ],

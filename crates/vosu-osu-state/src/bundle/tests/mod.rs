@@ -32,7 +32,7 @@ struct RecordingCalculation {
 }
 
 impl StateCalculationBackend for RecordingCalculation {
-    fn calculate<'a>(&'a self, request: StateCalculationRequest) -> StateCalculationFuture<'a> {
+    fn calculate(&self, request: StateCalculationRequest) -> StateCalculationFuture {
         self.requests
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -58,7 +58,7 @@ struct RecordingEmptyCalculation {
 }
 
 impl StateCalculationBackend for RecordingEmptyCalculation {
-    fn calculate<'a>(&'a self, request: StateCalculationRequest) -> StateCalculationFuture<'a> {
+    fn calculate(&self, request: StateCalculationRequest) -> StateCalculationFuture {
         self.requests
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -80,7 +80,7 @@ struct ControlledCalculation {
 }
 
 impl StateCalculationBackend for ControlledCalculation {
-    fn calculate<'a>(&'a self, request: StateCalculationRequest) -> StateCalculationFuture<'a> {
+    fn calculate(&self, request: StateCalculationRequest) -> StateCalculationFuture {
         self.requests
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -117,7 +117,7 @@ struct ProjectionCalculation {
 }
 
 impl StateCalculationBackend for ProjectionCalculation {
-    fn calculate<'a>(&'a self, request: StateCalculationRequest) -> StateCalculationFuture<'a> {
+    fn calculate(&self, request: StateCalculationRequest) -> StateCalculationFuture {
         let value = self.calls.fetch_add(1, std::sync::atomic::Ordering::AcqRel) as f64 + 1.0;
         Box::pin(async move {
             Ok(StateCalculationResult {
@@ -155,7 +155,7 @@ impl StateCalculationBackend for ProjectionCalculation {
 struct EchoCalculation;
 
 impl StateCalculationBackend for EchoCalculation {
-    fn calculate<'a>(&'a self, request: StateCalculationRequest) -> StateCalculationFuture<'a> {
+    fn calculate(&self, request: StateCalculationRequest) -> StateCalculationFuture {
         Box::pin(async move {
             Ok(StateCalculationResult {
                 key: request.key,
@@ -170,7 +170,7 @@ impl StateCalculationBackend for EchoCalculation {
 struct MismatchedCalculation;
 
 impl StateCalculationBackend for MismatchedCalculation {
-    fn calculate<'a>(&'a self, request: StateCalculationRequest) -> StateCalculationFuture<'a> {
+    fn calculate(&self, request: StateCalculationRequest) -> StateCalculationFuture {
         Box::pin(async move {
             let mut key = request.key;
             key.mods_checksum.push_str("-stale");

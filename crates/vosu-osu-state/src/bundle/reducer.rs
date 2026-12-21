@@ -1,5 +1,9 @@
+#[path = "reducer/calculation.rs"]
+mod calculation;
 #[path = "reducer/menu.rs"]
 mod menu;
+
+pub(super) use calculation::RunningCalculation;
 
 use super::*;
 
@@ -53,6 +57,7 @@ impl StateBundle {
             show_mp_commands: false,
             calculation_failures: 0,
             calculation,
+            running_calculation: None,
             published_regular: None,
             published_precise: None,
             precise_dirty: true,
@@ -189,136 +194,6 @@ impl StateBundle {
         }
     }
 
-    pub(super) fn calculation_key(
-        &self,
-        mode: i64,
-        mods: &CalculateMods,
-    ) -> Option<StateCalculationKey> {
-        Some(StateCalculationKey {
-            instance_generation: self.generation,
-            reset_epoch: self.reset_epoch,
-            checksum: self.menu.checksum.clone()?,
-            mode,
-            mods_checksum: mods.checksum.clone(),
-        })
-    }
-
-    pub(super) fn apply_calculation(
-        &mut self,
-        result: StateCalculationResult,
-        expected: &StateCalculationKey,
-        mods: &CalculateMods,
-    ) -> CalculationApplyOutcome {
-        if &result.key != expected {
-            return CalculationApplyOutcome::Mismatched;
-        }
-        let applied =
-            result.beatmap.is_some() || result.gameplay.is_some() || result.result.is_some();
-        let retry_state_key = result
-            .beatmap
-            .as_ref()
-            .is_some_and(|update| update.retry_state_key);
-        if let Some(update) = result.beatmap {
-            if !update.event_only && !update.graph_event_only {
-                self.beatmap.checksum = Some(expected.checksum.clone());
-                self.beatmap.mode = update.original_mode.or(Some(expected.mode));
-                self.beatmap.mods = mods.clone();
-                self.beatmap.first_object_time = update.first_object_time;
-                self.beatmap.full_pp = update.full_pp;
-                if self.calculate_pp
-                    && let Some(pp_acc) = update.pp_acc
-                {
-                    self.beatmap.pp_acc = pp_acc;
-                }
-                if self.source == ClientType::Stable
-                    && let Some(background_filename) = update.background_filename.as_ref()
-                {
-                    self.menu.background_filename = Some(background_filename.clone());
-                }
-                self.beatmap.source_key = update.source_key;
-                self.beatmap.parsed = update.parsed;
-                self.beatmap.graph = update.graph;
-                self.beatmap.graph_mp3_length = update.graph_mp3_length;
-            } else if update.graph_event_only {
-                self.beatmap.graph = update.graph;
-                self.beatmap.graph_mp3_length = update.graph_mp3_length;
-            }
-            self.beatmap.event_status = update.event_status;
-        }
-        if let Some(gameplay) = result.gameplay {
-            self.gameplay.calculated = gameplay;
-            self.beatmap.attributes = Some(gameplay);
-        }
-        if let Some(result) = result.result {
-            self.result_screen.pp = result.pp;
-            self.result_screen.fc_pp = result.fc_pp;
-        }
-        if applied && retry_state_key {
-            CalculationApplyOutcome::AppliedRetryable
-        } else if applied {
-            CalculationApplyOutcome::Applied
-        } else {
-            CalculationApplyOutcome::MatchedEmpty
-        }
-    }
-
-    fn start_calculation(
-        &self,
-        snapshot: &RawRegularSnapshot,
-        status: i64,
-        calculation_mode: i64,
-        calculation_mods: &CalculateMods,
-        key: &StateCalculationKey,
-        entry: Option<Arc<StateBundleSnapshot>>,
-    ) -> (Arc<StateBundleSnapshot>, StateCalculationFuture<'_>) {
-        let phase = if status == GameState::Play.value() as i64 {
-            CalculationPhase::Gameplay
-        } else if status == GameState::ResultScreen.value() as i64 {
-            CalculationPhase::Result
-        } else if status == GameState::Edit.value() as i64 {
-            CalculationPhase::Editor
-        } else {
-            CalculationPhase::Menu
-        };
-        let entry = entry.unwrap_or_else(|| self.materialize_current());
-        let current = self.materialize_current_reusing(Some(&entry));
-        let game_folder = PathBuf::from(&self.global.game_folder);
-        let songs_folder = PathBuf::from(&self.global.songs_folder);
-        let menu_folder = self.menu.folder.clone();
-        let filename = self.menu.filename.clone();
-        let beatmap_path = menu_folder
-            .as_deref()
-            .zip(filename.as_deref())
-            .map_or_else(PathBuf::new, |(folder, filename)| {
-                songs_folder.join(folder).join(filename)
-            });
-        let input = CalculationInput {
-            game_folder,
-            songs_folder,
-            menu_folder,
-            filename,
-            beatmap_path,
-            checksum: key.checksum.clone(),
-            mode: calculation_mode,
-            mods: calculation_mods.clone(),
-            client_scoring: self.source,
-        };
-        let request = StateCalculationRequest {
-            key: key.clone(),
-            input,
-            phase,
-            entry,
-            current: Arc::clone(&current),
-            mods: calculation_mods.clone(),
-            calculate_pp: self.calculate_pp,
-            play_time: self.global.play_time,
-            calculation_reset_generation: self.calculation_reset_generation,
-            gameplay: snapshot.gameplay().and_then(ready).cloned(),
-            result: snapshot.result_screen().and_then(ready).cloned(),
-        };
-        (current, self.calculation.calculate(request))
-    }
-
     fn apply_regular_sync(
         &mut self,
         snapshot: &RawRegularSnapshot,
@@ -331,7 +206,8 @@ impl StateBundle {
                 snapshot.menu(),
                 Some(Ok(ReadStatus::Ready(RawMenu::Full(full)))) if !full.filename.is_empty()
             );
-        let entry = may_calculate.then(|| self.materialize_current());
+        let entry = (may_calculate && self.running_calculation.is_none())
+            .then(|| self.materialize_current());
         // A native lazer process's instance root is only its working
         // directory; its game folder is the data folder read from memory below.
         if self.source == ClientType::Stable
@@ -588,84 +464,6 @@ impl StateBundle {
             }
         }
         None
-    }
-
-    async fn finish_regular_calculation(
-        &mut self,
-        snapshot: &RawRegularSnapshot,
-        pending: PendingRegularCalculation,
-    ) -> Result<Option<Arc<StateBundleSnapshot>>, StateWorkerError> {
-        let PendingRegularCalculation {
-            status,
-            mode: calculation_mode,
-            mods: calculation_mods,
-            key,
-            entry,
-        } = pending;
-        let (current, future) = self.start_calculation(
-            snapshot,
-            status,
-            calculation_mode,
-            &calculation_mods,
-            &key,
-            entry,
-        );
-        let mut current_is_reusable = true;
-        match future.await {
-            Ok(result) => {
-                let outcome = self.apply_calculation(result, &key, &calculation_mods);
-                if outcome != CalculationApplyOutcome::Mismatched {
-                    current_is_reusable = !matches!(
-                        outcome,
-                        CalculationApplyOutcome::Applied
-                            | CalculationApplyOutcome::AppliedRetryable
-                    );
-                    if matches!(
-                        outcome,
-                        CalculationApplyOutcome::Applied
-                            | CalculationApplyOutcome::AppliedRetryable
-                    ) {
-                        self.calculation_failures = 0;
-                    }
-                    if outcome == CalculationApplyOutcome::Applied {
-                        helpers::write_state_key(
-                            &mut self.previous_state_key,
-                            &key.checksum,
-                            calculation_mode,
-                            &key.mods_checksum,
-                        );
-                        self.previous_mp3_length = self.menu.mp3_length;
-                        if status == GameState::Edit.value() as i64 {
-                            self.previous_time = self.global.play_time;
-                        }
-                    }
-                }
-            }
-            Err(StateWorkerError::Transition(message)) => {
-                self.calculation_failures = self.calculation_failures.saturating_add(1);
-
-                if self.calculation_failures <= 10 {
-                    tracing::debug!(
-                        source = ?self.source,
-                        failures = self.calculation_failures,
-                        error = %message,
-                        "state calculation failed; retaining stale state"
-                    );
-                } else if self.calculation_failures == 11 {
-                    tracing::error!(
-                        source = ?self.source,
-                        failures = self.calculation_failures,
-                        error = %message,
-                        "state calculation repeatedly failed; retaining stale state"
-                    );
-                }
-            }
-            Err(error) => return Err(error),
-        }
-        if current_is_reusable {
-            return Ok(Some(current));
-        }
-        Ok(None)
     }
 
     fn stable_mania_metadata(&self, snapshot: &RawPreciseSnapshot) -> StableManiaMetadata {
@@ -990,9 +788,30 @@ impl SnapshotTransition for StateBundle {
         snapshot: Arc<RawRegularSnapshot>,
     ) -> TransitionFuture<'a, RegularTransition<Self::Publication>> {
         Box::pin(async move {
-            let reusable_publication = match self.apply_regular_sync(&snapshot) {
-                Some(pending) => self.finish_regular_calculation(&snapshot, pending).await?,
-                None => None,
+            let started = std::future::poll_fn(|context| {
+                let overdue = self.take_overdue_calculation(context);
+                let pending = self.apply_regular_sync(&snapshot);
+                if let Some((target, result)) = overdue {
+                    self.settle_overdue_calculation(target, result)?;
+                }
+                Poll::Ready(Ok::<_, StateWorkerError>(
+                    pending.and_then(|pending| self.begin_calculation(&snapshot, pending)),
+                ))
+            })
+            .await?;
+            let reusable_publication = if let Some((current, mut running, budget)) = started {
+                match tokio::time::timeout(budget, running.future.as_mut()).await {
+                    Ok(result) => {
+                        let changed = self.settle_calculation(running.target, result)?;
+                        (!changed).then_some(current)
+                    }
+                    Err(_) => {
+                        self.defer_calculation(running);
+                        None
+                    }
+                }
+            } else {
+                None
             };
             let (mode, mods) = self.current_mode_mods(self.global.status);
             let context = self.context(mode, mods);
