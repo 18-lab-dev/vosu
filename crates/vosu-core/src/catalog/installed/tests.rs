@@ -140,6 +140,7 @@ impl Pkg {
             approval: None,
             backend: None,
             process_digests: None,
+            local_build: false,
             installed_for: self.origin,
         }
     }
@@ -231,7 +232,7 @@ impl RemovalRuntime for Recorder {
             .filter_map(|target| {
                 Some(StoredData {
                     paths: vec![StoredPath::read(&data.join(&target.id))?],
-                    settings: None,
+                    settings: Vec::new(),
                     target,
                     in_use: false,
                 })

@@ -325,6 +325,7 @@ fn record(artifact: Artifact, approved: bool) -> InstalledRecord {
         backend: None,
         process_digests: (artifact.runtime == Runtime::Process).then_some(digests),
         artifact: Some(artifact),
+        local_build: false,
         installed_for: InstalledFor::Requested,
     };
     if approved {

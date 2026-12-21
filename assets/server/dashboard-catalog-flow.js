@@ -341,9 +341,9 @@ function pathList(...items) {
 // The exact files and folders that deleting one package's data removes.
 const storedPaths = (data) => pathList(...data.paths.map((entry) => [node('code', entry.path), ` · ${sizeText(entry.bytes)}`]));
 
-// Where its saved settings are. Plugins share one file, so only this
-// package's values in it go.
-const storedSettings = ({ files, values }) => pathList(...files.map((file) => (values === null
+// Where its saved settings are. Native code keeps its settings in one shared
+// file, so only this package's values in it go. A tool can have both kinds.
+const storedSettings = (stored) => pathList(...stored.map(({ file, values }) => (values === null
   ? [node('code', file)]
   : [`${values} saved ${values === 1 ? 'setting' : 'settings'} in `, node('code', file)])));
 
@@ -361,7 +361,7 @@ function storedChoices(data, label, choices, verb = 'Also delete') {
     box.append(choice, contents);
   };
   if (data.paths.length) add('data', `${verb} the data of ${label}`, storedPaths(data));
-  if (data.settings) add('settings', `${verb} the saved settings of ${label}, including any passwords and API keys`, storedSettings(data.settings));
+  if (data.settings.length) add('settings', `${verb} the saved settings of ${label}, including any passwords and API keys`, storedSettings(data.settings));
   if (data.in_use) {
     box.append(node('p', 'Running code still uses this. After vosu restarts, you can delete it on the Plugins page.', 'field-help'));
   }
@@ -484,7 +484,7 @@ export function mountLeftovers({ kind, ...context }) {
       }));
       const stored = node('div');
       stored.append(storedPaths(data));
-      if (data.settings) stored.append(storedSettings(data.settings));
+      if (data.settings.length) stored.append(storedSettings(data.settings));
       item.append(label, stored, controls);
       return item;
     }));

@@ -113,6 +113,10 @@ pub struct InstalledRecord {
     pub approval: Option<ApprovalRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<InstalledBackend>,
+    /// A local build has replaced this tool's files. The record then vouches
+    /// for nothing on disk; the next catalog install writes one without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_build: bool,
     pub installed_for: InstalledFor,
 }
 
@@ -236,6 +240,7 @@ impl InstalledDocument {
                 _ => false,
             };
             if duplicate
+                || (record.local_build && record.kind != InstalledKind::Tool)
                 || !artifact_matches
                 || !record.backend_is_consistent()
                 || !vosu_plugin_api::manifest::files::portable_component(&record.id)
@@ -310,7 +315,8 @@ pub(in crate::catalog) fn publish_records(
 
 /// The current SDK-validated manifest of one committed package, read through
 /// the same confined, bounded asset reader preparation used. It must still be
-/// the recorded kind/id/version; anything else is a refusal, never a guess.
+/// the recorded kind/id/version; anything else is a refusal, never a guess. A
+/// local build has its own version.
 pub(crate) fn read_manifest(
     layout: &InstallLayout,
     record: &InstalledRecord,
@@ -327,7 +333,7 @@ pub(crate) fn read_manifest(
     let fields = manifest.fields();
     if manifest.kind() != record.package_kind()
         || fields.id != record.id
-        || fields.version != record.version
+        || (fields.version != record.version && !record.local_build)
     {
         return Err(mismatch());
     }
@@ -395,7 +401,23 @@ impl InstalledStore {
             && !backend.is_approved()
         {
             backend.approval = Some(approval);
-            self.publish_approvals(document)?;
+            self.publish_next(document)?;
+        }
+        Ok(())
+    }
+
+    /// Records whether a local build has replaced the files of `tool`. The
+    /// caller holds the catalog operation gate, as with `clear_approvals`.
+    pub(crate) fn set_local_build(&self, tool: &str, local: bool) -> Result<(), InstallError> {
+        let mut document = self.snapshot();
+        let record = document
+            .records
+            .iter_mut()
+            .find(|record| record.kind == InstalledKind::Tool && record.id == tool)
+            .ok_or(InstallError::RecordsInvalid)?;
+        if record.local_build != local {
+            record.local_build = local;
+            self.publish_next(document)?;
         }
         Ok(())
     }
@@ -411,7 +433,7 @@ impl InstalledStore {
         let provenance = record.provenance().ok_or(InstallError::RecordsInvalid)?;
         if !record.matches_approval(digests) {
             record.approval = Some(digests.record(id, provenance));
-            self.publish_approvals(document)?;
+            self.publish_next(document)?;
         }
         Ok(())
     }
@@ -449,10 +471,10 @@ impl InstalledStore {
         if !changed {
             return Ok(document.generation);
         }
-        self.publish_approvals(document)
+        self.publish_next(document)
     }
 
-    fn publish_approvals(&self, mut document: InstalledDocument) -> Result<u64, InstallError> {
+    fn publish_next(&self, mut document: InstalledDocument) -> Result<u64, InstallError> {
         document.generation = document
             .generation
             .checked_add(1)

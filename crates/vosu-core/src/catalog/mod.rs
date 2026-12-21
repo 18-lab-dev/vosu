@@ -1,6 +1,7 @@
 //! Core-owned catalog services.
 pub mod approvals;
 pub mod credentials;
+pub mod data_owner;
 pub mod forges;
 pub mod game;
 pub mod install;

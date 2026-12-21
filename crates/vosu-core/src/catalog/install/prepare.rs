@@ -122,6 +122,7 @@ pub(super) async fn prepare(
             process_digests: native.process,
             approval: None,
             backend: native.backend,
+            local_build: false,
             installed_for: InstalledFor::merge(None, add.reason),
         },
         reason: add.reason,

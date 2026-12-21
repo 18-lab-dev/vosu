@@ -56,7 +56,7 @@ async fn an_autoremoved_providers_data_is_named_and_removable_with_its_tool() {
             path: fixture.data.join(id).display().to_string(),
             bytes: Some(id.len() as u64),
         }],
-        settings: None,
+        settings: Vec::new(),
         in_use: false,
     };
     assert_eq!(preview.data, [stored("acme.app"), stored("acme.dep")]);

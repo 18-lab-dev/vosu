@@ -17,7 +17,7 @@ use std::{
     fs,
     sync::{OnceLock, Weak},
 };
-use vosu_plugin_api::manifest::{PackageKind, Registration};
+use vosu_plugin_api::manifest::{PackageKind, Registration, backend_id};
 
 /// Every plugin id vosu currently knows in any state, running or not. `None`
 /// while that is unknown: then no data counts as leftover. Reads folders.
@@ -96,28 +96,38 @@ impl RootRemoval {
         handoff: &RootHandoff,
         settings_file: &std::path::Path,
         target: &DataTarget,
-    ) -> Option<StoredSettings> {
-        let (files, values) = match target.kind {
-            InstalledKind::Plugin => {
-                let stored = handoff.host.settings().stored_overrides(&target.id).ok()?;
-                (vec![settings_file.to_owned()], Some(stored.len()))
-            }
-            InstalledKind::Tool => {
-                let file = handoff.tools.get()?.installed_settings_file(&target.id)?;
-                (vec![file], None)
-            }
-            InstalledKind::Overlay => {
-                let files = handoff.overlay.get()?.saved_value_files(&target.id).ok()?;
-                (files, None)
-            }
+    ) -> Vec<StoredSettings> {
+        let whole = |file: PathBuf| StoredSettings {
+            file: file.display().to_string(),
+            values: None,
         };
-        (values != Some(0) && !files.is_empty()).then(|| StoredSettings {
-            files: files
-                .iter()
-                .map(|path| path.display().to_string())
+        let shared = |owner: &str| {
+            let stored = handoff.host.settings().stored_overrides(owner);
+            let values = stored.map_or(0, |stored| stored.len());
+            (values > 0).then(|| StoredSettings {
+                file: settings_file.display().to_string(),
+                values: Some(values),
+            })
+        };
+        match target.kind {
+            InstalledKind::Plugin => shared(&target.id).into_iter().collect(),
+            InstalledKind::Tool => handoff
+                .tools
+                .get()
+                .and_then(|tools| tools.installed_settings_file(&target.id))
+                .map(whole)
+                .into_iter()
+                .chain(shared(&backend_id(&target.id)))
                 .collect(),
-            values,
-        })
+            InstalledKind::Overlay => handoff
+                .overlay
+                .get()
+                .and_then(|overlay| overlay.saved_value_files(&target.id).ok())
+                .into_iter()
+                .flatten()
+                .map(whole)
+                .collect(),
+        }
     }
 }
 
@@ -325,7 +335,7 @@ impl RemovalRuntime for RootRemoval {
                         let paths: Vec<_> =
                             paths.iter().filter_map(|p| StoredPath::read(p)).collect();
                         let settings = Self::stored_settings(&handoff, &settings_file, &target);
-                        (!paths.is_empty() || settings.is_some()).then_some(StoredData {
+                        (!paths.is_empty() || !settings.is_empty()).then_some(StoredData {
                             target,
                             paths,
                             settings,
@@ -522,10 +532,10 @@ mod tests {
             removal.leftovers().await,
             ["acme.gone", "acme.keyed", "vosu.tools.gone"].map(target)
         );
-        let settings = Some(StoredSettings {
-            files: vec![settings_file.display().to_string()],
+        let settings = vec![StoredSettings {
+            file: settings_file.display().to_string(),
             values: Some(2),
-        });
+        }];
         let stored = removal
             .stored_data(
                 ["acme.gone", "acme.keyed", "acme.absent"]

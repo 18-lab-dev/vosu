@@ -23,17 +23,18 @@ pub struct StoredData {
     pub target: DataTarget,
     /// Data files and folders; empty when the package only saved settings.
     pub paths: Vec<StoredPath>,
-    pub settings: Option<StoredSettings>,
+    /// Every file that holds saved settings; a tool can have two.
+    pub settings: Vec<StoredSettings>,
     /// Loaded plugin code still uses both, so neither can be deleted yet.
     pub in_use: bool,
 }
 
-/// Where a package's saved settings are. Never their names or values.
+/// One file with a package's saved settings. Never their names or values.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoredSettings {
-    pub files: Vec<String>,
-    /// How many values of this package go, when its file also holds other
-    /// packages' settings, which stay. `None`: the files go whole.
+    pub file: String,
+    /// How many values of this package go, when the file also holds other
+    /// packages' settings, which stay. `None`: the file goes whole.
     pub values: Option<usize>,
 }
 

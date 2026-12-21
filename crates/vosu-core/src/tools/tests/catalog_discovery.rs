@@ -45,6 +45,7 @@ async fn revoking_catalog_source_trust_invalidates_launch_sessions_codes_and_job
         process_digests: None,
         approval: None,
         backend: None,
+        local_build: false,
         installed_for: InstalledFor::Requested,
     };
     atomic_json(
@@ -174,6 +175,7 @@ async fn mismatched_drop_in_sorting_before_catalog_tool_does_not_shadow_it() {
             process_digests: None,
             approval: None,
             backend: None,
+            local_build: false,
             installed_for: InstalledFor::Requested,
         },
         InstalledRecord {
@@ -188,6 +190,7 @@ async fn mismatched_drop_in_sorting_before_catalog_tool_does_not_shadow_it() {
             process_digests: None,
             approval: None,
             backend: None,
+            local_build: false,
             installed_for: InstalledFor::Requested,
         },
     ];
@@ -284,6 +287,7 @@ async fn local_official_builds_replace_only_official_catalog_tools_and_keep_thei
         process_digests: None,
         approval: None,
         backend: None,
+        local_build: false,
         installed_for: InstalledFor::Requested,
     };
     atomic_json(

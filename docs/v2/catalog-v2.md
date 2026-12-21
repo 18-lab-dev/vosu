@@ -1490,12 +1490,13 @@ directories are journaled.
 settings by itself, and they are two separate choices, because settings can
 hold passwords and API keys. The preview lists `data` for every package in the
 closure that has either:
-`{"kind","id","paths":[{"path","bytes"}],"settings":{"files","values"},"in_use"}`.
+`{"kind","id","paths":[{"path","bytes"}],"settings":[{"file","values"}],"in_use"}`.
 `paths` names every data file or folder that would go and its size (`null` when
-it could not be measured). `settings` is `null` when none are saved. Otherwise
-`files` names where they are, and `values` counts this package's settings when
-the file also holds other packages' settings, which stay (plugins), or is
-`null` when the files go whole (tools, and overlays in every settings profile).
+it could not be measured). `settings` has one entry per file with saved
+settings and is empty when there is none. `values` counts this package's
+settings when the file also holds other packages' settings, which stay (plugins
+and tool backends), or is `null` when the file goes whole (tool pages, and
+overlays in every settings profile).
 Setting names and values are never returned.
 
 The request then names exactly the packages whose data (`remove_data`) and

@@ -876,6 +876,7 @@ async fn catalog_tool_from_trusted_user_source_is_trusted_automatically() {
         process_digests: None,
         approval: None,
         backend: None,
+        local_build: false,
         installed_for: InstalledFor::Requested,
     };
     atomic_json(
