@@ -582,7 +582,7 @@ fn a_tools_backend_record_is_frozen_and_must_be_consistent() {
     };
     assert_eq!(
         reopen(tool.clone()).unwrap().snapshot().records,
-        [tool.clone()]
+        std::slice::from_ref(&tool)
     );
 
     let approved = |approval| {
