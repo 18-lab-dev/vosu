@@ -136,8 +136,14 @@ impl AuthorizationPolicy {
         }
     }
 
+    /// Reads `Origin` or `Referer` only for a peer that `ALLOWED_IPS` admits.
     pub fn authorize(&self, peer: IpAddr, headers: RequestHeaders<'_>) -> AuthorizationDecision {
-        let peer_ok = self.peer_allowed(peer);
+        if !self.peer_allowed(peer) {
+            return AuthorizationDecision {
+                peer_ok: false,
+                header_ok: false,
+            };
+        }
         // Origin is authoritative whenever the header exists, including an empty or
         // malformed value. Referer is considered only when Origin is absent.
         let selected = headers.origin.or(headers.referer);
@@ -146,7 +152,10 @@ impl AuthorizationPolicy {
             value == "null" || self.header_allowed(value)
         });
 
-        AuthorizationDecision { peer_ok, header_ok }
+        AuthorizationDecision {
+            peer_ok: true,
+            header_ok,
+        }
     }
 
     pub fn is_allowed(&self, peer: IpAddr, headers: RequestHeaders<'_>) -> bool {

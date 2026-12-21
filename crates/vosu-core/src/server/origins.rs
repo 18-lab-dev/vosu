@@ -216,7 +216,8 @@ impl RequestAuthorizer for OriginAuthorizer {
         headers: RequestHeaders<'_>,
     ) -> AuthorizationDecision {
         let mut decision = self.inner.authorize(peer, headers);
-        if !decision.header_ok
+        if decision.peer_ok
+            && !decision.header_ok
             && self.origins.dashboard_enabled
             && let Some(source) = headers
                 .origin
@@ -270,6 +271,35 @@ mod tests {
             assert_eq!(
                 origins.authorize_management(&headers, local) == DashboardAuthorization::Allowed,
                 authorized
+            );
+        }
+    }
+
+    #[test]
+    fn a_dashboard_origin_never_admits_or_is_read_for_a_refused_peer() {
+        let dashboard = "http://127.0.0.1:24861";
+        let authorizer = OriginAuthorizer {
+            inner: Arc::new(crate::server::auth::AuthorizationPolicy::new(
+                "192.168.1.7",
+                "localhost",
+            )),
+            origins: Arc::new(
+                Origins::new("http://127.0.0.1:24860".into(), dashboard.into()).unwrap(),
+            ),
+            dashboard: false,
+        };
+        let headers = RequestHeaders {
+            origin: Some(dashboard),
+            referer: None,
+        };
+        for (peer, admitted) in [("192.168.1.7", true), ("203.0.113.9", false)] {
+            assert_eq!(
+                authorizer.authorize(peer.parse().unwrap(), headers),
+                AuthorizationDecision {
+                    peer_ok: admitted,
+                    header_ok: admitted,
+                },
+                "{peer}"
             );
         }
     }
