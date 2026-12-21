@@ -4,12 +4,13 @@
 // backend owns every decision (docs/v2/catalog-v2.md "Install plan", "Trust").
 import { createActionDialog } from './homepage-settings.js';
 import { button, node } from './dashboard-catalog.js';
+import { packageLink } from './dashboard-list.js';
+import { approvalScope, backendCard, changesPart, dataQuestion, namespacesText, reviewParts, sizeText } from './dashboard-tool-backend.js';
 
 // docs/v2/catalog-v2.md "Trust": shown verbatim immediately before every
 // false→true grant. Nothing records that it was seen, so the next grant of
 // the same source shows it again.
 export const TRUST_WARNING = 'Plugins from this source can run in-process, with the same memory access as vosu itself. Only trust sources you control or know well.';
-export const LINUX_USER_NAMESPACES = 'On Linux, this plugin can create user namespaces, which Chromium-style sandboxes need.';
 
 const changed = () => window.dispatchEvent(new CustomEvent('vosu:catalog-changed'));
 
@@ -32,7 +33,7 @@ export function confirmTrustGrant(source) {
     const cancel = button('Cancel', () => dialog.close());
     const grant = button('Trust source', () => { granted = true; dialog.close(); }, { className: 'button button-danger button-danger--solid' });
     grant.setAttribute('aria-describedby', warning.id);
-    body.append(warning, target, actions(cancel, grant));
+    body.append(warning, node('p', 'Native code in its tools then also runs without asking you.'), target, actions(cancel, grant));
     dialog.addEventListener('close', () => resolve(granted), { once: true });
     cancel.focus();
   });
@@ -55,16 +56,29 @@ const LOAD_LABELS = {
   failed: 'Load failed',
 };
 
-function packageHeading(item) {
-  const name = item.name && item.name !== item.id ? item.name : null;
+function packageHeading(item, known = item.name) {
+  const name = known && known !== item.id ? known : null;
   if (!name) return [node('strong', item.id)];
   return [node('strong', name), ' ', node('code', item.id)];
 }
 
-// The job envelope says whether the commit succeeded; each package's load
+// A tool's load report never covers its backend, so the outcome of a tool that
+// has one is its own state in `GET /api/tools`, as its card shows it.
+async function toolOutcomes(requestJson, adds) {
+  const ids = adds.filter((add) => add.backend).map((add) => add.id);
+  if (!ids.length) return [];
+  const { tools = [] } = await requestJson('/api/tools');
+  return ids.map((id) => tools.find((view) => view.id === id)).filter(Boolean).map((view) => {
+    const card = backendCard(view);
+    const ready = view.status === 'running';
+    return { id: view.id, name: view.name, label: ready ? 'Ready' : card?.label ?? 'Not ready', detail: ready ? null : card?.line || view.status_detail, ready };
+  });
+}
+
+// The job envelope says whether the commit succeeded; each plugin's load
 // outcome comes from the status' `load_reports`.
 async function outcome(requestJson, job, adds) {
-  const ids = adds.map((add) => add.id);
+  const ids = adds.filter((add) => !add.backend).map((add) => add.id);
   const names = new Map(adds.map((add) => [add.id, add.name]));
   const box = node('div', undefined, 'catalog-outcome');
   box.setAttribute('role', 'status');
@@ -74,9 +88,11 @@ async function outcome(requestJson, job, adds) {
     return box;
   }
   box.dataset.state = 'ok';
-  box.append(node('p', 'Installed.'));
+  box.append(node('p', adds.every((add) => add.installed_version) ? 'Updated.' : 'Installed.'));
   let reports = [];
+  let tools = [];
   try { reports = (await requestJson('/api/catalog/status')).load_reports ?? []; } catch (_error) { /* outcome still shown */ }
+  try { tools = await toolOutcomes(requestJson, adds); } catch (_error) { /* outcome still shown */ }
   const matched = reports.filter((entry) => ids.includes(entry.id));
   const list = node('ul', undefined, 'catalog-outcome__list');
   for (const report of matched) {
@@ -89,24 +105,38 @@ async function outcome(requestJson, job, adds) {
     if (report.detail) item.append(node('span', `: ${report.detail}`, 'field-help'));
     list.append(item);
   }
-  if (list.childElementCount) box.append(list);
-  if (matched.some((report) => report.status === 'approval_required' || report.status === 'failed')) {
-    const review = node('p', undefined, 'catalog-outcome__action');
-    const link = node('a', 'Review in Plugins', 'button button--sm');
-    link.href = '/plugins';
-    review.append(link);
-    box.append(review);
+  for (const tool of tools) {
+    const item = node('li');
+    item.dataset.load = tool.ready ? 'loaded' : 'failed';
+    item.append(node('strong', tool.name), ' ', node('code', tool.id), ` — ${tool.label}`);
+    if (tool.detail) item.append(node('span', `: ${tool.detail}`, 'field-help'));
+    list.append(item);
   }
+  if (list.childElementCount) box.append(list);
+  const review = (href, label) => {
+    const line = node('p', undefined, 'catalog-outcome__action');
+    const link = node('a', label, 'button button--sm');
+    link.href = href;
+    line.append(link);
+    box.append(line);
+  };
+  if (matched.some((report) => report.status === 'approval_required' || report.status === 'failed')) review('/plugins', 'Review in Plugins');
+  const waiting = tools.find((tool) => !tool.ready);
+  if (waiting) review(packageLink('tool', waiting.id), 'Show in Tools');
   return box;
 }
 
 const ADD_REASONS = { requested: 'Requested', dependency: 'Dependency', update: 'Updated too', optional: 'Optional' };
 
-function addRow(add, approvals) {
+const versionStep = ({ installed_version: from, version }) => (from && from !== version ? `v${from} → v${version}` : `v${version}`);
+
+// `approvals` are the checkboxes and `questions` the data-owner questions that
+// this plan needs answered.
+function addRow(add, name, approvals, questions) {
   const row = node('li', undefined, 'catalog-plan__add');
   row.dataset.planAdd = add.id;
   const head = node('p', undefined, 'catalog-plan__head');
-  head.append(...packageHeading(add), ` ${add.kind} ${add.installed_version ? `v${add.installed_version} → ` : ''}v${add.version}`);
+  head.append(...packageHeading(add, name), ` · ${add.kind} ${versionStep(add)}`);
   const reason = node('span', ADD_REASONS[add.reason] ?? add.reason, 'badge');
   head.append(' ', reason);
   row.append(head);
@@ -117,6 +147,9 @@ function addRow(add, approvals) {
   source.append('From ', node('code', add.source));
   if (add.fixture && !add.native) source.append(' (official fixture)');
   row.append(source);
+  const changes = changesPart(add);
+  if (changes) row.append(changes);
+  if (add.backend) return toolRow(row, add, name ?? add.id, approvals, questions);
   if (add.native) {
     const facts = node('p', undefined, 'catalog-plan__facts');
     const trust = { 'official-fixture': 'Official fixture', official: 'Official source', trusted: 'Trusted source', user: 'Untrusted source' }[add.trust] ?? add.trust;
@@ -133,15 +166,38 @@ function addRow(add, approvals) {
       + 'This is a disclosure, not a sandbox.', 'catalog-warning catalog-plan__d8'));
   }
   if (add.linux_user_namespaces) {
-    row.append(node('p', LINUX_USER_NAMESPACES, 'catalog-warning'));
+    row.append(node('p', namespacesText('plugin'), 'catalog-warning'));
+  }
+  if (add.needs_approval) row.append(approve(add.id, `Approve running ${add.id} ${add.version} from this exact source`, approvals));
+  return row;
+}
+
+function approve(id, text, approvals) {
+  const label = node('label', undefined, 'catalog-plan__approve');
+  const check = node('input'); check.type = 'checkbox';
+  check.dataset.approve = id;
+  label.append(check, node('span', text));
+  approvals.push(check);
+  return label;
+}
+
+// A tool that brings native code: its page and that code in one review with
+// one approval, and the data-owner question when there is one.
+function toolRow(row, add, name, approvals, questions) {
+  const { permissions, page_actions: pageActions, data_owner: question } = add.backend;
+  row.append(...reviewParts({
+    page: add.page_permissions ?? [], native: permissions, actions: pageActions,
+    internalPaths: add.requires_internal_paths, namespaces: add.linux_user_namespaces,
+  }));
+  if (question) {
+    const asked = dataQuestion(question, { name, id: add.id });
+    questions.push(asked);
+    row.append(asked.element);
   }
   if (add.needs_approval) {
-    const label = node('label', undefined, 'catalog-plan__approve');
-    const check = node('input'); check.type = 'checkbox';
-    check.dataset.approve = add.id;
-    label.append(check, ` Approve running ${add.id} ${add.version} from this exact source`);
-    approvals.push(check);
-    row.append(label);
+    const box = node('div', undefined, 'review-approval');
+    box.append(approve(add.id, `Allow ${name} ${add.version} to run its native code`, approvals), node('p', approvalScope(pageActions)));
+    row.append(box);
   }
   return row;
 }
@@ -170,8 +226,9 @@ const offerKey = (offer) => JSON.stringify([offer.source, offer.id]);
 // Reviews one plan and confirms it once. Resolves with the finished job, or
 // null when the user closed the review without confirming. `replan(optional)`
 // requests the same installation with the chosen optional providers; the
-// dialog then reviews that new plan, so approvals start over.
-export function reviewPlan({ plan: firstPlan, title, replan, requestJson, notify, errorText }) {
+// dialog then reviews that new plan, so approvals start over. `names` are the
+// display names the caller knows, by package id; a plan carries only ids.
+export function reviewPlan({ plan: firstPlan, title, names = {}, replan, requestJson, notify, errorText }) {
   return new Promise((resolve) => {
     let result = null;
     const { dialog, body } = createActionDialog(title, { dismiss: 'explicit' });
@@ -180,7 +237,7 @@ export function reviewPlan({ plan: firstPlan, title, replan, requestJson, notify
     const review = (plan, chosen, failure) => {
       body.replaceChildren();
       renderReview({
-        plan, chosen, failure, dialog, body, requestJson, notify, errorText,
+        plan, chosen, names, failure, dialog, body, requestJson, notify, errorText,
         replan: replan && (async (next) => {
           const optional = [...next.values()].map((offer) => ({ id: offer.id, source: offer.source }));
           let changedPlan;
@@ -200,11 +257,13 @@ export function reviewPlan({ plan: firstPlan, title, replan, requestJson, notify
   });
 }
 
-function renderReview({ plan, chosen, failure: notice, replan, dialog, body, requestJson, notify, errorText, finished }) {
+function renderReview({ plan, chosen, names, failure: notice, replan, dialog, body, requestJson, notify, errorText, finished }) {
   dialog.dataset.planId = plan.plan_id;
   const adds = plan.adds ?? [];
   const errors = plan.errors ?? [];
+  const updating = adds.some((add) => add.installed_version);
   const approvals = [];
+  const questions = [];
   if (errors.length) {
     const failure = node('div', undefined, 'catalog-failures catalog-plan__errors');
     failure.setAttribute('role', 'alert');
@@ -215,10 +274,13 @@ function renderReview({ plan, chosen, failure: notice, replan, dialog, body, req
     body.append(failure);
   } else {
     const native = adds.filter((add) => add.native).length;
-    body.append(node('p', `${adds.length} ${adds.length === 1 ? 'package' : 'packages'} will be installed`
-      + `${native ? `, ${native} with native code` : ''}. Dependencies install first; nothing is installed unless all of them are.`));
+    if (adds.length > 1) {
+      body.append(node('p', `${adds.length} packages will be ${updating ? 'installed or updated' : 'installed'}`
+        + `${native ? `, ${native} with native code` : ''}. Nothing changes unless all of them succeed.`));
+    }
     const list = node('ol', undefined, 'catalog-plan__adds');
-    list.append(...adds.map((add) => addRow(add, approvals)));
+    list.dataset.count = String(adds.length);
+    list.append(...adds.map((add) => addRow(add, names[add.id], approvals, questions)));
     body.append(list);
     const offers = new Map([...chosen, ...(plan.optional ?? []).map((offer) => [offerKey(offer), offer])]);
     if (replan && offers.size) {
@@ -247,13 +309,22 @@ function renderReview({ plan, chosen, failure: notice, replan, dialog, body, req
   const progress = node('p', notice ?? '', 'field-help catalog-plan__progress');
   progress.setAttribute('role', 'status');
   const cancel = button(errors.length ? 'Close' : 'Cancel', () => dialog.close());
-  const confirm = button(adds.length === 1 ? 'Install' : `Install ${adds.length} packages`, run, {
-    className: 'button button-primary', disabled: Boolean(errors.length) || !adds.length || approvals.length > 0,
-  });
-  const sync = () => { confirm.disabled = Boolean(errors.length) || !adds.length || approvals.some((check) => !check.checked); };
-  for (const check of approvals) check.addEventListener('change', sync);
-  body.append(progress, actions(cancel, confirm));
-  (approvals[0] ?? cancel).focus();
+  const confirm = button(adds.length === 1 ? installVerb(adds[0]) : `Install ${adds.length} packages`, run, { className: 'button button-primary' });
+  const hint = node('p', '', 'field-help catalog-plan__hint');
+  // A radio answers its question before its change event reaches the body.
+  const sync = () => {
+    const unapproved = approvals.some((check) => !check.checked);
+    const unanswered = questions.some((question) => !question.value());
+    confirm.disabled = Boolean(errors.length) || !adds.length || unapproved || unanswered;
+    hint.textContent = unanswered ? 'Choose what happens to the stored data to continue.' : unapproved ? 'Approve the native code to continue.' : '';
+  };
+  sync();
+  const review = node('div', undefined, 'catalog-plan__review');
+  review.append(...body.childNodes);
+  review.addEventListener('change', sync);
+  body.append(review, progress, actions(hint, cancel, confirm));
+  dialog.tabIndex = -1;
+  dialog.focus({ preventScroll: true });
 
   async function run() {
     confirm.disabled = true; cancel.disabled = true;
@@ -262,7 +333,10 @@ function renderReview({ plan, chosen, failure: notice, replan, dialog, body, req
     try {
       const response = await requestJson(`/api/catalog/plans/${encodeURIComponent(plan.plan_id)}/confirm`, {
         method: 'POST',
-        body: JSON.stringify({ approve: approvals.map((check) => check.dataset.approve) }),
+        body: JSON.stringify({
+          approve: approvals.map((check) => check.dataset.approve),
+          ...(questions.length ? { data: Object.fromEntries(questions.map((question) => [question.id, question.value()])) } : {}),
+        }),
       });
       const job = await pollJob(requestJson, response.job_id, (state) => { progress.textContent = `${state.phase}${state.tool ? ` ${state.tool}` : ''}…`; });
       finished(job);
@@ -275,7 +349,7 @@ function renderReview({ plan, chosen, failure: notice, replan, dialog, body, req
       failure.setAttribute('role', 'alert');
       body.insertBefore(failure, progress);
     } finally {
-      confirm.remove();
+      confirm.remove(); hint.remove();
       cancel.disabled = false; cancel.textContent = 'Close'; cancel.focus();
       changed();
     }
@@ -291,9 +365,22 @@ function renderReview({ plan, chosen, failure: notice, replan, dialog, body, req
 // disabled or never fetched). An entry the source does not list gets the
 // backend's error plan, shown but never confirmable. It never confirms,
 // approves or downloads by itself; every plan goes through `reviewPlan`.
-export async function installFlow({ entry, requestJson, notify, errorText }) {
+// `title` replaces the usual "Install …?" or "Update …?".
+export async function installFlow({ entry, title, requestJson, notify, errorText }) {
   const replan = planRequest(requestJson, { kind: entry.kind, id: entry.id, source: entry.source });
-  return reviewPlan({ plan: await replan(), title: `Install ${entry.name || entry.id}?`, replan, requestJson, notify, errorText });
+  const plan = await replan();
+  const name = entry.name || entry.id;
+  const requested = (plan.adds ?? []).find((add) => add.kind === entry.kind && add.id === entry.id);
+  return reviewPlan({
+    plan, title: title ?? `${requested ? installVerb(requested) : 'Install'} ${name}?`, names: { [entry.id]: name },
+    replan, requestJson, notify, errorText,
+  });
+}
+
+// What confirming one package's plan does.
+function installVerb({ installed_version: from, version }) {
+  if (!from) return 'Install';
+  return from === version ? 'Reinstall' : 'Update';
 }
 
 // Requests a plan for `target`, optionally with chosen optional providers.
@@ -318,16 +405,6 @@ function dependentsList(error) {
   return list;
 }
 
-function sizeText(bytes) {
-  if (bytes === null || bytes === undefined) return 'size unknown';
-  if (bytes < 1000) return `${bytes} B`;
-  const units = ['kB', 'MB', 'GB', 'TB'];
-  let value = bytes / 1000;
-  let unit = 0;
-  while (value >= 999.5 && unit < units.length - 1) { value /= 1000; unit += 1; }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}
-
 function pathList(...items) {
   const list = node('ul', undefined, 'catalog-data__paths');
   for (const content of items) {
@@ -341,11 +418,16 @@ function pathList(...items) {
 // The exact files and folders that deleting one package's data removes.
 const storedPaths = (data) => pathList(...data.paths.map((entry) => [node('code', entry.path), ` · ${sizeText(entry.bytes)}`]));
 
-// Where its saved settings are. Native code keeps its settings in one shared
-// file, so only this package's values in it go. A tool can have both kinds.
-const storedSettings = (stored) => pathList(...stored.map(({ file, values }) => (values === null
+// Where its saved settings are. A file with a count is shared with other
+// packages, so only this package's values in it go.
+const storedSettings = (settings) => pathList(...settings.map(({ file, values }) => (values === null
   ? [node('code', file)]
   : [`${values} saved ${values === 1 ? 'setting' : 'settings'} in `, node('code', file)])));
+
+const IN_USE = {
+  tool: 'A tool folder that vosu was started with (--tool) uses this, so it stays.',
+  plugin: 'Running code still uses this. After vosu restarts, you can delete it on the Plugins page.',
+};
 
 // Up to two choices for one package, its data and its saved settings. Both are
 // off unless the user turns them on: nothing here is deleted implicitly.
@@ -363,7 +445,7 @@ function storedChoices(data, label, choices, verb = 'Also delete') {
   if (data.paths.length) add('data', `${verb} the data of ${label}`, storedPaths(data));
   if (data.settings.length) add('settings', `${verb} the saved settings of ${label}, including any passwords and API keys`, storedSettings(data.settings));
   if (data.in_use) {
-    box.append(node('p', 'Running code still uses this. After vosu restarts, you can delete it on the Plugins page.', 'field-help'));
+    box.append(node('p', IN_USE[data.kind] ?? 'This is still in use, so it stays.', 'field-help'));
   }
   return box;
 }
@@ -397,7 +479,7 @@ export async function uninstallFlow({ target, name, requestJson, notify, errorTe
     const item = node('li', undefined, 'catalog-plan__add');
     item.dataset.removal = removal.id;
     const head = node('p', undefined, 'catalog-plan__head');
-    head.append(...packageHeading(removal), ` ${removal.kind} v${removal.version} `,
+    head.append(...packageHeading(removal), ` · ${removal.kind} v${removal.version} `,
       node('span', removal.reason === 'explicit' ? 'Selected' : 'No longer needed', 'badge'));
     if (removal.fixture) head.append(' ', node('span', 'Official fixture', 'badge'));
     item.append(head);
@@ -451,6 +533,7 @@ export async function uninstallFlow({ target, name, requestJson, notify, errorTe
 
 const GONE = {
   plugin: 'This plugin is no longer installed.',
+  tool: 'This tool is no longer installed.',
   overlay: 'This overlay is no longer in your overlay folder.',
 };
 

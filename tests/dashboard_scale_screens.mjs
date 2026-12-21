@@ -119,7 +119,7 @@ for (const theme of ['dark', 'light']) {
     const row = page.locator('[data-plugin-id="local.discord"]');
     await row.scrollIntoViewIfNeeded();
     await action(page, row, 'Logs for Discord presence');
-    await page.locator('dialog.plugin-logs[open]').waitFor();
+    await page.locator('dialog.logs-dialog[open]').waitFor();
     await page.waitForTimeout(400);
     await shot(page, `dialog-logs-${theme}`);
     await context.close();

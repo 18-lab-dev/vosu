@@ -354,9 +354,17 @@ export function createSettingsEditor({
     if (kind === 'password') {
       const control = makeInput('password', secret === undefined ? value : '');
       control.autocomplete = 'off';
-      if (secret !== true) return finish(control);
+      if (secret === undefined) return finish(control);
       // The stored secret is never sent here: blank keeps it, Clear removes it.
-      control.placeholder = 'Saved — leave blank to keep';
+      const stored = document.createElement('span');
+      stored.className = 'settings-item__description setting-stored';
+      stored.id = `${fieldId}-stored`;
+      copy.append(stored);
+      describedBy = `${describedBy} ${stored.id}`.trim();
+      const saved = 'Saved, and never shown. Leave the field blank to keep it.';
+      stored.textContent = secret ? saved : 'Nothing saved.';
+      if (!secret) return finish(control);
+      control.placeholder = 'Saved';
       const clear = document.createElement('button');
       clear.type = 'button';
       clear.className = 'button setting-secret-clear';
@@ -365,7 +373,8 @@ export function createSettingsEditor({
         const clearing = row.dataset.clearSecret !== 'true';
         row.dataset.clearSecret = String(clearing);
         control.value = '';
-        control.placeholder = clearing ? 'Will be cleared on save' : 'Saved — leave blank to keep';
+        control.placeholder = clearing ? '' : 'Saved';
+        stored.textContent = clearing ? 'Will be removed when you save.' : saved;
         clear.textContent = clearing ? 'Keep' : 'Clear';
         clear.setAttribute('aria-pressed', String(clearing));
         state.dirty = true;
@@ -425,9 +434,9 @@ export function createSettingsEditor({
     });
   }
 
-  function collectCounterSettings(form, schema) {
+  function collectCounterSettings(form, schema, store) {
     const payload = [];
-    form.querySelectorAll('.counter-setting[data-setting-id]').forEach((field) => {
+    form.querySelectorAll(`.counter-setting[data-setting-id][data-setting-store="${store}"]`).forEach((field) => {
       const id = field.dataset.settingId;
       const kind = field.dataset.settingType;
       let value;
@@ -579,16 +588,19 @@ export function createSettingsEditor({
     return profiles;
   }
 
-  // `target` is an overlay ({ kind: 'overlay', id: folder, name }) or a tool
-  // ({ kind: 'tool', id, name }). Tools share the schema and value shapes but
-  // have no profiles (docs/tools/protocol.md).
+  // `target` is an overlay ({ kind: 'overlay', id: folder, name }), a tool or
+  // a plugin. Tools share the schema and value shapes but have no profiles
+  // (docs/tools/protocol.md). `stores` are what one form edits, each
+  // `{ url, schema, values, secrets, title, note }`: a tool's page and its
+  // native code keep their settings apart, and the user sees one form.
   function renderCounterSettings(
     container,
     target,
-    schema,
-    values,
-    { inline = false, dialogRequestId = null, profile, registry, secrets } = {},
+    stores,
+    { inline = false, dialogRequestId = null, profile, registry } = {},
   ) {
+    const schema = stores.flatMap((store) => store.schema);
+    const secrets = stores.some((store) => store.secrets);
     const folder = target.id;
     // Plugins, like tools, have no profiles and withhold password values.
     const isPlugin = target.kind === 'plugin';
@@ -635,11 +647,12 @@ export function createSettingsEditor({
     const groups = [];
     let group = { heading: null, link: null, fields: [] };
     groups.push(group);
-    schema.forEach((setting) => {
-      const configured = Object.prototype.hasOwnProperty.call(values, setting.uniqueID)
-        ? values[setting.uniqueID]
+    const addField = (setting, store) => {
+      const configured = Object.prototype.hasOwnProperty.call(store.values, setting.uniqueID)
+        ? store.values[setting.uniqueID]
         : undefined;
-      const field = renderSettingField(setting, configured, secrets?.[setting.uniqueID]);
+      const field = renderSettingField(setting, configured, store.secrets?.[setting.uniqueID]);
+      field.dataset.settingStore = String(stores.indexOf(store));
       list.appendChild(field);
       if (String(setting.type).toLowerCase() === 'header') {
         field.id = `settings-section-${groups.length}-${state.fieldId}`;
@@ -659,8 +672,14 @@ export function createSettingsEditor({
       } else {
         group.fields.push({ field, text: `${setting.title} ${setting.description} ${setting.uniqueID}`.toLocaleLowerCase() });
       }
-    });
-    navigation.hidden = navigation.childElementCount === 0;
+    };
+    for (const store of stores) {
+      if (store.title) addField({ type: 'header', title: store.title }, store);
+      if (store.note) list.append(store.note);
+      for (const setting of store.schema) addField(setting, store);
+    }
+    // One section needs no index.
+    navigation.hidden = navigation.childElementCount < 2;
     const settingCount = schema.filter((setting) => String(setting.type).toLowerCase() !== 'header').length;
     search.addEventListener('input', () => {
       const words = search.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
@@ -674,7 +693,7 @@ export function createSettingsEditor({
         if (section.link) section.link.hidden = !visible;
       }
     });
-    if (!schema.length) {
+    if (!schema.length && !stores.some((store) => store.note)) {
       const empty = document.createElement('div');
       empty.className = 'empty-state';
       const heading = document.createElement('h2');
@@ -710,21 +729,18 @@ export function createSettingsEditor({
       event.preventDefault();
       if (!isCurrentDialogRequest(dialogRequestId)) return;
       setBusy(save, true, 'Saving…');
+      let written = 0;
       try {
         // Collect inside the try: invalid command rows throw a user-facing error.
-        const collected = collectCounterSettings(form, schema);
-        // Core validates a plugin's whole document against its schema, in
-        // which layout-only `button` entries carry no value.
-        const payload = isPlugin ? collected.filter((item) => schema.find((setting) => setting.uniqueID === item.uniqueID)?.type !== 'button') : collected;
-        const url = isPlugin
-          ? `/api/plugins/${encodeURIComponent(folder)}/settings`
-          : isTool
-            ? `/api/tools/${encodeURIComponent(folder)}/settings`
-            : `/api/counters/settings/${encodeURIComponent(folder)}?profile=${encodeURIComponent(profile)}`;
-        await requestJson(url, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
+        const payloads = editable.map((store) => collect(store));
+        // Only what changed is sent, so that saving a page's setting does not
+        // touch its native code. A form with one store always sends it.
+        const changed = editable.filter((store, index) => payloads[index] !== store.saved);
+        for (const store of changed.length ? changed : editable) {
+          await requestJson(store.url, { method: 'POST', body: payloads[editable.indexOf(store)] });
+          store.saved = payloads[editable.indexOf(store)];
+          written += 1;
+        }
         if (!isCurrentDialogRequest(dialogRequestId)) return;
         state.dirty = false;
         notify(`Saved ${title} settings.`, 'success');
@@ -734,12 +750,21 @@ export function createSettingsEditor({
         // A password typed into a failed save is not kept on the page: the
         // stored secret is unchanged, so the field returns to blank.
         if (secrets) form.querySelectorAll('input[type="password"]').forEach((input) => { input.value = ''; });
-        notify(`Could not save ${noun} settings: ${errorText(error)}`, 'error');
+        notify(`${written ? `Only some ${noun} settings were saved` : `Could not save ${noun} settings`}: ${errorText(error)}`, 'error');
       } finally {
         setBusy(save, false);
       }
     });
     container.appendChild(form);
+    const editable = stores.filter((store) => store.schema.length);
+    // A store whose native code validates it as a whole takes no value for a
+    // layout-only `button`.
+    const collect = (store) => JSON.stringify(collectCounterSettings(form, store.schema, stores.indexOf(store))
+      .filter((item) => !store.native || store.schema.find((setting) => setting.uniqueID === item.uniqueID)?.type !== 'button'));
+    for (const store of editable) {
+      // Invalid command rows stay the user's to fix when saving.
+      try { store.saved = collect(store); } catch (_error) { store.saved = null; }
+    }
     const sections = groups.filter((section) => section.heading);
     if (sections.length) {
       const root = inline ? null : dialogBody;
@@ -822,10 +847,30 @@ export function createSettingsEditor({
       const payload = await requestJson(`/api/counters/settings/${encodeURIComponent(folder)}?profile=${encodeURIComponent(selected)}`);
       if (!isCurrentDialogRequest(requestId)) return;
       const { schema, values } = settingsPayload(payload);
-      renderCounterSettings(container, { kind: 'overlay', id: folder, name: name || folder }, schema, values, { inline, dialogRequestId: requestId, profile: selected, registry });
+      const url = `/api/counters/settings/${encodeURIComponent(folder)}?profile=${encodeURIComponent(selected)}`;
+      renderCounterSettings(container, { kind: 'overlay', id: folder, name: name || folder }, [{ url, schema, values }], { inline, dialogRequestId: requestId, profile: selected, registry });
     } catch (error) {
       showLoadError(container, requestId, error, inline);
     }
+  }
+
+  // The settings of a tool's native code. Unlike the page's, no overlay can
+  // read them. While the stored ones belong to another version of the tool,
+  // vosu neither shows nor changes them, so the form says that instead.
+  function privateStore(backend, { id, name, base, view, only }) {
+    const store = { url: `${base}/settings/backend`, native: true, ...settingsPayload(backend), title: only ? null : 'Private settings' };
+    store.note = document.createElement('p');
+    store.note.className = 'settings-note';
+    if (view.backend?.data_owner) {
+      store.schema = [];
+      const link = document.createElement('a');
+      link.href = `/tools?focus=${encodeURIComponent(id)}`;
+      link.textContent = 'choose on its card';
+      store.note.append(`Another version of ${name} saved private settings. They stay hidden until you `, link, ' whether this version may use them.');
+    } else {
+      store.note.textContent = `Only ${name} can read these. Overlays and other tools cannot.`;
+    }
+    return store;
   }
 
   async function loadToolSettings(id, { inline = false, name = '' } = {}) {
@@ -840,9 +885,10 @@ export function createSettingsEditor({
         requestJson(base).catch(() => ({ name })),
       ]);
       if (!isCurrentDialogRequest(requestId)) return;
-      const { schema, values, secrets } = settingsPayload(payload);
       const title = typeof view.name === 'string' && view.name ? view.name : id;
-      renderCounterSettings(container, { kind: 'tool', id, name: title }, schema, values, { inline, dialogRequestId: requestId, secrets });
+      const stores = [{ url: `${base}/settings`, ...settingsPayload(payload) }];
+      if (payload.backend) stores.push(privateStore(payload.backend, { id, name: title, base, view, only: !stores[0].schema.length }));
+      renderCounterSettings(container, { kind: 'tool', id, name: title }, stores, { inline, dialogRequestId: requestId });
     } catch (error) {
       showLoadError(container, requestId, error, inline);
     }
@@ -859,7 +905,8 @@ export function createSettingsEditor({
       const payload = await requestJson(`/api/plugins/${encodeURIComponent(id)}/settings`);
       if (!isCurrentDialogRequest(requestId)) return;
       const { schema, values, secrets } = settingsPayload({ ...payload, settings: payload.schema });
-      renderCounterSettings(container, { kind: 'plugin', id, name: name || id }, schema, values, { dialogRequestId: requestId, secrets: secrets ?? {} });
+      const url = `/api/plugins/${encodeURIComponent(id)}/settings`;
+      renderCounterSettings(container, { kind: 'plugin', id, name: name || id }, [{ url, schema, values, secrets: secrets ?? {}, native: true }], { dialogRequestId: requestId });
     } catch (error) {
       showLoadError(container, requestId, error, false);
     }

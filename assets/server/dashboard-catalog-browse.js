@@ -65,6 +65,7 @@ function entryCard(entry, context) {
     chips.append(node('span', 'Native code', 'badge badge-warning'),
       node('span', entry.runtime === 'in-process' ? 'In-process' : 'Process', 'badge'));
   }
+  if (entry.backend) chips.append(node('span', 'Native code', 'badge'));
   if (entry.installed) chips.append(node('span', entry.installed.version === entry.version ? 'Installed' : `Installed v${entry.installed.version}`, 'badge'));
   head.append(title, chips);
   top.append(cardIcon(entry.name || entry.id, catalogArt(entry.icon_url)), head);
@@ -110,6 +111,7 @@ export function mountCatalogBrowser({
   setBusy,
   rovingGrid = () => null,
   matches = () => true,
+  onInstalled = () => {},
 }) {
   const context = { requestJson, notify, errorText };
   const offers = node('section', undefined, 'catalog-offers');
@@ -131,9 +133,9 @@ export function mountCatalogBrowser({
   available.append(header, status, cards);
 
   // Installed plugins are managed on the Plugins page (dashboard-plugins.js).
-  // Each installed web tool's own ⋯ menu offers Uninstall…, so this record
+  // Each installed tool's own ⋯ menu offers Uninstall…, so this record
   // list (which also covers catalog overlays, and Keep) starts folded.
-  const installedTitle = node('h2', 'Web tools and overlays from catalogs'); installedTitle.id = 'catalog-installed-title';
+  const installedTitle = node('h2', 'Tools and overlays from catalogs'); installedTitle.id = 'catalog-installed-title';
   const installedCount = node('span', '', 'catalog-installed__count');
   const installedSummary = node('summary');
   installedSummary.append(installedTitle, installedCount);
@@ -145,7 +147,7 @@ export function mountCatalogBrowser({
   if (includeOffers) sections.push(offers);
   sections.push(available);
   if (includeInstalled) sections.push(installed);
-  const leftovers = kind === 'plugin' ? mountLeftovers({ kind, ...context }) : null;
+  const leftovers = kind ? mountLeftovers({ kind, ...context }) : null;
   if (leftovers) sections.push(leftovers.element);
   anchor.after(...sections);
   const grid = rovingGrid(cards, '.tool-card');
@@ -225,6 +227,7 @@ export function mountCatalogBrowser({
   async function loadInstalled() {
     try { records = (await requestJson('/api/catalog/installed')).packages ?? []; } catch (_error) { records = []; }
     renderInstalled();
+    onInstalled();
   }
   async function load(force = false) {
     setBusy(refresh, true, 'Fetching…');
@@ -250,6 +253,8 @@ export function mountCatalogBrowser({
     filter(next) { query = next; render(); },
     record: (kind, id) => records.find((record) => record.kind === kind && record.id === id) ?? null,
     uninstall: (record, name) => uninstallFlow({ target: record, name, ...context }),
+    // The listed version of an installed package again: `title` says why.
+    reinstall: (record, name, title) => installFlow({ entry: { ...record, name }, title, ...context }),
   };
 }
 

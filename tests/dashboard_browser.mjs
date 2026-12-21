@@ -19,6 +19,8 @@
 //    service-era tool route from any page.
 // 9. Plugin dependencies: summary lines, the drawer and its links
 //    (dashboard_dependencies_browser.mjs).
+// 10. Tools with a native backend, in every state, against mocked routes
+//    (dashboard_tool_backend_browser.mjs).
 import fs from 'node:fs';
 import {browserReceipt, watchBrowser} from './browser_diagnostics.mjs';
 import {rowAction, runUxR2Checks} from './dashboard_ux_r2_browser.mjs';
@@ -26,6 +28,7 @@ import {runImportChecks} from './dashboard_import_browser.mjs';
 import {runScaleChecks} from './dashboard_scale_browser.mjs';
 import {runCapabilityGrantChecks} from './dashboard_capability_browser.mjs';
 import {runDependencyChecks} from './dashboard_dependencies_browser.mjs';
+import {runToolBackendChecks} from './dashboard_tool_backend_browser.mjs';
 
 const [modulePath, evidence, importFixtures] = process.argv.slice(2);
 if (!modulePath || !evidence || !importFixtures) throw new Error('Usage: node dashboard_browser.mjs <playwright index.mjs> <evidence directory> <ZIP fixture directory>');
@@ -964,6 +967,7 @@ await runUxR2Checks({ browser, watchBrowser, diagnostics, failures, check, repor
 await runCapabilityGrantChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD });
 await runScaleChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD, evidence });
 await runDependencyChecks({ open, check, evidence });
+await runToolBackendChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD, evidence });
 await runImportChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD, importFixtures });
 
 await browser.close();

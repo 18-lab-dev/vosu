@@ -233,11 +233,17 @@ export function mountPluginAttention({ requestJson }) {
   load();
 }
 
+// The states of a tool's backend that wait for the user.
+const BACKEND_ATTENTION = { approval_required: 'approval', data_owner: 'data', failed: 'stopped', backoff: 'stopped' };
+
 // What a tool needs from the user, from one ToolView: an invalid package, a
-// trust decision, or an update. A 1.x package is the migration row's job.
+// decision about its native code or its stored data, a trust decision, or an
+// update. A 1.x package is the migration row's job.
 export function toolAttention(view) {
   if (view.status === 'invalid' && view.status_detail !== 'needs-2.0-update') return 'invalid';
-  if (view.status === 'untrusted' && !view.fixture) return 'untrusted';
+  const backend = view.status !== 'disabled' && BACKEND_ATTENTION[view.backend?.state];
+  if (backend) return backend;
+  if (view.status === 'untrusted' && !view.fixture && !view.backend) return 'untrusted';
   if (view.update_available === true) return 'update';
   return null;
 }
@@ -251,7 +257,7 @@ export function mountToolAttention({ requestJson, setCount }) {
   const row = statusRow('tool-attention');
   let lastSignature = '';
   function render(tools) {
-    const reasons = { invalid: 0, untrusted: 0, update: 0 };
+    const reasons = { invalid: 0, stopped: 0, approval: 0, data: 0, untrusted: 0, update: 0 };
     for (const view of tools) {
       const reason = toolAttention(view);
       if (reason) reasons[reason] += 1;
@@ -259,7 +265,7 @@ export function mountToolAttention({ requestJson, setCount }) {
     const signature = JSON.stringify(reasons);
     if (signature === lastSignature) return;
     lastSignature = signature;
-    const count = reasons.invalid + reasons.untrusted + reasons.update;
+    const count = Object.values(reasons).reduce((sum, value) => sum + value, 0);
     badge(count, `${count} ${count === 1 ? 'tool needs' : 'tools need'} attention`);
     if (!count) {
       row.hidden = true;
@@ -268,6 +274,9 @@ export function mountToolAttention({ requestJson, setCount }) {
     }
     const parts = [
       reasons.invalid ? `${reasons.invalid} invalid` : null,
+      reasons.stopped ? `${reasons.stopped} stopped or crashed` : null,
+      reasons.approval ? `${reasons.approval} waiting for approval` : null,
+      reasons.data ? `${reasons.data} waiting for a decision about stored data` : null,
       reasons.untrusted ? `${reasons.untrusted} waiting for trust` : null,
       reasons.update ? `${reasons.update} ${reasons.update === 1 ? 'update' : 'updates'} available` : null,
     ].filter(Boolean);

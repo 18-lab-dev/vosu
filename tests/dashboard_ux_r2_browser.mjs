@@ -241,24 +241,24 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
 
     // Process plugin Logs modal: empty -> refresh -> captured lines + Copy.
     await rowAction(procRow, '[data-plugin-action="logs"]');
-    const logsDialog = page.locator('dialog.plugin-logs[open]');
+    const logsDialog = page.locator('dialog.logs-dialog[open]');
     await logsDialog.waitFor({ timeout: 6000 });
     await page.waitForFunction(
-      () => document.querySelector('dialog.plugin-logs .plugin-logs__status')?.textContent === 'No stdout/stderr output captured yet.',
+      () => document.querySelector('dialog.logs-dialog .logs-dialog__status')?.textContent === 'No stdout/stderr output captured yet.',
       null, { timeout: 5000 },
     );
-    check(await logsDialog.locator('[data-plugin-logs-action="copy"]').isDisabled(),
+    check(await logsDialog.locator('[data-logs-action="copy"]').isDisabled(),
       'ux-r2 plugins: Copy button must be disabled when no log lines exist');
 
     logLines = ['[stdout] started worker', '<img src=x onerror="window.__logXss=1">[stderr] warning'];
-    await logsDialog.locator('[data-plugin-logs-action="refresh"]').click();
-    await logsDialog.locator('.plugin-logs__output').waitFor({ state: 'visible', timeout: 5000 });
-    const logText = await logsDialog.locator('.plugin-logs__output').textContent();
+    await logsDialog.locator('[data-logs-action="refresh"]').click();
+    await logsDialog.locator('.logs-dialog__output').waitFor({ state: 'visible', timeout: 5000 });
+    const logText = await logsDialog.locator('.logs-dialog__output').textContent();
     const xss = await page.evaluate(() => window.__logXss ?? null);
     check(logText.includes('[stdout] started worker') && logText.includes('<img src=x') && xss === null,
       `ux-r2 plugins: Logs <pre> must render lines safely as text, got ${JSON.stringify({ logText, xss })}`);
 
-    const copyLogsBtn = logsDialog.locator('[data-plugin-logs-action="copy"]');
+    const copyLogsBtn = logsDialog.locator('[data-logs-action="copy"]');
     await copyLogsBtn.click();
     const copiedLogs = await page.evaluate(() => window.__copiedTexts);
     check(copiedLogs.at(-1) === logLines.join('\n') && await copyLogsBtn.getAttribute('data-copied') === 'true',
@@ -268,8 +268,8 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     // must mount textarea inside the open dialog, select the real text, restore focus,
     // and reject without flashing Copied when execCommand('copy') returns false.
     const fallbackResult = await page.evaluate(async () => {
-      const dialog = document.querySelector('dialog.plugin-logs[open]');
-      const copyBtn = dialog.querySelector('[data-plugin-logs-action="copy"]');
+      const dialog = document.querySelector('dialog.logs-dialog[open]');
+      const copyBtn = dialog.querySelector('[data-logs-action="copy"]');
       delete copyBtn.dataset.copied;
       copyBtn.textContent = 'Copy';
       const savedClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
@@ -328,13 +328,13 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
       return route.fulfill({ json: { id: 'acme.proc', lines: ['fresh refreshed line'] } });
     });
     await rowAction(procRow, '[data-plugin-action="logs"]');
-    const raceDialog = page.locator('dialog.plugin-logs[open]');
+    const raceDialog = page.locator('dialog.logs-dialog[open]');
     await raceDialog.waitFor({ timeout: 6000 });
-    await raceDialog.locator('[data-plugin-logs-action="refresh"]').click();
-    await raceDialog.locator('.plugin-logs__output').waitFor({ state: 'visible', timeout: 5000 });
+    await raceDialog.locator('[data-logs-action="refresh"]').click();
+    await raceDialog.locator('.logs-dialog__output').waitFor({ state: 'visible', timeout: 5000 });
     releaseStale();
     await page.waitForTimeout(200);
-    const raceText = await raceDialog.locator('.plugin-logs__output').textContent();
+    const raceText = await raceDialog.locator('.logs-dialog__output').textContent();
     check(raceText === 'fresh refreshed line',
       `ux-r2 plugins: stale initial log load must not overwrite newer Refresh output, got ${JSON.stringify(raceText)}`);
     await raceDialog.getByRole('button', { name: 'Close', exact: true }).click();

@@ -193,7 +193,7 @@ try {
   await page.waitForFunction(() => !document.querySelector('#dashboard-dialog')?.open);
   await echoRow.getByRole('button', { name: 'Settings for acme.echo', exact: true }).click();
   await token.waitFor();
-  check(await token.inputValue() === '' && await token.getAttribute('placeholder') === 'Saved — leave blank to keep', 'saved plugin password not shown as write-only');
+  check(await token.inputValue() === '' && (await settings.locator('[data-setting-type="password"]').textContent()).includes('Saved, and never shown'), 'saved plugin password not shown as write-only');
   check(await settings.getByLabel('Label', { exact: true }).inputValue() === 'from the dashboard', 'plugin setting not saved');
   await settings.screenshot({ path: `${evidence}/plugin-settings.png` });
   check(!(await page.content()).includes(pluginSecret), 'plugin password readable in the page');
@@ -205,7 +205,7 @@ try {
   await page.goto(`${DASHBOARD}/tools`);
   const tool = page.locator('.tools-catalog [data-catalog-entry="catalog-tool"]');
   await tool.waitFor({ timeout: 15000 });
-  check(await page.getByRole('heading', { name: 'Web tools', exact: true }).count() === 1, 'no separate Web tools section');
+  check(await page.getByRole('heading', { name: 'Installed tools', exact: true }).count() === 1, 'no separate Installed tools section');
   check(await page.locator('section.plugins').count() === 0, 'Plugins section is still mounted on /tools');
   check(await page.locator('.tools-catalog [data-catalog-entry="acme.paths"]').count() === 0, 'a catalog plugin is listed on /tools');
   dialog = await planDialog(page, tool.getByRole('button', { name: `Install Catalog tool fixture from ${first}` }), null);

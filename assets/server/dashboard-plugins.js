@@ -14,9 +14,10 @@
 // stop name the generation this view showed, so a stale button never acts
 // on a newer generation. vosu never restarts itself or a plugin to finish a
 // revocation: the row says a restart of vosu is needed and leaves it there.
-import { LINUX_USER_NAMESPACES, promote, uninstallFlow } from './dashboard-catalog-flow.js';
+import { promote, uninstallFlow } from './dashboard-catalog-flow.js';
 import { mountCatalogBrowser } from './dashboard-catalog-browse.js';
-import { copyText, flashCopied } from './dashboard-pages.js';
+import { namespacesText } from './dashboard-tool-backend.js';
+import { openLogs, reasonText, restartText } from './dashboard-runtime.js';
 import { arrange, byName, createListToolbar, dependencySections, dependencySummary, el, focusPackage, openDrawer, rowMenu, syncRows, tokensOf } from './dashboard-list.js';
 
 const POLL_MS = 3000;
@@ -54,27 +55,6 @@ const ATTENTION = new Set(['approval_required', 'failed', 'backoff', 'refused', 
 export const PENDING_RESTART_TEXT = 'Its trust was revoked, but its code is still loaded and running inside vosu. '
   + 'Native code cannot be unloaded safely: it stops only when you restart vosu. vosu does not restart for you.';
 
-// What each `reason` means to a person (plugin-abi.md §7.6 stages and loss
-// reasons); anything else is shown as its code.
-const REASONS = {
-  approval: 'it has not been approved',
-  load: 'its package could not be read',
-  create: 'it failed to start',
-  crash: 'it crashed while starting',
-  timeout: 'it did not finish starting in time',
-  security: 'its security setup failed',
-  library: 'its library could not be loaded',
-  abi: 'it was built for another plugin interface',
-  generation: 'vosu was updated; restart vosu',
-  exited: 'it exited unexpectedly',
-  protocol_violation: 'it broke the plugin protocol',
-  pressure_timeout: 'it stopped responding',
-  transport_timeout: 'it lost contact with vosu',
-  action_grace_expired: 'it ignored a cancelled action',
-  refused: 'vosu refused to start it',
-  dashboard_disabled: 'the dashboard is turned off in vosu.toml',
-};
-
 function list(values) {
   return Array.isArray(values) ? values : [];
 }
@@ -94,15 +74,12 @@ function failureDetail(plugin) {
 function stateLine(plugin) {
   if (plugin.runtime_state === 'backoff') return 'An automatic runtime restart is scheduled.';
   if (plugin.runtime_state) return '';
-  const reason = plugin.reason ? (REASONS[plugin.reason] ?? plugin.reason) : '';
+  const reason = reasonText(plugin.reason);
   switch (plugin.state) {
     case 'approval_required':
       return 'It stays unloaded until you review and approve it.';
-    case 'backoff': {
-      const seconds = Math.max(1, Math.round((plugin.restart_delay_ms ?? 0) / 1000));
-      const crashes = plugin.crash_events ?? 0;
-      return `Restarting in ${seconds} s · ${crashes} crash${crashes === 1 ? '' : 'es'} in the last 5 minutes`;
-    }
+    case 'backoff':
+      return restartText(plugin);
     case 'failed':
       return reason ? `Stopped because ${reason}.` : 'Stopped after a failure.';
     case 'stopped':
@@ -296,7 +273,7 @@ export function mountPlugins({
       body.append(el('p', { className: 'plugin-approval__disclosure', text: 'It asks for osu! internal paths: it can see where osu! and its files are installed on this computer.' }));
     }
     if (plugin.linux_user_namespaces) {
-      body.append(el('p', { className: 'plugin-approval__disclosure', text: LINUX_USER_NAMESPACES }));
+      body.append(el('p', { className: 'plugin-approval__disclosure', text: namespacesText('plugin') }));
     }
     body.append(el('p', { className: 'field-help', text: 'By default, approval covers exactly these files. If they change, vosu asks again.' }));
     const trustFolder = plugin.folder_trust !== undefined
@@ -350,80 +327,7 @@ export function mountPlugins({
     }
   }
 
-  function openPluginLogs(id, name) {
-    const { dialog, body } = createActionDialog(`${name} · Logs`);
-    dialog.classList.add('plugin-logs');
-    dialog.dataset.pluginId = id;
-    let currentLines = [];
-    let requestId = 0;
-    let activeController = null;
-    const refreshBtn = button('Refresh', `Refresh logs for ${name}`);
-    refreshBtn.dataset.pluginLogsAction = 'refresh';
-    const copyBtn = button('Copy', `Copy logs for ${name}`);
-    copyBtn.dataset.pluginLogsAction = 'copy';
-    copyBtn.disabled = true;
-    const toolbar = el('div', { className: 'plugin-logs__actions' }, refreshBtn, copyBtn);
-    const notice = el('p', { className: 'field-help plugin-logs__status', text: 'Loading logs…', attrs: { role: 'status' } });
-    const pre = el('pre', { className: 'plugin-logs__output', attrs: { hidden: true } });
-    body.append(toolbar, notice, pre);
-
-    dialog.addEventListener('close', () => {
-      requestId += 1;
-      activeController?.abort();
-      activeController = null;
-    }, { once: true });
-
-    async function loadLogs({ manual = false } = {}) {
-      const idForRequest = ++requestId;
-      activeController?.abort();
-      const controller = new AbortController();
-      activeController = controller;
-      if (manual) setBusy(refreshBtn, true, 'Refreshing…');
-      try {
-        const payload = await requestJson(api(id, 'logs'), { signal: controller.signal });
-        if (idForRequest !== requestId || !dialog.open) return;
-        currentLines = list(payload?.lines).map((entry) => String(entry));
-        if (currentLines.length === 0) {
-          pre.textContent = '';
-          pre.hidden = true;
-          notice.textContent = 'No stdout/stderr output captured yet.';
-          notice.hidden = false;
-          copyBtn.disabled = true;
-        } else {
-          pre.textContent = currentLines.join('\n');
-          pre.hidden = false;
-          pre.scrollTop = pre.scrollHeight;
-          notice.textContent = '';
-          notice.hidden = true;
-          copyBtn.disabled = false;
-        }
-      } catch (error) {
-        if (idForRequest !== requestId || !dialog.open || error?.name === 'AbortError') return;
-        currentLines = [];
-        pre.textContent = '';
-        pre.hidden = true;
-        notice.textContent = `Could not load logs: ${errorText(error)}`;
-        notice.hidden = false;
-        copyBtn.disabled = true;
-      } finally {
-        if (activeController === controller) activeController = null;
-        if (manual && idForRequest === requestId) setBusy(refreshBtn, false);
-      }
-    }
-
-    refreshBtn.addEventListener('click', () => loadLogs({ manual: true }));
-    copyBtn.addEventListener('click', async () => {
-      if (currentLines.length === 0) return;
-      try {
-        await copyText(currentLines.join('\n'));
-        flashCopied(copyBtn);
-        notify('Plugin logs copied.', 'success', 2600);
-      } catch (error) {
-        notify(`Could not copy logs: ${errorText(error)}`, 'error');
-      }
-    });
-    loadLogs();
-  }
+  const openPluginLogs = (id, name) => openLogs({ url: api(id, 'logs'), name, requestJson, notify, setBusy, errorText });
 
   // The one action a plugin's state calls for, plus everything else for its
   // ⋯ menu. A healthy plugin's visible action is its Settings, when it has

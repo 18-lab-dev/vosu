@@ -38,6 +38,7 @@ export function createDashboardRequest(csrf, errorText, notify) {
       failure.status = response.status;
       if (payload.code !== undefined) failure.code = payload.code;
       if (payload.detail !== undefined) failure.detail = payload.detail;
+      if (payload.data_owner !== undefined) failure.data_owner = payload.data_owner;
       throw failure;
     }
     return payload;

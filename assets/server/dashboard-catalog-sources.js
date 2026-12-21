@@ -29,7 +29,8 @@ function stateLine(source) {
 // and process plugins lose their approval; both are named.
 export function revocationNotice(base, revocation) {
   const pending = revocation?.pending_restart ?? [];
-  const cleared = revocation?.approvals_cleared ?? [];
+  // A tool's backend is `tool.<tool id>`; the user knows it as the tool.
+  const cleared = (revocation?.approvals_cleared ?? []).map((id) => id.replace(/^tool\./, ''));
   const parts = [base];
   if (pending.length) {
     parts.push(`${pending.join(', ')} ${pending.length === 1 ? 'is' : 'are'} still running inside vosu: restart vosu to unload ${pending.length === 1 ? 'it' : 'them'}.`);
@@ -98,7 +99,7 @@ export function mountCatalogSources({ root, requestJson, notify, errorText, setB
   section.dataset.title = 'Catalog sources';
   section.append(node('legend', 'Catalog sources'));
   const intro = node('p', 'Sources are tried in this order. The three 18-lab-dev catalogs are official and always trusted. '
-    + 'Other sources start untrusted: their plugins run only as separate processes after you approve them.', 'settings-item__description catalog-sources__intro');
+    + 'Other sources start untrusted: native code from them, in plugins and tools, runs only as a separate process and only after you approve it.', 'settings-item__description catalog-sources__intro');
   const formatHint = node('p', 'Paste owner/repo (or owner/repo@tag), a full GitHub URL like https://github.com/owner/repo or https://github.com/owner/repo/releases/tag/v1.0.0, another Git forge URL, or a static catalog-v2.json URL.', 'field-help catalog-sources__format-hint');
   const rows = node('div', undefined, 'catalog-source-list');
   const status = node('p', '', 'field-help'); status.setAttribute('role', 'status');

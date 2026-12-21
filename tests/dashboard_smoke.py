@@ -9,7 +9,9 @@ grids, the 2.0 Tools page (Ready, Blocked and legacy Disabled cards, launching
 service-era tool route), that the dashboard's own previews are not counted as
 connected browser sources, the status strip's session join, the update notice
 (minor, major with consent, unsafe release URLs) and Settings filled from
-SettingsView or replaced by an alert when that read fails. Then, with
+SettingsView or replaced by an alert when that read fails, and tools with a
+native backend in every state against mocked routes
+(tests/dashboard_tool_backend_browser.mjs). Then, with
 tests/dashboard_notices_browser.mjs, the D20 removed-route notice (M7-N01,
 M7-G01–G03): a real 1.x overlay page requests the removed WebSocket and
 `/api/ingame`, and the dashboard shows the notice through its own status
@@ -237,7 +239,7 @@ def main():
             # The full visual corpus includes four real settings fade/expiry
             # cycles and screenshots at several widths. Keep per-operation
             # Playwright bounds; give the aggregate enough time on the VM.
-            daemon.browser('dashboard_browser.mjs', args.playwright_module, args.evidence, imports, timeout=240)
+            daemon.browser('dashboard_browser.mjs', args.playwright_module, args.evidence, imports, timeout=360)
             removed_routes(static, args, daemon)
         # One WARN per daemon process in each sink, never its query.
         logs = [args.evidence / 'daemon.log', *root.rglob('*.log')]

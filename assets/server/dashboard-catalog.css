@@ -161,6 +161,16 @@
   counter-increment: catalog-add;
 }
 
+/* One package needs no number. */
+.catalog-plan__adds[data-count="1"] .catalog-plan__add {
+  padding: 0;
+  border: 0;
+}
+
+.catalog-plan__adds[data-count="1"] .catalog-plan__add::before {
+  content: none;
+}
+
 .catalog-plan__add::before {
   position: absolute;
   top: var(--space-2);
@@ -201,6 +211,190 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* A tool with native code in one review: what changes, its page, its code
+   and what one may ask the other. Also used by the approval of an installed
+   tool and by the local replacement. */
+.catalog-plan__review,
+.review-part {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.review-part {
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.review-part h3 {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: var(--step--1);
+  font-weight: 600;
+}
+
+.review-list {
+  display: grid;
+  gap: 0.15rem;
+  margin: 0;
+  padding: 0;
+  font-size: var(--step--1);
+  list-style: none;
+}
+
+.review-list li {
+  overflow-wrap: anywhere;
+}
+
+.review-part__intro,
+.review-part__note {
+  font-size: var(--step--1);
+}
+
+.review-part__intro {
+  color: var(--fg-dim);
+}
+
+.review-approval {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  font-size: var(--step--1);
+  border: var(--hair) solid var(--rule-strong);
+}
+
+.review-approval > p {
+  margin-left: 1.5rem;
+}
+
+.catalog-plan__hint {
+  margin-right: auto;
+}
+
+.review-list__note {
+  color: var(--muted);
+}
+
+.review-list li[data-change="same"] {
+  color: var(--fg-dim);
+}
+
+.review-digests {
+  font-size: var(--step--1);
+}
+
+.review-digests summary {
+  width: max-content;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+
+.review-digests code {
+  overflow-wrap: anywhere;
+}
+
+.tool-review:focus,
+.catalog-plan:focus {
+  outline: none;
+}
+
+/* What happens to data that another version stored: no answer is selected. */
+.data-question {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
+  border: var(--hair) solid var(--rule-strong);
+}
+
+.data-question h3 {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: var(--step-0);
+  font-weight: 600;
+}
+
+.catalog-plan__add > :is(.data-question, .review-approval) {
+  margin-top: var(--space-3);
+}
+
+.data-question code {
+  overflow-wrap: anywhere;
+}
+
+.data-question__answer label {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  font-weight: 500;
+}
+
+.data-question__answer .field-help {
+  margin: 0 0 0 1.5rem;
+}
+
+.data-question input[type="radio"] {
+  flex: none;
+  width: 1rem;
+  min-height: 0;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* A password's field and its Clear button fill the control column together. */
+.settings-item__control > .setting-secret {
+  flex: 1 1 100%;
+}
+
+.settings-note {
+  margin: 0;
+  padding: var(--space-2) 0;
+  color: var(--fg-dim);
+  font-size: var(--step--1);
+}
+
+/* The output of native code in its own process (dashboard-runtime.js). */
+.logs-dialog .dialog-body {
+  display: grid;
+  gap: var(--space-3);
+  width: min(48rem, calc(100vw - 4rem));
+  max-width: 100%;
+}
+
+.logs-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.logs-dialog__status {
+  margin: 0;
+}
+
+.logs-dialog__status[hidden] {
+  display: none;
+}
+
+.logs-dialog__output {
+  max-height: min(60vh, 28rem);
+  margin: 0;
+  padding: var(--space-3);
+  overflow: auto;
+  color: var(--fg);
+  font: 400 var(--step--2) / 1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg-sunken);
+  border: var(--hair) solid var(--rule-strong);
+  border-radius: var(--radius);
+}
+
+.logs-dialog__output[hidden] {
+  display: none;
 }
 
 .catalog-newer-host {

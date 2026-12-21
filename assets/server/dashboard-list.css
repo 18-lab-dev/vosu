@@ -804,6 +804,26 @@ code.dep-item__name {
   text-overflow: ellipsis;
 }
 
+.tools-root[data-view="grid"] .tool-card :is(.tool-card__blocker, .tool-card__error) {
+  white-space: normal;
+}
+
+/* A narrow window has no tooltip to show the rest of a cut-off line. */
+@media (max-width: 48rem) {
+  .tools-root .tool-card :is(.tool-card__blocker, .tool-card__error) {
+    white-space: normal;
+  }
+
+  .tools-catalog__header.tools-installed__header {
+    flex-wrap: wrap;
+  }
+
+  .tools-catalog__header.tools-installed__header .plugins__intro {
+    flex-basis: 100%;
+    white-space: normal;
+  }
+}
+
 /* Fallback art: a monogram on a muted hue derived from the name. */
 .tool-card__icon--monogram {
   color: var(--fg);

@@ -1,11 +1,14 @@
 // Tools page: renders the 2.0 `GET /api/tools` ToolView and drives the
 // enable, disable, trust and launch actions of the dashboard API in
-// docs/tools/protocol.md. Tools are web-only: there is nothing to start, stop
-// or read logs from.
+// docs/tools/protocol.md. A tool may bring its own native backend
+// (docs/v2/tool-backends.md); it is part of the same card, and its state shows
+// only when it needs the user (dashboard-tool-backend.js).
 
 import { cardBanner, cardIcon, mountPackageImport } from './dashboard-catalog.js';
 import { mountCatalogBrowser } from './dashboard-catalog-browse.js';
 import { toolAttention } from './dashboard-attention.js';
+import { backendCard, backendSection, capabilityText, chooseData, confirmLocalBuild, reviewBackend } from './dashboard-tool-backend.js';
+import { openLogs } from './dashboard-runtime.js';
 import { arrange, byName, createListToolbar, dependencySections, dependencySummary, el, focusPackage, openDrawer, rowMenu, syncRows, tokensOf } from './dashboard-list.js';
 
 // `running` means servable: valid, enabled, trusted and every `requires`
@@ -26,6 +29,7 @@ const STATUS_DOTS = {
 };
 const SOURCE_LABELS = { dev: 'Dev', official: 'Official', 'official-fixture': 'Official fixture', user: 'User' };
 function sourceLabel(view) {
+  if (view.local_build) return 'Local build';
   return view.fixture && view.source === 'user' ? 'Official fixture (inactive)' : SOURCE_LABELS[view.source] ?? view.source;
 }
 const BUSY_LABELS = {
@@ -44,15 +48,6 @@ function formatDetail(detail) {
   return detail === LEGACY_DETAIL ? LEGACY_MESSAGE : String(detail);
 }
 
-function formatCapability(id) {
-  const value = String(id ?? '');
-  if (value.startsWith('field:')) return `Read data · ${value.slice(6)}`;
-  if (value.startsWith('action:')) return `Run action · ${value.slice(7)}`;
-  if (value.startsWith('game:')) return `Game support · ${value.slice(5)}`;
-  if (value.startsWith('resource:')) return `Read resource · ${value.slice(9)}`;
-  return value;
-}
-
 function list(values) {
   return Array.isArray(values) ? values : [];
 }
@@ -62,6 +57,8 @@ function statusOf(view) {
 }
 
 function cardStatus(view) {
+  const backend = backendCard(view);
+  if (backend) return backend;
   const status = statusOf(view);
   return { label: STATUS_LABELS[status] ?? status, dot: STATUS_DOTS[status] ?? 'idle' };
 }
@@ -150,8 +147,9 @@ export function mountTools({
     onImported: refresh,
   });
   // "Replace with local build…": uploads a ZIP of the owner's own build of an
-  // official catalog tool. Its files are replaced in place; the catalog
-  // record, and with it the tool's official trust and settings, stays.
+  // official catalog tool. One confirmation approves exactly that build and,
+  // when the stored data belongs to the catalog version, hands it over. The
+  // catalog record stays, so the catalog version can come back.
   const replaceInput = el('input', { attrs: { type: 'file', accept: '.zip,application/zip', hidden: '' } });
   actions.append(replaceInput);
   let replacing = null;
@@ -165,32 +163,42 @@ export function mountTools({
       notify('Choose one .zip file with the tool build.', 'error', 5000);
       return;
     }
-    const body = `vosu replaces the files of ${target.name} with ${file.name}. Its settings and data are kept. Reinstall it from the catalog to go back.`;
-    if (!await confirmAction(`Replace ${target.name} with a local build?`, body, 'Replace', { danger: true })) return;
-    const query = new URLSearchParams({ filename: file.name, replace: 'true' });
+    await replaceWith(target, file, target.question);
+  });
+  async function replaceWith(target, file, question) {
+    if (!await confirmLocalBuild({ name: target.name, file: file.name, question })) return;
+    const query = new URLSearchParams({ filename: file.name, replace: 'true', approve: 'true', ...(question ? { hand_over: 'true' } : {}) });
+    notify(`Replacing ${target.name}…`, 'info', 0);
     try {
       const item = await requestJson(`/api/tools/import?${query}`, {
         method: 'POST', body: file, headers: { 'Content-Type': 'application/zip' },
       });
-      if (item.errors?.length) notify(`Replaced ${item.id}, but: ${item.errors.join('; ')}`, 'error', 0);
-      else notify(`Replaced ${item.id} with ${file.name}.`, 'success');
+      if (item.errors?.length) notify(`Replaced ${target.name}, but: ${item.errors.join('; ')}`, 'error', 0);
+      else notify(`Replaced ${target.name} with ${file.name}.`, 'success');
     } catch (error) {
-      notify(`Could not replace ${target.name}: ${errorText(error)}`, 'error', 0);
+      // The data came to belong to another version after the card was drawn:
+      // the same confirmation again, now with the question.
+      if (error.code === 'data_owner' && error.data_owner) {
+        notify(`${target.name} was not replaced yet: its stored data needs your decision.`, 'info');
+        return replaceWith(target, file, error.data_owner);
+      }
+      notify(error.code === 'replacement_failed'
+        ? `Your build of ${target.name} did not start, so the previous version is back: ${errorText(error)}`
+        : `Could not replace ${target.name}: ${errorText(error)}`, 'error', 0);
     } finally {
       await refresh();
     }
-  });
-  // Only a canonical tool installed from an official catalog source.
+  }
+  // Only a canonical tool from an official catalog source, or a local build
+  // that already took its place.
   const replaceable = (view, isCanonical) => state.localOfficial && isCanonical
-    && (view.source === 'official' || view.source === 'official-fixture')
+    && (view.source === 'official' || view.source === 'official-fixture' || view.local_build === true)
     && Boolean(catalog.record('tool', view.id));
   const head = document.querySelector('.page-head');
   head?.insertBefore(actions, head.querySelector('.search-form'));
-  // Web tools are pages vosu serves to the browser, never native code; the
-  // heading tells them apart from Available below.
   const installedHeader = el('header', { className: 'tools-catalog__header tools-installed__header' },
-    el('h2', { text: 'Web tools', attrs: { id: 'tools-installed-title' } }),
-    el('p', { className: 'plugins__intro', text: 'Pages vosu serves to your browser. They run in the tab you open, not inside vosu.' }));
+    el('h2', { text: 'Installed tools', attrs: { id: 'tools-installed-title' } }),
+    el('p', { className: 'plugins__intro', text: 'Tools open in a browser tab. Some also run their own native code on this computer.' }));
   // Chips, sort and view; the view also lays out the Available catalog list.
   const toolbar = createListToolbar({
     page: 'tools',
@@ -209,12 +217,14 @@ export function mountTools({
   }
 
   const api = (id, suffix = '') => `/api/tools/${encodeURIComponent(id)}${suffix}`;
-  // Catalog v2: web tools to install through a reviewed plan and
-  // catalog-installed web packages (dashboard-catalog-browse.js).
+  // Catalog v2: tools to install through a reviewed plan and
+  // catalog-installed packages (dashboard-catalog-browse.js).
   const catalog = mountCatalogBrowser({
     anchor: root, kind: 'tool', includeOffers: false, includeInstalled: true,
     requestJson, notify, errorText, setBusy, rovingGrid,
     matches: (entry, query) => catalogMatches(entry, tokensOf(query)),
+    // What a card offers depends on its installed record.
+    onInstalled: () => render(),
   });
   // A catalog install/uninstall changes the installed cards and the open
   // drawer's Uninstall action.
@@ -225,12 +235,12 @@ export function mountTools({
 
   // Sorted for the chosen order: attention first (then name) or by name.
   function needsAttention(view) {
-    return toolAttention(view) !== null || statusOf(view) === 'blocked';
+    return toolAttention(view) !== null || (statusOf(view) === 'blocked' && cardStatus(view).dot !== 'busy');
   }
 
   function chipOf(view) {
-    const status = statusOf(view);
-    return { running: 'ready', disabled: 'disabled' }[status] ?? null;
+    if (cardStatus(view).label === STATUS_LABELS.disabled) return 'disabled';
+    return statusOf(view) === 'running' ? 'ready' : null;
   }
 
   function matches(view, tokens) {
@@ -252,13 +262,12 @@ export function mountTools({
   }
 
   function statusValue(view) {
-    const status = statusOf(view);
     const value = el('span', {}, el('span', {
       className: 'tool-status',
-      text: STATUS_LABELS[status] ?? status,
-      attrs: { 'data-status': status },
+      text: cardStatus(view).label,
+      attrs: { 'data-status': statusOf(view) },
     }));
-    const detail = formatDetail(view.status_detail);
+    const detail = backendCard(view)?.line ?? formatDetail(view.status_detail);
     if (detail) value.append(el('span', { className: 'tool-detail', text: detail }));
     return value;
   }
@@ -329,7 +338,10 @@ export function mountTools({
       el('div', { className: 'tool-card__head' }, title, line)));
 
     const legacy = view.status_detail === LEGACY_DETAIL;
-    if (status === 'blocked') {
+    const backend = backendCard(view);
+    if (backend) {
+      if (backend.line) card.append(el('p', { className: 'tool-card__blocker', text: backend.line, attrs: { title: backend.line } }));
+    } else if (status === 'blocked') {
       const reason = formatDetail(view.status_detail) || 'Waiting for a required plugin';
       card.append(el('p', { className: 'tool-card__blocker', text: reason, attrs: { title: reason } }));
     } else if (legacy) {
@@ -345,9 +357,13 @@ export function mountTools({
 
     const actions = el('div', { className: 'tool-card__actions' });
     // At most one of these holds: a 1.x package can only be updated to 2.0
-    // (vosu refuses every action), an untrusted tool needs Trust…, a trusted
-    // disabled one Enable, a servable one Open, a blocked one its plugins.
-    if (!view.trusted && !view.fixture && status !== 'invalid' && !legacy) {
+    // (vosu refuses every action), a backend that needs the user its own fix,
+    // an untrusted tool Trust…, a trusted disabled one Enable, a servable one
+    // Open, a blocked one its plugins.
+    if (backend?.action) {
+      const { key: action, label, verb } = backend.action;
+      actions.append(actionButton(label, action, { primary: true, describe: `${verb} ${name}` }));
+    } else if (!view.backend && !view.trusted && !view.fixture && status !== 'invalid' && !legacy) {
       actions.append(actionButton('Trust…', 'trust', { primary: true, describe: `Trust ${name}` }));
     }
     const enable = !view.enabled && view.trusted && status !== 'invalid' && !legacy;
@@ -355,7 +371,7 @@ export function mountTools({
     if (view.ui_url && status === 'running') {
       actions.append(actionButton('Open', 'launch', { primary: true, describe: `Open ${name} in a new tab` }));
     }
-    if (status === 'blocked' && !legacy) {
+    if (status === 'blocked' && !legacy && !backend) {
       actions.append(el('a', {
         className: 'button',
         text: 'Review in Plugins',
@@ -365,16 +381,33 @@ export function mountTools({
     const menu = rowMenu(`More actions for ${name}`, [
       view.has_settings && status !== 'invalid' && isCanonical
         ? { label: 'Settings', describe: `Settings for ${name}`, attrs: { 'data-tool-action': 'settings' } } : null,
+      // The menu does not repeat the card's own action.
+      ...backendItems(view, isCanonical).filter((item) => item && item.attrs['data-tool-action'] !== backend?.action?.key),
       status !== 'invalid' && view.trusted && view.enabled
         ? { label: 'Disable', describe: `Disable ${name}`, attrs: { 'data-tool-action': 'disable' } } : null,
       replaceable(view, isCanonical)
         ? { label: 'Replace with local build…', describe: `Replace ${name} with a local build`, attrs: { 'data-tool-action': 'replace-local' } } : null,
+      view.local_build && isCanonical && catalog.record('tool', view.id)
+        ? { label: 'Use the catalog version…', describe: `Use the catalog version of ${name}`, attrs: { 'data-tool-action': 'catalog-version' } } : null,
+      view.backend?.approval.approved && view.backend.approval.required && isCanonical
+        ? { label: 'Revoke approval…', describe: `Revoke approval of ${name}`, danger: true, attrs: { 'data-tool-action': 'backend-revoke' } } : null,
       isCanonical && catalog.record('tool', view.id)
         ? { label: 'Uninstall…', describe: `Uninstall ${name}`, danger: true, attrs: { 'data-tool-action': 'catalog-uninstall' } } : null,
     ]);
     if (menu) actions.append(menu);
     card.append(actions);
     return card;
+  }
+
+  // Restart and Logs for a tool that brings native code.
+  function backendItems(view, isCanonical) {
+    if (!view.backend || !isCanonical) return [];
+    const name = view.name || view.id;
+    return [
+      ['running', 'failed', 'backoff'].includes(view.backend.state)
+        ? { label: 'Restart', describe: `Restart ${name}`, attrs: { 'data-tool-action': 'backend-restart' } } : null,
+      { label: 'Logs', describe: `Logs for ${name}`, attrs: { 'data-tool-action': 'backend-logs' } },
+    ];
   }
 
   function detailsContent(view, isCanonical = true) {
@@ -395,6 +428,8 @@ export function mountTools({
       sections.find((section) => section.dataset.section === 'requires')
         ?.append(el('a', { className: 'button button--sm tool-details__review', text: 'Review in Plugins', attrs: { href: '/plugins' } }));
     }
+    const backend = backendSection(view, backendItems(view, isCanonical).filter(Boolean)
+      .map(({ label, describe, attrs }) => actionButton(label, attrs['data-tool-action'], { describe })));
 
     const actions = el('div', { className: 'v-row' });
     if (status !== 'invalid' && view.trusted && view.enabled) {
@@ -407,6 +442,7 @@ export function mountTools({
     return [
       view.description ? el('p', { className: 'tool-details__description', text: view.description }) : null,
       facts,
+      backend,
       ...sections,
       actions.childElementCount ? actions : null,
     ].filter(Boolean);
@@ -635,7 +671,7 @@ export function mountTools({
     const capabilities = declared.length
       ? [
         `vosu will serve ${name}'s pages, and a tab you open from this dashboard can read and run what it declares:`,
-        ...declared.map((id) => `• ${formatCapability(id)}`),
+        ...declared.map((id) => `• ${capabilityText(id)}`),
       ].join('\n')
       : `vosu will serve ${name}'s pages. It declares nothing beyond its own pages.`;
     return confirmAction(
@@ -670,6 +706,102 @@ export function mountTools({
     }
   }
 
+  // One backend request. Its answer is the tool's new view, but the list is
+  // read again anyway, so that every part of the page agrees.
+  // `done` is what to say when nothing else is left to do; `final` says it
+  // whatever the new state is.
+  async function changeBackend(button, view, { path, method = 'POST', body, busy, done, final = false }) {
+    if (state.pending.has(view.id)) return null;
+    state.pending.add(view.id);
+    setBusy(button, true, busy);
+    const name = view.name || view.id;
+    try {
+      const changed = await requestJson(api(view.id, `/backend/${path}`), { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+      const card = final ? null : backendCard(changed);
+      if (card) notify(`${name}: ${card.label}. ${card.line}`.trim(), card.dot === 'error' ? 'error' : 'info', 5000);
+      else notify(`${name} ${done}.`, 'success');
+      return null;
+    } catch (error) {
+      return error;
+    } finally {
+      state.pending.delete(view.id);
+      setBusy(button, false);
+      await refresh();
+      keepFocus(view.id);
+    }
+  }
+
+  // The button that was pressed is gone once the state it fixed is: continue
+  // at the same tool instead of at the top of the page.
+  function keepFocus(id) {
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const scope = state.details?.id === id ? state.details.body : state.rows.get(id)?.node.querySelector('.tool-card__actions');
+    scope?.querySelector('button, a')?.focus({ preventScroll: true });
+  }
+
+  const viewOf = (id) => state.tools.find((view) => view.id === id);
+
+  // Asks, sends the answer, and asks again about the current state when vosu
+  // says the answer was about something that has changed since.
+  async function ask(button, view, { dialog, stale, notice, request, still }) {
+    let current = view;
+    let told;
+    while (current && still(current)) {
+      const body = await dialog(current, { notice: told });
+      if (!body) return;
+      const error = await changeBackend(button, current, { ...request, body });
+      if (!error) return;
+      if (error.code !== stale) {
+        notify(`${current.name || current.id}: ${errorText(error)}`, 'error', 5000);
+        return;
+      }
+      told = notice;
+      current = viewOf(view.id);
+    }
+  }
+
+  const approveBackend = (button, view) => ask(button, view, {
+    dialog: reviewBackend, stale: 'approval_stale', notice: 'The files changed while you were looking. Check this again.',
+    still: (current) => current.backend?.state === 'approval_required',
+    request: { path: 'approval', busy: 'Starting…', done: 'is ready' },
+  });
+
+  const decideData = (button, view) => ask(button, view, {
+    dialog: chooseData, stale: 'data_owner_changed', notice: 'The stored data changed while you were deciding. Check this again.',
+    still: (current) => Boolean(current.backend?.data_owner),
+    request: { path: 'data', busy: 'Saving…', done: 'is ready' },
+  });
+
+  async function restartBackend(button, view) {
+    const error = await changeBackend(button, view, {
+      path: 'restart', body: { generation: view.backend.generation }, busy: 'Restarting…', done: 'restarted',
+    });
+    if (error) notify(`Could not restart ${view.name || view.id}: ${errorText(error)}`, 'error', 5000);
+  }
+
+  async function revokeBackend(button, view) {
+    const name = view.name || view.id;
+    if (!await confirmAction(`Revoke approval of ${name}?`,
+      `${name} stops now and stays blocked until you approve it again. Its data and settings stay.`, 'Revoke', { danger: true })) return;
+    const error = await changeBackend(button, view, { path: 'approval', method: 'DELETE', busy: 'Revoking…', done: 'stopped and is no longer approved', final: true });
+    if (error) notify(`Could not revoke approval of ${name}: ${errorText(error)}`, 'error', 5000);
+  }
+
+  // The catalog's version again, through the ordinary reviewed plan.
+  function reinstall(view, title) {
+    const record = catalog.record('tool', view.id);
+    const name = view.name || view.id;
+    if (!record) {
+      notify(`${name} is no longer listed as installed from a catalog. Install it again from Available.`, 'error', 5000);
+      return;
+    }
+    catalog.reinstall(record, name, title).catch((error) => notify(`${name}: ${errorText(error)}`, 'error'));
+  }
+
+  const backendActions = {
+    'backend-review': approveBackend, 'backend-data': decideData, 'backend-restart': restartBackend, 'backend-revoke': revokeBackend,
+  };
+
   function handleAction(event) {
     const button = event.target.closest('[data-tool-action]');
     if (!button || button.disabled) return;
@@ -687,11 +819,19 @@ export function mountTools({
     else if (action === 'settings' && isCanonical && statusOf(view) !== 'invalid') {
       openToolSettings(view.id, view.name || view.id);
     } else if (action === 'replace-local' && replaceable(view, isCanonical)) {
-      replacing = { id: view.id, name: view.name || view.id };
+      replacing = { id: view.id, name: view.name || view.id, question: view.local_build_data };
       replaceInput.click();
     } else if (action === 'catalog-uninstall' && isCanonical) {
       const record = catalog.record('tool', view.id);
       if (record) catalog.uninstall(record, view.name || view.id);
+    } else if (action === 'reinstall') {
+      reinstall(view, `Reinstall ${view.name || view.id}?`);
+    } else if (action === 'catalog-version') {
+      reinstall(view, `Use the catalog version of ${view.name || view.id}?`);
+    } else if (action === 'backend-logs') {
+      openLogs({ url: api(view.id, '/backend/logs'), name: view.name || view.id, requestJson, notify, setBusy, errorText });
+    } else if (action in backendActions) {
+      backendActions[action](button, view);
     } else if (action in BUSY_LABELS) changeState(button, view, action);
   }
   root.addEventListener('click', handleAction);
