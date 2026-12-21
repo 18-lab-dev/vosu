@@ -415,6 +415,18 @@ first note, which the start-of-map reduction scales to zero. osu!'s
 `HarmonicSkill.cs` leaves zeros out, and the fork now does too. The same vectors
 cover it.
 
+**Catch conversion.** Since the initial snapshot the fork converted juice streams
+as osu!stable does: whole-millisecond times, positions derived from those times,
+and stable's curve approximation. osu!'s `JuiceStream.cs` and rosu-pp use exact
+times and path positions, so catch stars differed on almost every map with
+sliders. The deviation reproduced the expected conversion files of osu!'s
+`CatchBeatmapConversionTest`, which were recorded from stable; osu! itself
+compares them with an allowance of 3 ms and 3 pixels, and the replay test now
+does too. The fork is back to rosu-pp's conversion, and the stable curve in the
+rosu-map fork is gone. It now mirrors after setting hyperdashes, as
+`CatchModMirror.cs` does; rosu-pp mirrors before. Tests:
+`crates/vosu-pp/tests/catch_vectors.rs` and `osu_mod_vectors.tsv`.
+
 ## Integrity and packaging
 
 Since 2026-10-10 ([ADR 0012](decisions/0012-simplify-provenance-checks.md)),

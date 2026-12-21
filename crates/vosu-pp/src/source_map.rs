@@ -52,7 +52,7 @@ pub const SOURCE_PORTS: &[SourcePort] = &[
         scope: "catch.conversion-linear-spacing",
         authority: SourceAuthority::MitUpstream,
         upstream: Some(
-            "MaxOhn/rosu-pp@27a67242 src/catch/{convert.rs,object/juice_stream.rs}; ppy/osu@97e94bab osu.Game.Rulesets.Catch/{Beatmaps/CatchBeatmapConverter.cs,Objects/JuiceStream.cs}",
+            "MaxOhn/rosu-pp@27a67242 src/catch/{convert.rs,object/juice_stream.rs}; ppy/osu@97e94bab osu.Game.Rulesets.Catch/{Beatmaps/{CatchBeatmapConverter,CatchBeatmapProcessor}.cs,Mods/CatchModMirror.cs,Objects/JuiceStream.cs}",
         ),
         specification: None,
         implementation: "crates/vosu-pp/rosu-pp-api/src/catch/{convert.rs,object/juice_stream.rs}",

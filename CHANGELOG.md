@@ -11,6 +11,7 @@ All notable user-visible changes to vosu are documented here. Older sections are
 - osu!: pp for plays with misses matches osu! to the last digit. It was off by up to about 0.1% because a note without reading difficulty was counted.
 - Stars, pp and maximum combo include long notes written without a colon after their end time, as in most O2Jam conversions. vosu dropped them, so such osu!mania maps showed far too few stars, and maps made only of them showed no values. This also applies to `/api/calculate/pp`.
 - Stars, pp and strain graphs include every object on osu! and osu!mania maps where a slider or long note ends after the last object. vosu left out that object and the ones after it, which lowered the values by up to 0.4 stars on real maps.
+- osu!catch: stars, pp and strain graphs match osu!'s own calculator. They were slightly off on almost every map with sliders, and with Mirror also where two objects share a position. A slider shorter than a millisecond no longer stops the calculation.
 
 ### Performance
 

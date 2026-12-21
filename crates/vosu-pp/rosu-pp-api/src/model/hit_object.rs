@@ -125,21 +125,6 @@ impl Slider {
     ) -> BorrowedCurve<'bufs> {
         BorrowedCurve::new(mode, &self.control_points, self.expected_dist, bufs)
     }
-    /// Creates the [`BorrowedCurve`] using osu!stable's legacy approximation.
-    pub(crate) fn borrowed_legacy_curve<'bufs>(
-        &self,
-        mode: GameMode,
-        offset: Pos,
-        bufs: &'bufs mut CurveBuffers,
-    ) -> BorrowedCurve<'bufs> {
-        BorrowedCurve::new_legacy_with_offset(
-            mode,
-            &self.control_points,
-            self.expected_dist,
-            offset,
-            bufs,
-        )
-    }
 }
 
 /// A spinner.

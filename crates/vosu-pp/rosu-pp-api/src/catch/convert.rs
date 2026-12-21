@@ -80,7 +80,7 @@ pub fn conversion_debug(
                         &mut rng,
                     );
                 }
-                let x = reflect_x(h.pos.x + x_offset, reflection);
+                let x = reflect_x(h.pos.x + x_offset, reflection).clamp(0.0, PLAYFIELD_WIDTH);
                 palpable.push(DebugPalpable {
                     mapping_idx,
                     object_idx: 0,
@@ -94,8 +94,15 @@ pub fn conversion_debug(
                 });
             }
             HitObjectKind::Slider(slider) => {
-                let stream =
-                    JuiceStream::new(h.pos, h.start_time, slider, map, &mut count, &mut bufs);
+                let effective_x = h.pos.x.clamp(0.0, PLAYFIELD_WIDTH);
+                let stream = JuiceStream::new(
+                    effective_x,
+                    h.start_time,
+                    slider,
+                    map,
+                    &mut count,
+                    &mut bufs,
+                );
                 let final_pos = h.pos.x
                     + stream
                         .control_points
@@ -120,7 +127,7 @@ pub fn conversion_debug(
                             )
                         }
                     };
-                    x = reflect_x(x, reflection);
+                    x = reflect_x(x, reflection).clamp(0.0, PLAYFIELD_WIDTH);
                     let object_idx = objects.len();
                     if is_palpable {
                         palpable.push(DebugPalpable {
@@ -131,7 +138,7 @@ pub fn conversion_debug(
                         });
                     }
                     objects.push(super::ConversionObject {
-                        start_time: f64::from(nested.start_time as i32),
+                        start_time: nested.start_time,
                         position: legacy_serialized_float(x),
                         hyper_dash: false,
                     });
@@ -275,15 +282,17 @@ pub fn convert_objects(
         count.record_source_boundary();
     }
 
+    palpable_objects.sort_by(|a, b| a.start_time.total_cmp(&b.start_time));
+    initialize_hyper_dash(cs, &mut palpable_objects);
+
+    // osu! mirrors the finished beatmap, after the hyperdashes are set. Two objects at the
+    // same position count as a move to the left, so the order matters.
     if let Reflection::Horizontal = reflection {
         for h in palpable_objects.iter_mut() {
             h.x = PLAYFIELD_WIDTH - h.x;
             h.x_offset = -h.x_offset;
         }
     }
-
-    palpable_objects.sort_by(|a, b| a.start_time.total_cmp(&b.start_time));
-    initialize_hyper_dash(cs, &mut palpable_objects);
 
     palpable_objects
 }
@@ -297,7 +306,8 @@ fn convert_object<'a>(
     let state = match h.kind {
         HitObjectKind::Circle => ObjectIterState::Fruit(Some(Fruit::new(count))),
         HitObjectKind::Slider(ref slider) => {
-            let stream = JuiceStream::new(h.pos, h.start_time, slider, map, count, bufs);
+            let effective_x = h.pos.x.clamp(0.0, PLAYFIELD_WIDTH);
+            let stream = JuiceStream::new(effective_x, h.start_time, slider, map, count, bufs);
 
             ObjectIterState::JuiceStream(stream)
         }

@@ -167,7 +167,7 @@ fn new(difficulty: Difficulty, map: &Beatmap) -> CatchGradualDifficulty {
         .iter()
         .map(|h| match &h.kind {
             crate::model::hit_object::HitObjectKind::Slider(slider) => {
-                prepared_end_time(h.pos, h.start_time, slider, map, &mut curve_bufs)
+                prepared_end_time(h.start_time, slider, map, &mut curve_bufs)
             }
             _ => h.end_time(),
         })
