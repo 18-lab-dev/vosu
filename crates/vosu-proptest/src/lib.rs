@@ -75,3 +75,15 @@ pub fn vosu_proptest_config() -> ProptestConfig {
         ..ProptestConfig::default()
     }
 }
+
+/// JSON nested `layers` deep through serde_json's private `RawValue` marker,
+/// each layer 120 arrays deep: serde_json before 1.0.157 restarted its depth
+/// limit at every marker, so 40 layers overflowed a 2 MiB stack.
+pub fn nested_raw_values(layers: usize) -> String {
+    (0..layers).fold("1".to_owned(), |inner, _| {
+        let text = format!("{}{inner}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#)
+    })
+}

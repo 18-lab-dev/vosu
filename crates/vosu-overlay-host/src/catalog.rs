@@ -12,7 +12,8 @@ use vosu_net::{Deadlines, DownloadLimits, NetworkError, StreamingClient};
 
 pub const CATALOG_ENDPOINT: &str = "https://tosu.app/api.json";
 // The catalog is an explicit upstream tosu service dependency.
-pub const CATALOG_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+/// It was about 40 KiB in December 2026.
+pub const CATALOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub const CATALOG_MAX_REDIRECTS: usize = 5;
 
 pub fn catalog_user_agent(version: &str) -> String {

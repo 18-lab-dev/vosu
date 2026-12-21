@@ -376,6 +376,14 @@ fn action_jobs_authority_limits_and_lifecycle() {
             .await;
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(value(response).await["error"]["code"], "too_many_jobs");
+        let mut nested = request(Method::POST, path, Some(&first), Value::Null);
+        *nested.body_mut() = Body::from(format!(
+            r#"{{"arguments":{}}}"#,
+            vosu_proptest::nested_raw_values(100)
+        ));
+        let response = api.handle(nested).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(value(response).await["error"]["code"], "invalid_arguments");
         let huge = json!({"arguments":"x".repeat(1024 * 1024)});
         assert_eq!(
             api.handle(request(Method::POST, path, Some(&first), huge.clone()))

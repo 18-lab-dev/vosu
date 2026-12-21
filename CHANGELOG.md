@@ -4,6 +4,12 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 ## Unreleased — 2.0 authoring and migration
 
+- A request from a device outside `ALLOWED_IPS` is refused before its `Origin`
+  or `Referer` is read. Before, a crafted header could crash vosu from any
+  device that could reach the port, for example with `SERVER_IP = "0.0.0.0"`.
+  `Origin` is now limited to 1 KiB and `Referer` to 8 KiB.
+- Crafted JSON that nests past the depth limit is refused instead of crashing
+  vosu. JSON `mods` for `/api/calculate/pp` are limited to 8 KiB.
 - Linux: granting memory-reading permission no longer needs a restart. When
   vosu is running, `vosu --setup` tells it to restart itself in place with
   the new permissions and prints the result; the dashboard's **Memory reading

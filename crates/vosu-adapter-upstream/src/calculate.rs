@@ -295,11 +295,17 @@ fn parse_js_u32(value: &str, key: &str) -> Result<u32, String> {
     Ok(number as u32)
 }
 
+/// Longest JSON `mods` value. Every lazer mod with settings fits several times.
+const MAX_MODS_JSON_BYTES: usize = 8 * 1024;
+
 fn parse_mods(value: &str) -> Result<ModsInput, String> {
     if let Ok(bits) = value.parse::<u32>() {
         return Ok(ModsInput::Bits(bits));
     }
     if matches!(value.trim_start().chars().next(), Some('{' | '[')) {
+        if value.len() > MAX_MODS_JSON_BYTES {
+            return Err("mods JSON is too long".to_owned());
+        }
         let json: Value = serde_json::from_str(value).map_err(|_| "invalid mods".to_owned())?;
         if json.is_object() || json.is_array() {
             return Ok(ModsInput::Json(json));

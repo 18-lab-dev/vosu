@@ -214,3 +214,33 @@ fn count_inputs_use_bounded_javascript_numeric_coercion() {
         Some(u32::MAX),
     );
 }
+
+#[test]
+fn oversized_and_deeply_nested_mods_json_is_refused() {
+    let parse = |mods: &str| {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("mods", mods)
+            .finish();
+        PpQuery::parse(Some(&query))
+    };
+    let mods = |length: usize| {
+        let head = r#"[{"acronym":""#;
+        let tail = r#""}]"#;
+        format!(
+            "{head}{}{tail}",
+            "A".repeat(length - head.len() - tail.len())
+        )
+    };
+    assert!(parse(&mods(MAX_MODS_JSON_BYTES)).is_ok());
+    assert_eq!(
+        parse(&mods(MAX_MODS_JSON_BYTES + 1)),
+        Err("mods JSON is too long".into())
+    );
+    for nested in [
+        "[".repeat(200) + &"]".repeat(200),
+        // serde_json before 1.0.157 restarted its depth limit at each marker.
+        r#"{"$serde_json::private::RawValue":"{\"$serde_json::private::RawValue\":\"1\"}"}"#.into(),
+    ] {
+        assert_eq!(parse(&nested), Err("invalid mods".into()));
+    }
+}

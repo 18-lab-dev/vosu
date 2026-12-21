@@ -463,6 +463,24 @@ mod tests {
         serde_json::from_slice(&bytes).unwrap()
     }
 
+    #[test]
+    fn deeply_nested_settings_are_neither_echoed_nor_saved() {
+        let (providers, processor, client) = setup("counter");
+        for nested in [
+            "[".repeat(100_000) + &"]".repeat(100_000),
+            vosu_proptest::nested_raw_values(100),
+        ] {
+            for command in ["updateSettings", "saveSettings"] {
+                let message = format!("{command}:counter:{nested}");
+                assert!(matches!(
+                    processor.process(&client, &message),
+                    CommandAction::NoAck
+                ));
+            }
+        }
+        assert!(lock_unpoisoned(&providers.relays).is_empty());
+    }
+
     struct StoredSettings(crate::SettingsStore);
     impl SettingsProvider for StoredSettings {
         fn get(&self, overlay: &str) -> Result<Value, String> {
