@@ -55,6 +55,8 @@ host's duties. In short:
   settings stores.
 - Approval covers a digest of the backend alone, so a release that changes only
   the page does not ask for native approval again.
+- Its settings and data belong to the tool id and its exact source. Another
+  source, or a local build, gets them only when the user hands them over.
 
 ### Official packages
 
@@ -83,6 +85,10 @@ host's duties. In short:
   chart, up to 1 MiB before encoding, through a 1 MiB plugin call.
 - The vosulay editor's actions stay callable by any trusted tool that declares
   them, as every plugin action is.
+- "Private" means private from other pages, overlays and declared capabilities.
+  It does not protect a backend from native code already running as the user.
+- Tool ids are not reserved for official sources as `vosu.` plugin ids are.
+  That is why data ownership includes the source.
 - A page-only release still stops and restarts the backend, because both
   halves live in one package directory.
 - Merging the packages does not make native code simpler to write. Actions,
