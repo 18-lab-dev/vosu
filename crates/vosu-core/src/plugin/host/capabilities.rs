@@ -11,8 +11,23 @@ pub(super) struct ProvidedCapability {
     pub version: Version,
 }
 
+/// D8: only native code may name private osu! fields.
+fn hidden_from_pages(capability: &str) -> bool {
+    covers("field:vosu.osu.internal", capability)
+}
+
 impl PluginHost {
+    /// What a page may depend on. `field:vosu.osu.internal` and everything
+    /// below it is as if absent; see [`Self::native_capability_version`].
     pub fn installed_capability_version(&self, capability: &str) -> Option<Version> {
+        if hidden_from_pages(capability) {
+            return None;
+        }
+        self.native_capability_version(capability)
+    }
+
+    /// What native code may depend on, private osu! fields included.
+    pub fn native_capability_version(&self, capability: &str) -> Option<Version> {
         let kind = parse_capability(capability).ok()?;
         if matches!(kind, CapabilityId::Action(_)) {
             return None;
@@ -21,14 +36,9 @@ impl PluginHost {
         // schema version, not the application's version, is the public
         // capability version.
         let core_namespace = match kind {
-            CapabilityId::Field(field) => {
-                if covers("vosu.osu.internal", field) {
-                    return None;
-                }
-                crate::state::schema::CORE_NAMESPACES
-                    .into_iter()
-                    .find(|ns| covers(ns, field))
-            }
+            CapabilityId::Field(field) => crate::state::schema::CORE_NAMESPACES
+                .into_iter()
+                .find(|ns| covers(ns, field)),
             CapabilityId::Resource(resource) => {
                 crate::state::schema::core_resource_namespace(resource)
             }
@@ -66,17 +76,22 @@ impl PluginHost {
     /// `capability` at [`Self::installed_capability_version`]'s version.
     /// `None` for core namespaces, actions and unresolved capabilities.
     pub fn installed_capability_provider(&self, capability: &str) -> Option<String> {
+        if hidden_from_pages(capability) {
+            return None;
+        }
+        self.native_capability_provider(capability)
+    }
+
+    /// The same for [`Self::native_capability_version`].
+    pub fn native_capability_provider(&self, capability: &str) -> Option<String> {
         let kind = parse_capability(capability).ok()?;
         if matches!(kind, CapabilityId::Action(_)) {
             return None;
         }
         let core = match kind {
-            CapabilityId::Field(field) => {
-                covers("vosu.osu.internal", field)
-                    || crate::state::schema::CORE_NAMESPACES
-                        .iter()
-                        .any(|ns| covers(ns, field))
-            }
+            CapabilityId::Field(field) => crate::state::schema::CORE_NAMESPACES
+                .iter()
+                .any(|ns| covers(ns, field)),
             CapabilityId::Resource(resource) => {
                 crate::state::schema::core_resource_namespace(resource).is_some()
             }

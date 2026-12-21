@@ -23,11 +23,34 @@ pub trait InstalledCapabilities: Send + Sync {
     fn provider(&self, _capability: &str) -> Option<String> {
         None
     }
+    /// [`Self::version`] for native code, which may also use the private osu!
+    /// fields that no page may name.
+    fn native_version(&self, capability: &str) -> Option<Version> {
+        self.version(capability)
+    }
+    /// [`Self::provider`] for native code.
+    fn native_provider(&self, capability: &str) -> Option<String> {
+        self.provider(capability)
+    }
     /// Optional human-readable explanation when a known but non-running
     /// provider declares `capability` (e.g. awaiting approval, stopped, or
     /// failed).
     fn unavailable_reason(&self, _capability: &str) -> Option<String> {
         None
+    }
+}
+
+/// The same providers as a tool's native backend sees them.
+pub(super) struct ForBackend<'a>(pub &'a dyn InstalledCapabilities);
+impl InstalledCapabilities for ForBackend<'_> {
+    fn version(&self, capability: &str) -> Option<Version> {
+        self.0.native_version(capability)
+    }
+    fn provider(&self, capability: &str) -> Option<String> {
+        self.0.native_provider(capability)
+    }
+    fn unavailable_reason(&self, capability: &str) -> Option<String> {
+        self.0.unavailable_reason(capability)
     }
 }
 

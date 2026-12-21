@@ -102,7 +102,7 @@ impl ApiV1Service {
     }
 }
 
-struct InstalledProviders(std::sync::Weak<PluginHost>);
+pub(super) struct InstalledProviders(pub(super) std::sync::Weak<PluginHost>);
 impl crate::tools::capabilities::InstalledCapabilities for InstalledProviders {
     fn version(&self, capability: &str) -> Option<semver::Version> {
         self.0.upgrade()?.installed_capability_version(capability)
@@ -120,6 +120,14 @@ impl crate::tools::capabilities::InstalledCapabilities for InstalledProviders {
 
     fn provider(&self, capability: &str) -> Option<String> {
         self.0.upgrade()?.installed_capability_provider(capability)
+    }
+
+    fn native_version(&self, capability: &str) -> Option<semver::Version> {
+        self.0.upgrade()?.native_capability_version(capability)
+    }
+
+    fn native_provider(&self, capability: &str) -> Option<String> {
+        self.0.upgrade()?.native_capability_provider(capability)
     }
 
     fn unavailable_reason(&self, capability: &str) -> Option<String> {

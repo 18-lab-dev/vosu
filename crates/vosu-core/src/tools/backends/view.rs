@@ -179,7 +179,7 @@ impl ToolRegistry {
         let (Some(needs), Some(declared)) = (&manifest.backend, &manifest.tool.backend) else {
             return Value::Null;
         };
-        let (requires, optional) = self.describe_needs(&needs.requires, &needs.optional);
+        let (requires, optional) = self.backend_capability_view(needs);
         let page_actions: Vec<_> = declared
             .actions
             .iter()

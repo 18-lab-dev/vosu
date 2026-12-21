@@ -8,7 +8,8 @@ use crate::actions::{
 
 use super::{
     Entry, ToolRegistry,
-    capabilities::{EmptyRegistry, InstalledCapabilities, Requirement},
+    capabilities::{EmptyRegistry, ForBackend, InstalledCapabilities, Requirement},
+    manifest::BackendNeeds,
 };
 
 pub(super) const MAX_LAUNCH_SESSIONS: usize = 1024;
@@ -249,9 +250,7 @@ impl ToolRegistry {
         if let Some(reason) = unmet(&manifest.requires, actions.as_ref(), installed.as_ref()) {
             return Some(reason);
         }
-        if let Some(backend) = &manifest.backend
-            && let Some(reason) = unmet(&backend.requires, actions.as_ref(), installed.as_ref())
-        {
+        if let Some(reason) = self.unmet_by_backend(entry) {
             return Some(reason);
         }
         self.validate_entry_context(entry, manifest, installed.as_ref(), tool_gen)
@@ -262,7 +261,11 @@ impl ToolRegistry {
     pub(super) fn unmet_by_backend(&self, entry: &Entry) -> Option<String> {
         let backend = entry.manifest.as_ref()?.backend.as_ref()?;
         let (actions, installed, _) = self.action_providers_snapshot();
-        unmet(&backend.requires, actions.as_ref(), installed.as_ref())
+        unmet(
+            &backend.requires,
+            actions.as_ref(),
+            &ForBackend(installed.as_ref()),
+        )
     }
 
     pub(super) fn capability_view(
@@ -270,35 +273,39 @@ impl ToolRegistry {
         entry: &Entry,
     ) -> Option<(serde_json::Value, serde_json::Value)> {
         let manifest = entry.manifest.as_ref()?;
-        Some(self.describe_needs(&manifest.requires, &manifest.optional))
+        let (actions, installed, _) = self.action_providers_snapshot();
+        let describe = |list: &[Requirement]| describe(list, actions.as_ref(), installed.as_ref());
+        Some((describe(&manifest.requires), describe(&manifest.optional)))
     }
 
-    /// Presence and provider of one half's `requires` and `optional` lists.
-    pub(super) fn describe_needs(
+    /// The same for what the native backend uses.
+    pub(super) fn backend_capability_view(
         &self,
-        requires: &[Requirement],
-        optional: &[Requirement],
+        needs: &BackendNeeds,
     ) -> (serde_json::Value, serde_json::Value) {
-        let (actions, installed) = {
-            let providers = self.action_providers.lock();
-            (providers.actions.clone(), providers.capabilities.clone())
-        };
-        let describe = |requirements: &[Requirement]| {
-            serde_json::Value::Array(
-                requirements
-                    .iter()
-                    .map(|r| {
-                        serde_json::json!({
-                            "id": r.id, "version": r.raw_version,
-                            "satisfied": r.resolved(actions.as_ref(), installed.as_ref()),
-                            "provider": r.provider(actions.as_ref(), installed.as_ref()),
-                        })
-                    })
-                    .collect(),
-            )
-        };
-        (describe(requires), describe(optional))
+        let (actions, installed, _) = self.action_providers_snapshot();
+        let installed = ForBackend(installed.as_ref());
+        let describe = |list: &[Requirement]| describe(list, actions.as_ref(), &installed);
+        (describe(&needs.requires), describe(&needs.optional))
     }
+}
+
+/// Presence and provider of every entry of one `requires` or `optional` list.
+fn describe(
+    requirements: &[Requirement],
+    actions: &dyn ActionRegistry,
+    installed: &dyn InstalledCapabilities,
+) -> serde_json::Value {
+    requirements
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id, "version": r.raw_version,
+                "satisfied": r.resolved(actions, installed),
+                "provider": r.provider(actions, installed),
+            })
+        })
+        .collect()
 }
 
 /// Why the first unresolved requirement is unmet.

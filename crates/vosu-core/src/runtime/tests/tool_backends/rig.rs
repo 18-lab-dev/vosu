@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::super::{
+    api_v1::InstalledProviders,
     catalog::RootHandoff,
     tool_replacement::{self, ToolImport, ToolImporter},
 };
@@ -51,9 +52,10 @@ impl ApprovedLaunch for Launcher {
     }
 }
 
-/// Everything the host provides, except what a test takes away.
+/// What vosu itself asks, except for what a test takes away.
 pub(super) struct Providers {
     host: Arc<PluginHost>,
+    installed: InstalledProviders,
     pub(super) missing: Mutex<Option<&'static str>>,
 }
 impl ActionRegistry for Providers {
@@ -64,11 +66,28 @@ impl ActionRegistry for Providers {
 impl capabilities::InstalledCapabilities for Providers {
     fn version(&self, capability: &str) -> Option<semver::Version> {
         (*self.missing.lock() != Some(capability))
-            .then(|| self.host.installed_capability_version(capability))
+            .then(|| self.installed.version(capability))
             .flatten()
     }
+    fn native_version(&self, capability: &str) -> Option<semver::Version> {
+        (*self.missing.lock() != Some(capability))
+            .then(|| self.installed.native_version(capability))
+            .flatten()
+    }
+    fn provider(&self, capability: &str) -> Option<String> {
+        self.installed.provider(capability)
+    }
+    fn native_provider(&self, capability: &str) -> Option<String> {
+        self.installed.native_provider(capability)
+    }
     fn validation_snapshot(&self) -> crate::plugin::ValidationSnapshot {
-        self.host.validation_snapshot()
+        self.installed.validation_snapshot()
+    }
+    fn validation_generation(&self) -> Option<u64> {
+        self.installed.validation_generation()
+    }
+    fn unavailable_reason(&self, capability: &str) -> Option<String> {
+        self.installed.unavailable_reason(capability)
     }
 }
 
@@ -229,6 +248,7 @@ impl Rig {
         handoff.attach_tools_for_test(Arc::clone(&registry));
         let providers = Arc::new(Providers {
             host: Arc::clone(&host),
+            installed: InstalledProviders(Arc::downgrade(&host)),
             missing: Mutex::new(None),
         });
         registry.set_action_providers(providers.clone(), providers.clone());

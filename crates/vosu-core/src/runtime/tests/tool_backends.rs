@@ -278,6 +278,56 @@ async fn a_backend_waits_for_what_it_requires() {
     });
 }
 
+/// Native code may read private osu! fields, for example where the game's
+/// files are. No page may even ask whether they exist.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_may_require_private_osu_fields_that_no_page_sees() {
+    const PRIVATE: &str = "field:vosu.osu.internal.paths.current";
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        let needs = format!("[[backend.requires]]\nid='{PRIVATE}'\nversion='^1.0.0'");
+        write_tool(&tool_folder(base.path()), b"one", &needs);
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        assert_eq!(rig.state().await, "waiting");
+        let osu = crate::plugin::load_bundled(
+            &semver::Version::parse(VERSION).unwrap(),
+            &crate::plugin::ValidationSnapshot::default(),
+            &[crate::plugin::BundledPlugin {
+                manifest: "kind='plugin'\nmanifest_version=1\nid='vosu.osu'\nname='osu!'\nversion='1.0.0'\nhost='>=2.0.0-alpha.1, <3.0.0'\nabi_version=1\nruntime='in-process'\n[[provides]]\nid='field:vosu.osu'\nversion='1.4.0'\nschema='osu.json'\n",
+                settings_schema: None,
+                namespace_schemas: &[
+                    r#"{"title":"vosu.osu","version":"1.4.0","type":"object","properties":{}}"#,
+                ],
+                action_schemas: &[],
+                vtable: vosu_plugin_testkit::echo::vosu_plugin_vtable,
+            }],
+        )
+        .unwrap();
+        let instance = crate::plugin::PluginInstanceId::new(1);
+        rig.host
+            .create_instance(instance, &osu[0], base.path().join("osu"), None)
+            .unwrap();
+        rig.settle().await;
+        rig.approve().await;
+        let view = rig.view().await;
+        assert_eq!(view["status"], "running", "{view}");
+        assert_eq!(
+            view["backend"]["requires"],
+            json!([{"id": PRIVATE, "version": "^1.0.0", "satisfied": true, "provider": "vosu.osu"}])
+        );
+        for hidden in [PRIVATE, "field:vosu.osu.internal"] {
+            assert_eq!(rig.host.installed_capability_version(hidden), None);
+            assert_eq!(rig.host.installed_capability_provider(hidden), None);
+        }
+        assert!(
+            rig.host
+                .installed_capability_version("field:vosu.osu.play")
+                .is_some()
+        );
+        rig.close().await;
+    });
+}
+
 /// Another source's tool with the same id gets no setting, secret or file
 /// before the user chooses, also when only one kind is left.
 #[tokio::test(flavor = "multi_thread")]
