@@ -18,7 +18,7 @@ rosu-map = "=0.2.1"
 rosu-mods = "=0.4.0"
 rosu-pp = "=4.0.1"
 serde = { version = "=1.0.228", features = ["derive", "rc"] }
-serde_json = { version = "=1.0.150", features = ["preserve_order", "raw_value"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order", "raw_value"] }
 thiserror = "2.0.18"
 vosu-osu-model = { path = "../vosu-osu-model" }
 vosu-pp = { path = "../vosu-pp" }

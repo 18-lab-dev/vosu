@@ -22,7 +22,7 @@ indexmap = { version = "2.13.0", features = ["serde"] }
 parking_lot = "0.12.5"
 semver = "=1.0.28"
 serde = { version = "=1.0.228", features = ["derive", "rc"] }
-serde_json = { version = "=1.0.150", features = ["preserve_order", "raw_value"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order", "raw_value"] }
 # Scratch download archives in the cache directory (never under the overlay root).
 tempfile = "3.26.0"
 thiserror = "2.0.18"

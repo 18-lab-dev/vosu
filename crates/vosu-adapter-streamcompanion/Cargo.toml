@@ -13,7 +13,7 @@ workspace = true
 bytes = "=1.12.1"
 indexmap = { version = "2.13.0", features = ["serde"] }
 serde = { version = "=1.0.228", features = ["derive", "rc"] }
-serde_json = { version = "=1.0.150", features = ["preserve_order", "raw_value"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order", "raw_value"] }
 tokio = { version = "=1.52.3", features = ["rt", "sync", "time", "macros"] }
 vosu-osu-calc = { path = "../vosu-osu-calc" }
 vosu-adapter-support = { path = "../vosu-adapter-support" }

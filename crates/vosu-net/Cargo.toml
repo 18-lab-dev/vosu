@@ -22,7 +22,7 @@ bytes = "=1.12.1"
 futures-util = "0.3.32"
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "stream", "json"] }
 serde = { version = "=1.0.228", features = ["derive", "rc"] }
-serde_json = { version = "=1.0.150", features = ["preserve_order", "raw_value"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order", "raw_value"] }
 tempfile = "3.26.0"
 thiserror = "2.0.18"
 tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util"] }

@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 bytes = "=1.12.1"
-serde_json = { version = "=1.0.150", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 tokio = { version = "=1.52.3", default-features = false, features = ["rt", "sync"] }
 vosu-plugin-api = { path = "../vosu-plugin-api" }
 # Bundled registration (`export_plugin!(bundled ...)`, AF.9).

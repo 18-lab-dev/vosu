@@ -20,4 +20,4 @@ vosu-plugin-internal = { path = "../vosu-plugin-internal" }
 vosu-surface = { path = "../vosu-surface" }
 
 [dev-dependencies]
-serde_json = { version = "=1.0.150", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }

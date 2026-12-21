@@ -13,7 +13,7 @@ workspace = true
 bytes = "=1.12.1"
 ciborium = "=0.2.2"
 serde = { version = "=1.0.228", features = ["derive", "rc"] }
-serde_json = { version = "=1.0.150", features = ["preserve_order", "raw_value"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order", "raw_value"] }
 url = "2.5.9"
 vosu-osu-calc = { path = "../vosu-osu-calc" }
 vosu-adapter-support = { path = "../vosu-adapter-support" }

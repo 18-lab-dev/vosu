@@ -94,7 +94,7 @@ http = "=1.5.0"
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "stream", "json"] }
 semver = "=1.0.28"
 serde = { version = "=1.0.228", features = ["derive", "rc"] }
-serde_json = { version = "=1.0.150", features = ["preserve_order", "raw_value"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order", "raw_value"] }
 tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util", "signal", "test-util", "process"] }
 tokio-util = { version = "0.7.18", features = ["io", "rt"] }
 vosu-adapter-support = { path = "crates/vosu-adapter-support" }
