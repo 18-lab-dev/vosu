@@ -4,6 +4,13 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 ## Unreleased — 2.0 authoring and migration
 
+- Linux: granting memory-reading permission no longer needs a restart. When
+  vosu is running, `vosu --setup` tells it to restart itself in place with
+  the new permissions and prints the result; the dashboard's **Memory reading
+  permission needed** line gains **Grant permission**, which shows the same
+  authentication prompt and reloads the page once vosu is back. The process
+  ID and listening sockets survive, so overlays reconnect on their own. See
+  [ADR 0028](docs/decisions/0028-apply-setup-by-in-place-reexec.md).
 - Linux process plugins now require kernel 5.8 or later so timed channel
   waits and shutdown can drain wakeups without blocking. This does not affect
   core or in-process plugins.

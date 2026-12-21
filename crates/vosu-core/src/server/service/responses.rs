@@ -142,7 +142,17 @@ fn deferred_update_response(
     trigger: DeferredUpdateTrigger,
     barrier: Option<Arc<ResponseFlushBarrier>>,
 ) -> Response {
-    let payload = json_bytes(json!({ "status": "updated" }));
+    deferred_json_response(json!({ "status": "updated" }), trigger, barrier)
+}
+
+/// A JSON answer whose `trigger` fires once the body has been
+/// delivered (or the client left before reading it).
+fn deferred_json_response(
+    body: Value,
+    trigger: DeferredUpdateTrigger,
+    barrier: Option<Arc<ResponseFlushBarrier>>,
+) -> Response {
+    let payload = json_bytes(body);
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, JSON)

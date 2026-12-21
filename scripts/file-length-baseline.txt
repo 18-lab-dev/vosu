@@ -7,6 +7,6 @@
 1309 crates/vosu-osu-reader/src/memory/stable/tests.rs
 1036 crates/vosu-osu-state/src/bundle/reducer.rs
 1100 crates/vosu-osu-state/src/bundle/tests/epochs.rs
-1045 crates/vosu-sys/src/platform/linux/capabilities.rs
+1032 crates/vosu-sys/src/platform/linux/capabilities.rs
 1001 crates/vosu-sys/src/process/linux.rs
 1179 crates/vosu-sys/src/process/linux/tests/mod.rs

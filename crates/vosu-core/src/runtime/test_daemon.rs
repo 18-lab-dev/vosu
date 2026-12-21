@@ -98,6 +98,8 @@ async fn owner(root: &Path, bundle: &'static Bundle) -> (ProductionRuntime, Arc<
             discovery: AsyncMutex::new(None),
             #[cfg(windows)]
             foreground: AsyncMutex::new(None),
+            #[cfg(target_os = "linux")]
+            live_setup: Default::default(),
             #[cfg(any(target_os = "linux", windows))]
             login_state: Arc::new(AsyncMutex::new(false)),
         },

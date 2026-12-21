@@ -30,7 +30,7 @@ Overlays, Tools and Plugins share a list toolbar (`assets/server/dashboard-list.
 |---|---|---|---|
 | Tray | **Open dashboard**, **Quit** | `crates/vosu-core/src/desktop/tray.rs` | manual (needs a desktop session) |
 | Second launch | Opens the running instance's dashboard and exits | `crates/vosu-core/src/app.rs`, `crates/vosu-core/src/desktop/` | `daemon_smoke` |
-| Setup | `vosu --setup` (Linux process-event capabilities) | `src/platform/linux/` | `process_memory` (native) |
+| Setup | `vosu --setup` (Linux process-event capabilities), or **Grant permission** on the dashboard's **Memory reading permission needed** line; a running vosu applies the grant by restarting itself in place ([ADR 0028](decisions/0028-apply-setup-by-in-place-reexec.md)) | `crates/vosu-sys/src/platform/{linux/,reexec.rs}`, `crates/vosu-core/src/runtime/{cli,capability_apply,control}.rs`, `assets/server/dashboard-status.js` | `process_memory` (native), `daemon_smoke` (`capability_restart`), `dashboard_smoke` |
 | Plugin action CLI | `vosux` / `vosu x` `<plugin-id> <action> [json] [--detach] [--session <id>]`; the 1.x tool form and its options were removed in M7 | `src/vosux.rs` | `api_v1_compat` (`cli::vosux_production_action_routes`), `vosux` unit tests |
 | Game state APIs | `/json`, `/json/sc`, `/json/v2`, `/json/v2/precise`, WebSockets, selected-field v2 subscriptions | `src/api/`, `src/server/`, `src/state/` | `state_api_compat`, `server_compat`, `performance_invariants` |
 | Current game files | `/files/beatmap/…`, `/files/skin/…` | `src/server/files.rs` | `server_compat` |

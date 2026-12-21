@@ -86,6 +86,8 @@ pub enum Endpoint {
     UpdaterCheck,
     UpdaterClearQuarantine,
     MigrationDismiss,
+    /// Dashboard-only Linux setup action (ADR 0028).
+    CapabilitySetup,
     GenerateReport,
     BackgroundImage,
     BeatmapBackground,
@@ -534,6 +536,7 @@ async fn dispatch_inner(
                     | Endpoint::UpdaterCheck
                     | Endpoint::UpdaterClearQuarantine
                     | Endpoint::MigrationDismiss
+                    | Endpoint::CapabilitySetup
             )
         {
             return not_found_for(&request);
@@ -869,6 +872,7 @@ pub fn classify(method: &Method, path: &str) -> Option<Endpoint> {
         "/api/updater/check" if post => Some(UpdaterCheck),
         "/api/updater/clear-quarantine" if post => Some(UpdaterClearQuarantine),
         "/api/migration/dismiss" if post => Some(MigrationDismiss),
+        "/api/setup/capabilities" if post => Some(CapabilitySetup),
         "/api/generateReport" if post => Some(GenerateReport),
         "/backgroundImage" if get => Some(BackgroundImage),
         "/files/beatmap/background" if file_read => Some(BeatmapBackground),

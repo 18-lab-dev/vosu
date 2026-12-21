@@ -880,6 +880,7 @@ async fn updater_and_migration_endpoints_are_dashboard_only_post_csrf_protected(
             Endpoint::UpdaterClearQuarantine,
         ),
         ("/api/migration/dismiss", Endpoint::MigrationDismiss),
+        ("/api/setup/capabilities", Endpoint::CapabilitySetup),
     ] {
         assert_eq!(classify(&Method::POST, path), Some(expected), "{path}");
         for method in [Method::GET, Method::HEAD, Method::OPTIONS, Method::DELETE] {

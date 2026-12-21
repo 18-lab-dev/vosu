@@ -239,7 +239,8 @@ action must be the executable's only argument; other arguments start the daemon.
 On Linux, run `vosu --setup` as the normal desktop user to probe the compiled
 process-event backends and install their capabilities. Setup requests
 operating-system authentication when needed; do not run the ordinary daemon as
-root.
+root. A running vosu does not need to be stopped: setup tells it to restart
+itself in place with the new permissions.
 
 Graphical launches run in the background with the system tray as their UI;
 **Show logs** opens live logs in a terminal. Windows 11 24H2 and newer do not
@@ -483,6 +484,8 @@ An unprivileged `--setup` validates the current executable, then launches that e
 After authentication, the elevated setup directly invokes a trusted, root-owned `setcap` executable and exits without starting the daemon. A normal build receives only `CAP_SYS_PTRACE` and reports polling as its available discovery backend. A build compiled with `linux-process-events` first attempts its maximum compiled capability set. When that succeeds, it re-executes itself to probe eBPF and CN_PROC independently, then retains `CAP_SYS_RESOURCE`, `CAP_PERFMON`, and `CAP_BPF` only when eBPF actually works. If the maximum set is unavailable, setup retries with `CAP_SYS_PTRACE`, marks eBPF unavailable, and still probes CN_PROC before reporting polling as the final fallback. CN_PROC requires no additional file capability. Probe failures and the final capability set are printed. A failed capability transaction removes transient capabilities; if rollback itself fails, setup reports that the executable must be verified before use.
 
 If `setcap` lacks authority, setup exits unsuccessfully without starting the daemon. Executable replacement, including an automatic update, removes file capabilities, so rerun `vosu --setup` after replacing vosu.
+
+File capabilities take effect only when a program starts, so when vosu is already running, setup asks it (over `control.sock` beside `broker.json`, same user only) to restart itself in place and prints the result: for example `Running vosu (pid 4242) is restarting in place to use the new permissions.` followed by `vosu (pid 4242) now reads game memory with the new permissions (restarted in 0.4 s). Overlays and dashboards reconnect on their own.` The restart keeps the process ID and the listening sockets, so nothing connecting during it is refused; open WebSockets receive a `1001` close and reconnect, and plugins start again. Without a running vosu, setup says so and the next start uses the permissions. When the running vosu cannot gain them (it runs with `no_new_privs`, from a `nosuid` filesystem, or outside a bounding set that contains `CAP_SYS_PTRACE`), setup prints why instead of restarting. On the dashboard, **Grant permission** on the **Memory reading permission needed** line runs the same setup behind the same authentication prompt, then the page reloads once vosu is back. See [ADR 0028](docs/decisions/0028-apply-setup-by-in-place-reexec.md).
 
 With `linux-process-events` compiled, an unset `VOSU_PROCESS_EVENTS` selects `auto`: runtime tries eBPF, falls back to CN_PROC, then polling. Set `VOSU_PROCESS_EVENTS=off` or `poll` to force polling, or select `ebpf` or `cn-proc` explicitly.
 
@@ -809,6 +812,7 @@ local skin path.
 - `POST /api/settingsSave` saves core `vosu.toml` settings and rejects unsupported numeric values: `API_V1_SUBSCRIPTION_DEBOUNCE` 1–60000 ms, `MAX_PACKAGE_MIB` integer 1–4096, and both listener ports as integers 1–65535 (`ENABLE_DASHBOARD` is rejected with 400; retired and moved keys are ignored). Network fields require `_network_action: "apply"` and `_network_action: "confirm"` from the new origin before the 30-second timeout. Plugin settings (`POLL_RATE`, `PRECISE_DATA_POLL_RATE`, `CALCULATE_PP`, `SHOW_MP_COMMANDS`, `READ_MANIA_SCROLL_SPEED` on `vosu.osu`, and `static_folder_path` on `vosu.overlayhost`) use `GET`/`POST /api/plugins/<id>/settings` instead.
 - `POST /api/runUpdates` returns an HTTP 200 JSON `error` for externally managed installs instead of attempting replacement. A release whose major version exceeds the running build's returns `{"status":"majorAvailable","version":"...","releaseUrl":"..."}` and installs nothing unless the request body is `{"consent":true}`.
 - `POST /api/generateReport`
+- `POST /api/setup/capabilities` (Linux, dashboard listener, CSRF) runs `vosu --setup` behind the operating system's authentication prompt and answers `{"status","message","report"}` (`status`: `restarting`, `already_effective`, `not_granted`, `blocked` or `shutting_down`) or `{"error"}`. A `restarting` answer is delivered before vosu restarts in place.
 - `GET /api/counters/search/{query}[?source=installed|available]` returns card HTML for installed counters by default or for the catalog with `source=available`; any other `source` returns 400. The query keeps letters, digits, and whitespace, and a card matches when any word matches its name, author, or compatible clients. Lookup failures return 502 with an escaped `Error:` body.
 - `GET /api/counters/details/{name}` returns folder size, completeness, and its [plugin dependencies](docs/v2/catalog-v2.md#dashboard-dependencies). Installed cards from the search route carry the same dependency data.
 - `POST /api/counters/download/{url}?name=<counter>&update=<value>`

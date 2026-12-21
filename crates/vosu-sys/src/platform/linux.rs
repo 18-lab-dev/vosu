@@ -36,8 +36,12 @@ fn parse_cap_sys_ptrace_effective(status: &str) -> io::Result<bool> {
     Ok(capabilities & (1_u64 << CAP_SYS_PTRACE_BIT) != 0)
 }
 
-pub(super) fn install_supported_capabilities(executable: &Path) -> io::Result<()> {
+pub(super) fn install_supported_capabilities(executable: &Path) -> io::Result<super::SetupRun> {
     capabilities::install(executable)
+}
+
+pub(super) fn install_supported_capabilities_captured(executable: &Path) -> io::Result<String> {
+    capabilities::install_captured(executable)
 }
 
 pub(super) fn platform_roots(

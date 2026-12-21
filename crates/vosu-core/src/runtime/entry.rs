@@ -24,7 +24,45 @@ pub async fn run_cli(bundle: &'static Bundle) -> io::Result<()> {
     let detached_gui_console = vosu_sys::platform::detach_private_console();
     let mut logs_dir = None;
     let startup_ready = Arc::new(AtomicBool::new(false));
-    let result = run_daemon(bundle, raw_args, &mut logs_dir, Arc::clone(&startup_ready)).await;
+    #[cfg(target_os = "linux")]
+    let (live, exec_args) = (
+        LiveStart {
+            inheritance: vosu_sys::platform::reexec::take_inheritance(),
+            restart: Arc::default(),
+        },
+        raw_args.clone(),
+    );
+    #[cfg(target_os = "linux")]
+    let (generation, restart) = (
+        live.inheritance
+            .as_ref()
+            .map_or(0, |inherited| inherited.generation),
+        Arc::clone(&live.restart),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let live = LiveStart;
+    let result = run_daemon(
+        bundle,
+        raw_args,
+        &mut logs_dir,
+        Arc::clone(&startup_ready),
+        live,
+    )
+    .await;
+    // ADR 0028: the shutdown completed; replace this image with the same
+    // executable, whose new file capabilities the kernel applies at exec.
+    #[cfg(target_os = "linux")]
+    if result.is_ok()
+        && let Some(listeners) = restart.take()
+    {
+        let error = vosu_sys::platform::reexec::reexec(&exec_args, generation + 1, &listeners);
+        return Err(io::Error::new(
+            error.kind(),
+            format!(
+                "in-place restart to apply new Linux capabilities failed: {error}; start vosu again"
+            ),
+        ));
+    }
     if detached_gui_console {
         match &result {
             Ok(DaemonExit::Guarded(guard)) => vosu_sys::platform::show_startup_error_dialog(
@@ -49,11 +87,22 @@ pub async fn run_cli(bundle: &'static Bundle) -> io::Result<()> {
     result.map(|_| ())
 }
 
+/// What an in-place restart (ADR 0028) carries into `run_daemon`.
+#[cfg(target_os = "linux")]
+struct LiveStart {
+    inheritance: Option<vosu_sys::platform::reexec::Inheritance>,
+    restart: Arc<super::capability_apply::RestartRequest>,
+}
+
+#[cfg(not(target_os = "linux"))]
+struct LiveStart;
+
 async fn run_daemon(
     bundle: &'static Bundle,
     raw_args: Vec<OsString>,
     logs_dir_out: &mut Option<PathBuf>,
     startup_ready: Arc<AtomicBool>,
+    live: LiveStart,
 ) -> io::Result<DaemonExit> {
     // A7.3: an invalid VOSU_DASHBOARD fails startup before any probe or bind.
     let dashboard_forced_off =
@@ -65,6 +114,22 @@ async fn run_daemon(
             "VOSU_TEST_STOP_FILE requires a debug build with test-harness",
         ));
     }
+    #[cfg(target_os = "linux")]
+    let capability_probe = super::capability_apply::probe_from_env(
+        env::var_os(super::capability_apply::TEST_CAPABILITIES_ENV).as_deref(),
+    )?;
+    #[cfg(target_os = "linux")]
+    let (generation, inheritance_warnings) = match live.inheritance {
+        Some(inherited) => {
+            crate::server::runtime::handoff::install_inherited(inherited.listeners);
+            (inherited.generation, inherited.warnings)
+        }
+        None => (0, Vec::new()),
+    };
+    #[cfg(target_os = "linux")]
+    let restarted_in_place = generation > 0;
+    #[cfg(not(target_os = "linux"))]
+    let (restarted_in_place, LiveStart) = (false, live);
     let startup_flags = bundle.hosts.startup_flags(&raw_args);
     // `argv` after the executable: the `--plugin`/`--tool` roots' input.
     let args = raw_args.get(1..).unwrap_or_default().to_vec();
@@ -129,7 +194,9 @@ async fn run_daemon(
     let config = Arc::new(config);
     // Read once: a live edit of ENABLE_DASHBOARD needs a restart.
     let dashboard = !dashboard_forced_off && config.current().enable_dashboard;
-    if ordinary_role && dashboard {
+    // An in-place restart holds its own listeners: probing them would wait
+    // on this very process.
+    if ordinary_role && dashboard && !restarted_in_place {
         if let Ok(target) = dashboard_listen_target(&config.current())
             && let Some(url) = crate::desktop::existing_dashboard(&target.host, target.port).await
         {
@@ -141,6 +208,7 @@ async fn run_daemon(
             return Ok(DaemonExit::Normal);
         }
     } else if ordinary_role
+        && !restarted_in_place
         && let Ok(target) = listen_target(&config.current())
         && crate::desktop::existing_overlay_instance(&target.host, target.port).await
     {
@@ -182,6 +250,17 @@ async fn run_daemon(
         ));
     }
     logger.info("Starting %vosu%");
+    #[cfg(target_os = "linux")]
+    {
+        if restarted_in_place {
+            logger.info(format!(
+                "Restarted in place to apply new Linux capabilities (restart {generation})"
+            ));
+        }
+        for warning in inheritance_warnings {
+            logger.warn(warning);
+        }
+    }
     #[cfg(windows)]
     if let Some(notice) = &windows_storage_notice {
         logger.info(notice.clone());
@@ -299,6 +378,13 @@ async fn run_daemon(
         foreground: AsyncMutex::new(None),
         #[cfg(any(target_os = "linux", windows))]
         login_state: Arc::new(AsyncMutex::new(current.start_at_login)),
+        #[cfg(target_os = "linux")]
+        live_setup: super::capability_apply::LiveSetup {
+            probe: capability_probe,
+            restart: live.restart,
+            generation,
+            control: AsyncMutex::new(None),
+        },
     };
     let mut app = App::new(
         startup_flags,
@@ -315,7 +401,15 @@ async fn run_daemon(
         _ => DaemonExit::Normal,
     };
     if matches!(run_result, Ok(StartupOutcome::Started)) {
-        app.hooks().logger.info("Shutting down %vosu%");
+        #[cfg(target_os = "linux")]
+        let restarting = app.hooks().live_setup.restart.fired();
+        #[cfg(not(target_os = "linux"))]
+        let restarting = false;
+        app.hooks().logger.info(if restarting {
+            "Restarting %vosu% in place to apply new Linux capabilities"
+        } else {
+            "Shutting down %vosu%"
+        });
     }
     finish_runtime_run(run_result, app.hooks().shutdown())
         .await

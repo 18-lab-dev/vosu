@@ -19,6 +19,21 @@ pub trait ReportInputProvider: Send + Sync {
     }
 }
 
+/// `POST /api/setup/capabilities`'s answer (Linux, ADR 0028). `restart`, when
+/// present, begins the in-place restart once the answer is delivered.
+pub struct CapabilityGrant {
+    pub body: Value,
+    pub restart: Option<DeferredUpdateTrigger>,
+}
+
+/// The dashboard's **Grant permission** action: `vosu --setup`'s transaction
+/// behind the operating system's authentication prompt, applied to the
+/// running daemon. Routing has already enforced the dashboard listener,
+/// its origin and `X-Vosu-CSRF`.
+pub trait CapabilitySetupRoute: Send + Sync {
+    fn grant(&self) -> ProviderFuture<'_, CapabilityGrant>;
+}
+
 pub struct DeferredUpdateTrigger(Option<Box<dyn FnOnce() + Send + 'static>>);
 
 impl DeferredUpdateTrigger {
@@ -26,7 +41,7 @@ impl DeferredUpdateTrigger {
         Self(Some(Box::new(trigger)))
     }
 
-    fn fire(mut self) {
+    pub(crate) fn fire(mut self) {
         if let Some(trigger) = self.0.take() {
             trigger();
         }

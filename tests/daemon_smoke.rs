@@ -34,6 +34,9 @@ mod api_fixture;
 #[cfg(target_os = "linux")]
 #[path = "daemon_smoke/broker.rs"]
 mod broker;
+#[cfg(all(target_os = "linux", feature = "test-harness"))]
+#[path = "daemon_smoke/capability_restart.rs"]
+mod capability_restart;
 // Discovery isolation exists only in harness builds; never read a real game.
 #[cfg(feature = "test-harness")]
 #[path = "daemon_smoke/dashboard_off.rs"]

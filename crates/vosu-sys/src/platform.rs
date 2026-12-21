@@ -7,6 +7,8 @@ mod console;
 pub mod inotify;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub mod reexec;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -245,9 +247,27 @@ fn nonempty_env(resolver: &impl PathResolver, name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// What `vosu --setup` did in this process.
 #[cfg(target_os = "linux")]
-pub fn install_supported_capabilities(executable: &Path) -> io::Result<()> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SetupRun {
+    /// This unprivileged process authenticated, and an elevated child
+    /// configured the executable and printed its report.
+    Elevated,
+    /// This process was already root and configured the executable itself.
+    Configured,
+}
+
+#[cfg(target_os = "linux")]
+pub fn install_supported_capabilities(executable: &Path) -> io::Result<SetupRun> {
     linux::install_supported_capabilities(executable)
+}
+
+/// [`install_supported_capabilities`] with the elevated setup's output
+/// returned instead of inherited, for the daemon's dashboard action.
+#[cfg(target_os = "linux")]
+pub fn install_supported_capabilities_captured(executable: &Path) -> io::Result<String> {
+    linux::install_supported_capabilities_captured(executable)
 }
 
 #[cfg(target_os = "linux")]

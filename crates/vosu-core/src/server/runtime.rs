@@ -155,6 +155,13 @@ impl<F: TcpListenerFactory> ListenerBinder for TokioBinder<F> {
         address: SocketAddr,
     ) -> RuntimeFuture<'a, io::Result<Arc<dyn BoundListener>>> {
         Box::pin(async move {
+            #[cfg(target_os = "linux")]
+            if let Some(inherited) = handoff::take_inherited(address) {
+                inherited.set_nonblocking(true)?;
+                return self
+                    .0
+                    .start(target.clone(), TcpListener::from_std(inherited)?);
+            }
             let listener = TcpListener::bind(address).await?;
             self.0.start(target.clone(), listener)
         })
@@ -318,7 +325,7 @@ impl AsyncWrite for TrackedIo {
 }
 
 struct TrackedListener {
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
     fixed_local: Option<SocketAddr>,
     registry: Arc<ConnectionRegistry>,
     flushes: Arc<ResponseFlushRegistry>,
@@ -456,6 +463,9 @@ impl TcpListenerFactory for AxumListenerFactory {
         })
         .into_make_service_with_connect_info::<ConnectionAddresses>();
         let connections = Arc::new(ConnectionRegistry::default());
+        let listener = Arc::new(listener);
+        #[cfg(target_os = "linux")]
+        handoff::register(address, &listener);
         let tracked = TrackedListener {
             listener,
             fixed_local: (!address.ip().is_unspecified()).then_some(address),
@@ -702,5 +712,7 @@ pub fn install_signal_cancellation(shutdown: CancellationToken) -> JoinHandle<()
     })
 }
 
+#[cfg(target_os = "linux")]
+pub mod handoff;
 #[cfg(test)]
 mod tests;

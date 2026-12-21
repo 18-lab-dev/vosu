@@ -215,7 +215,7 @@ pub(super) async fn run_command(command: CliCommand, bundle: &Bundle) -> io::Res
             print!("{HELP_TEXT}");
             Ok(())
         }
-        CliCommand::Setup => run_setup(),
+        CliCommand::Setup => run_setup(bundle).await,
         CliCommand::Version => {
             println!("vosu {}", bundle.version);
             Ok(())
@@ -301,13 +301,49 @@ pub(super) fn should_open_linux_log_window(window: bool, stdout_is_terminal: boo
     window && !stdout_is_terminal
 }
 
+/// Installs the capabilities, then applies them to a running daemon
+/// in place (ADR 0028) and reports what happened.
 #[cfg(target_os = "linux")]
-fn run_setup() -> io::Result<()> {
-    vosu_sys::platform::install_supported_capabilities(&env::current_exe()?)
+async fn run_setup(bundle: &Bundle) -> io::Result<()> {
+    let executable = env::current_exe()?;
+    let run = tokio::task::spawn_blocking(move || {
+        vosu_sys::platform::install_supported_capabilities(&executable)
+    })
+    .await
+    .map_err(io::Error::other)??;
+    match run {
+        vosu_sys::platform::SetupRun::Elevated => {
+            let socket = vosu_sys::platform::BuildChannel::from_version(bundle.version)
+                .map_err(io::Error::other)
+                .and_then(vosu_sys::platform::Paths::system)
+                .and_then(|paths| super::control::socket_path(&paths));
+            let lines = match socket {
+                Ok(socket) => {
+                    super::control::apply_to_running_daemon(&socket, super::control::RESTART_WAIT)
+                        .await
+                }
+                Err(error) => vec![format!(
+                    "Could not locate a running vosu ({error}); restart vosu to use the new permissions."
+                )],
+            };
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        // pkexec runs this root half for `Elevated` above, which reports;
+        // a root shell (sudo) cannot reach the user's daemon.
+        vosu_sys::platform::SetupRun::Configured if env::var_os("PKEXEC_UID").is_none() => {
+            println!(
+                "Run `vosu --setup` as your user to apply this to a running vosu, or start vosu (without sudo)."
+            );
+        }
+        vosu_sys::platform::SetupRun::Configured => {}
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run_setup() -> io::Result<()> {
+async fn run_setup(_bundle: &Bundle) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "--setup is supported only on Linux",

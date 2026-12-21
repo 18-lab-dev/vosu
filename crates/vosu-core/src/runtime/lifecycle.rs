@@ -56,6 +56,9 @@ pub struct ProductionRuntime {
     pub(super) foreground: AsyncMutex<Option<crate::plugin::ForegroundPoller>>,
     #[cfg(any(target_os = "linux", windows))]
     pub(super) login_state: Arc<AsyncMutex<bool>>,
+    /// Applying `vosu --setup` grants without a restart (ADR 0028).
+    #[cfg(target_os = "linux")]
+    pub(super) live_setup: super::capability_apply::LiveSetup,
 }
 
 impl ProductionRuntime {
@@ -77,6 +80,10 @@ impl ProductionRuntime {
     ) -> io::Result<()> {
         let mut result = Ok(());
         self.shutdown_token.cancel();
+        #[cfg(target_os = "linux")]
+        if let Some(control) = self.live_setup.control.lock().await.take() {
+            control.shutdown().await;
+        }
         self.import_tasks.close_and_join().await;
         self.api_v1.shutdown();
         if let Some(catalog) = self.catalog.lock().await.take() {
@@ -382,7 +389,7 @@ impl ProductionRuntime {
                 migration_summary: Arc::clone(&self.migration_summary),
             }),
             Arc::new(RuntimeUpdater::production(
-                program,
+                program.clone(),
                 self.paths.program().to_path_buf(),
                 self.shutdown_token.clone(),
                 bundle.version(),
@@ -426,6 +433,13 @@ impl ProductionRuntime {
             .with_imports(Arc::new(imports))
             .with_api_v1(self.api_v1.action_router(&self.plugins, tools.clone()))
             .with_removed_routes(Arc::clone(&self.removed_routes));
+        #[cfg(target_os = "linux")]
+        let delegate = delegate.with_capability_setup(Arc::new(
+            super::capability_apply::RuntimeCapabilitySetup::new(
+                self.live_setup.applier(self.shutdown_token.clone()),
+                program.clone(),
+            ),
+        ));
         let live_config = Arc::clone(&self.config);
         let delegate = match self.catalog.get_mut() {
             Some(catalog) => delegate.with_catalog(catalog.api(
@@ -536,6 +550,12 @@ impl ProductionRuntime {
                 crate::desktop::dashboard_url(&effective.target.host, effective.address.port())
             ));
         }
+        #[cfg(target_os = "linux")]
+        for address in crate::server::runtime::handoff::discard_unclaimed() {
+            self.logger.info(format!(
+                "Closed inherited listener {address}: the configuration no longer uses it"
+            ));
+        }
         *self.dashboard_listener.get_mut() = dashboard_listener;
         *self.listener.get_mut() = Some(listener);
         *self.hubs.get_mut() = Some(hubs);
@@ -589,7 +609,20 @@ impl ProductionRuntime {
             ));
         }
         self.startup_ready.store(true, Ordering::Release);
-        if self.ordinary_role && self.dashboard && config.open_dashboard_on_startup {
+        #[cfg(target_os = "linux")]
+        let restarted_in_place = self.live_setup.restarted_in_place();
+        #[cfg(not(target_os = "linux"))]
+        let restarted_in_place = false;
+        #[cfg(target_os = "linux")]
+        if self.ordinary_role {
+            self.start_control_socket().await;
+        }
+        // An in-place restart keeps the user's open dashboard; it opens none.
+        if self.ordinary_role
+            && self.dashboard
+            && config.open_dashboard_on_startup
+            && !restarted_in_place
+        {
             let url = format!("{}/", self.origins.dashboard());
             if let Err(error) =
                 tokio::task::spawn_blocking(move || vosu_sys::process_spawn::open_detached(url))
@@ -619,6 +652,26 @@ impl ProductionRuntime {
         let initial_discovery_ok = initial_scan.await.unwrap_or(false);
         tracing::info!(initial_discovery_ok, "Daemon startup complete");
         Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ProductionRuntime {
+    /// Serves `vosu --setup`'s apply request; without it a grant still
+    /// applies at the next start, so failure is only a warning.
+    async fn start_control_socket(&mut self) {
+        let applier = self.live_setup.applier(self.shutdown_token.clone());
+        let generation = self.live_setup.generation;
+        let started = match super::control::socket_path(&self.paths) {
+            Ok(path) => super::control::ControlServer::start(path, applier, generation).await,
+            Err(error) => Err(error),
+        };
+        match started {
+            Ok(control) => *self.live_setup.control.get_mut() = Some(control),
+            Err(error) => self.logger.warn(format!(
+                "Control socket unavailable; `vosu --setup` cannot apply permissions to this running vosu: {error}"
+            )),
+        }
     }
 }
 

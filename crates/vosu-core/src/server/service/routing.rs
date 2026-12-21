@@ -42,6 +42,7 @@ pub struct ProductionRouteDelegate {
     catalog: Option<crate::server::catalog_api::CatalogApi>,
     api_v1: Option<crate::server::api_v1::router::ApiV1Router>,
     surface: Option<SurfaceRouter>,
+    capability_setup: Option<Arc<dyn CapabilitySetupRoute>>,
     opener: Arc<dyn super::overlay_folders::FolderOpener>,
     #[cfg(feature = "test-harness")]
     adapter_capture: Option<Arc<crate::server::adapter_capture::endpoint::AdapterCaptureEndpoint>>,
@@ -49,7 +50,7 @@ pub struct ProductionRouteDelegate {
 
 impl ProductionRouteDelegate {
     pub fn new(services: ProductionServices) -> Self {
-        Self { services, api_keys: None, connections: OverlayConnections::default(), removed: Arc::default(), tools: None, plugins: None, imports: None, catalog: None, api_v1: None, surface: None, opener: Arc::new(super::overlay_folders::SystemOpener), #[cfg(feature = "test-harness")] adapter_capture: None }
+        Self { services, api_keys: None, connections: OverlayConnections::default(), removed: Arc::default(), tools: None, plugins: None, imports: None, catalog: None, api_v1: None, surface: None, capability_setup: None, opener: Arc::new(super::overlay_folders::SystemOpener), #[cfg(feature = "test-harness")] adapter_capture: None }
     }
     /// Core desktop integration for the open-root/open routes.
     pub fn with_opener(mut self, opener: Arc<dyn super::overlay_folders::FolderOpener>) -> Self {
@@ -107,6 +108,11 @@ impl ProductionRouteDelegate {
     }
     pub fn with_surface(mut self, router: SurfaceRouter) -> Self {
         self.surface = Some(router);
+        self
+    }
+    /// Linux: the dashboard's capability setup action (ADR 0028).
+    pub fn with_capability_setup(mut self, setup: Arc<dyn CapabilitySetupRoute>) -> Self {
+        self.capability_setup = Some(setup);
         self
     }
     /// Mounts the test-harness adapter capture endpoint for this launch.
@@ -225,6 +231,17 @@ impl ProductionRouteDelegate {
                     ),
                 }
             }
+            Endpoint::CapabilitySetup => match &self.capability_setup {
+                Some(setup) => {
+                    let barrier = response_flush_barrier(&request);
+                    let grant = setup.grant().await;
+                    match grant.restart {
+                        Some(restart) => deferred_json_response(grant.body, restart, barrier),
+                        None => no_store_json_response(StatusCode::OK, grant.body),
+                    }
+                }
+                None => not_found(),
+            },
             Endpoint::GenerateReport => self.generate_report().await,
             Endpoint::Asset
             | Endpoint::Favicon

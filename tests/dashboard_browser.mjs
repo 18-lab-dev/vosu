@@ -24,6 +24,7 @@ import {browserReceipt, watchBrowser} from './browser_diagnostics.mjs';
 import {rowAction, runUxR2Checks} from './dashboard_ux_r2_browser.mjs';
 import {runImportChecks} from './dashboard_import_browser.mjs';
 import {runScaleChecks} from './dashboard_scale_browser.mjs';
+import {runCapabilityGrantChecks} from './dashboard_capability_browser.mjs';
 import {runDependencyChecks} from './dashboard_dependencies_browser.mjs';
 
 const [modulePath, evidence, importFixtures] = process.argv.slice(2);
@@ -960,6 +961,7 @@ async function openRouted(path, routes) {
 }
 
 await runUxR2Checks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD });
+await runCapabilityGrantChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD });
 await runScaleChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD, evidence });
 await runDependencyChecks({ open, check, evidence });
 await runImportChecks({ browser, watchBrowser, diagnostics, failures, check, report, DASHBOARD, importFixtures });

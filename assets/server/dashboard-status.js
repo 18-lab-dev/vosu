@@ -9,6 +9,7 @@ import { mountMigrationBanner } from './dashboard-migration.js';
 import { attentionRow } from './dashboard-attention.js';
 
 const POLL_MS = 2000;
+const RESTART_WAIT_MS = 30000;
 
 function text(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -92,6 +93,44 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
   const renderMigrationSummary = mountMigrationBanner({ element: migrationBanner, requestJson, notify, setBusy, formatError });
   let timer = 0;
   let inFlight = false;
+  let granting = false;
+  // ADR 0028: after a grant vosu restarts in place on the same listeners.
+  // Poll until the restarted daemon reports no warning, then reload for its
+  // new page context (CSRF token).
+  async function reloadAfterRestart() {
+    const deadline = Date.now() + RESTART_WAIT_MS;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => { window.setTimeout(resolve, 300); });
+      try {
+        const response = await fetch('/api/dashboard/status', { cache: 'no-store', headers: { Accept: 'application/json' } });
+        if (response.ok && !text((await response.json()).capability_warning)) break;
+      } catch (_error) {
+        // The restart is still underway.
+      }
+    }
+    window.location.reload();
+  }
+  async function grantPermission(button) {
+    if (granting) return;
+    granting = true;
+    setBusy?.(button, true, 'Waiting for authentication…');
+    try {
+      const result = await requestJson('/api/setup/capabilities', { method: 'POST' });
+      if (result.status === 'restarting') {
+        setBusy?.(button, false);
+        setBusy?.(button, true, 'Restarting vosu…');
+        notify?.('Permission granted. vosu is restarting in place; this page reloads when it is back.', 'success', 0);
+        await reloadAfterRestart();
+        return;
+      }
+      const tone = result.status === 'already_effective' ? 'success' : 'error';
+      notify?.(`Permission granted, but ${text(result.message)}.`, tone, tone === 'error' ? 0 : 5000);
+    } catch (error) {
+      notify?.(`Could not grant permission: ${formatError(error)}`, 'error', 8000);
+    }
+    granting = false;
+    setBusy?.(button, false);
+  }
   function renderCapabilityWarning(warning) {
     const raw = text(warning);
     if (!raw) {
@@ -102,7 +141,7 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
       }
       return;
     }
-    const hint = raw.includes('vosu --setup') ? '' : ' Run `vosu --setup` and restart vosu.';
+    const hint = raw.includes('vosu --setup') ? '' : ' Run `vosu --setup`.';
     const message = `${raw}${hint}`;
     if (message === lastWarning) return;
     lastWarning = message;
@@ -110,6 +149,13 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
     const title = document.createElement('strong');
     title.textContent = 'Memory reading permission needed: ';
     line.append(title, message);
+    const grant = document.createElement('button');
+    grant.type = 'button';
+    grant.className = 'button button--sm capability-warning__grant';
+    grant.dataset.action = 'grant-capabilities';
+    grant.textContent = 'Grant permission';
+    grant.title = 'Asks for your password, then applies the permission without stopping vosu';
+    grant.addEventListener('click', () => grantPermission(grant));
     const copy = document.createElement('button');
     copy.type = 'button';
     copy.className = 'button button--sm capability-warning__copy';
@@ -125,7 +171,7 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
         notify?.(`Could not copy command: ${formatError(error)}`, 'error');
       }
     });
-    warningBanner.replaceChildren(line, copy);
+    warningBanner.replaceChildren(line, grant, copy);
     warningBanner.hidden = false;
   }
   function renderUpdaterWarning(warning) {

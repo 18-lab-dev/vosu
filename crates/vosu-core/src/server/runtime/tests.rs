@@ -363,7 +363,7 @@ async fn accepted_connections_disable_nagle_for_small_state_frames() {
     let listener = bounded!(TcpListener::bind("127.0.0.1:0")).unwrap();
     let address = listener.local_addr().unwrap();
     let mut tracked = TrackedListener {
-        listener,
+        listener: Arc::new(listener),
         fixed_local: (!address.ip().is_unspecified()).then_some(address),
         registry: Arc::new(ConnectionRegistry::default()),
         flushes: Arc::new(ResponseFlushRegistry::default()),
@@ -819,4 +819,53 @@ async fn direct_listener_matches_router_response_framing() {
     stop.cancel();
     bounded!(listener.drained());
     bounded!(oracle_task).unwrap();
+}
+
+/// ADR 0028: a restart duplicates the live listener before shutdown, a
+/// client connecting while no image accepts is queued rather than refused,
+/// and the next image's bind claims the same socket and serves it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn restart_handoff_serves_connections_queued_while_no_image_accepts() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let binder = TokioBinder(AxumListenerFactory::new(production_providers(Arc::new(
+        ProductionState,
+    ))));
+    let target = ListenTarget::new("localhost", 0);
+    let first = bounded!(binder.bind(&target, "127.0.0.1:0".parse().unwrap())).unwrap();
+    let address = first.address();
+    let handed = handoff::capture()
+        .into_iter()
+        .find(|(captured, _)| *captured == address)
+        .map(|(_, fd)| fd)
+        .expect("the live listener is captured");
+    first.begin_drain();
+    bounded!(first.drained());
+    first.cancel_survivors();
+    drop(first);
+    assert!(
+        handoff::capture()
+            .iter()
+            .all(|(captured, _)| *captured != address),
+        "a closed listener is no longer captured"
+    );
+    let mut client = bounded!(TcpStream::connect(address)).unwrap();
+    bounded!(
+        client.write_all(b"GET /json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    )
+    .unwrap();
+    handoff::install_inherited(vec![(address, std::net::TcpListener::from(handed))]);
+    let next = bounded!(binder.bind(&target, address)).unwrap();
+    assert_eq!(next.address(), address);
+    let mut response = Vec::new();
+    bounded!(client.read_to_end(&mut response)).unwrap();
+    let response = String::from_utf8(response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    assert!(
+        handoff::discard_unclaimed()
+            .iter()
+            .all(|unclaimed| *unclaimed != address)
+    );
+    next.begin_drain();
+    next.cancel_survivors();
 }

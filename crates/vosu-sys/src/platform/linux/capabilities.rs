@@ -31,21 +31,8 @@ const EBPF_PROBE_ARGUMENT: &str = "--vosu-internal-probe-backend=ebpf";
 #[cfg(feature = "linux-process-events")]
 const CN_PROC_PROBE_ARGUMENT: &str = "--vosu-internal-probe-backend=cn-proc";
 
-pub(super) fn install(executable: &Path) -> io::Result<()> {
-    ensure_executable(executable)?;
-    let mut tools = NativeToolProvider;
-    let mut runner = NativeCommandRunner;
-    if let Some(report) = install_with_privilege(
-        executable,
-        effective_user_id(),
-        &mut tools,
-        &mut runner,
-        &mut io::stderr(),
-    )? {
-        report.write_to(&mut io::stdout().lock(), executable)?;
-    }
-    Ok(())
-}
+mod run;
+pub(super) use run::{install, install_captured};
 
 fn effective_user_id() -> libc::uid_t {
     // SAFETY: geteuid has no memory-safety preconditions.
@@ -462,7 +449,7 @@ impl InstallReport {
 
         writeln!(
             writer,
-            "Applied {} to {executable:?}. Restart vosu without sudo.",
+            "Applied {} to {executable:?}.",
             self.final_capabilities
         )
     }

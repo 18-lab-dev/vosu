@@ -91,10 +91,14 @@ pub fn daemon_logger_options(bundle: &Bundle, debug_log: bool) -> LoggerOptions 
 mod adapters;
 mod api_v1;
 mod bundle;
+#[cfg(target_os = "linux")]
+mod capability_apply;
 mod catalog;
 pub(crate) mod catalog_migration;
 mod cli;
 mod config;
+#[cfg(target_os = "linux")]
+mod control;
 mod dashboard;
 mod dev_plugins;
 mod discovery;
