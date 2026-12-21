@@ -46,8 +46,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
 - Uninstalling lists the stored data of every package it removes, with folder
   and size, and lets you choose which to delete. Before, removing a tool "with
   data" silently left its plugin's data behind. **Plugins** also lists data
-  that already removed plugins left, so you can delete it. Nothing is deleted
-  unless you select it.
+  that already removed plugins left, so you can delete it. Saved settings, which
+  can include passwords and API keys, are a separate choice in both places.
+  Nothing is deleted unless you select it.
 - A catalog can list packages that need a newer vosu, even in a format this
   version does not know. The dashboard names them and what they need, and the
   rest of the catalog keeps working. Before, one such entry made the whole

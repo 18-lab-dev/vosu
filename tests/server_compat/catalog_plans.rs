@@ -280,6 +280,24 @@ async fn uninstall_preview_start_and_promote_share_the_operation_gate() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     request["remove_data"] = json!([]);
+    // So are its saved settings, which are a separate choice.
+    request["remove_settings"] = json!([{"kind":"plugin","id":"acme.other"}]);
+    let (status, body) = fixture
+        .dashboard(Method::POST, "/api/catalog/uninstall", request.clone())
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    request["remove_settings"] = json!([]);
+    // Leftovers: both choices are stated, and at least one is made.
+    for body in [
+        json!({"id":"acme.gone"}),
+        json!({"id":"acme.gone","data":true}),
+        json!({"id":"acme.gone","data":false,"settings":false}),
+    ] {
+        let (status, _) = fixture
+            .dashboard(Method::POST, "/api/catalog/leftover-data/remove", body)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
     let job = fixture
         .json(Method::POST, "/api/catalog/uninstall", request)
         .await;

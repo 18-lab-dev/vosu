@@ -412,7 +412,10 @@ impl ProductionRuntime {
         if let Some(catalog) = self.catalog.get_mut() {
             let owner = Arc::downgrade(&management);
             catalog.attach_known_plugins(Arc::new(move || {
-                owner.upgrade().map(|management| management.known_ids())
+                let mut known = owner.upgrade()?.known_ids();
+                // Also a bundled plugin that is switched off or failed to load.
+                known.extend(bundle.plugin_ids.iter().map(|&id| id.to_owned()));
+                Some(known)
             }));
         }
         let imports = super::imports::Imports {

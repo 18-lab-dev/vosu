@@ -52,6 +52,12 @@ pub trait SettingsStorage: Send + Sync {
     /// Persists `values` (already validated against the schema) as
     /// `plugin_id`'s stored overrides.
     fn store(&self, plugin_id: &str, values: &Map<String, Value>) -> Result<(), SettingsError>;
+
+    /// Every plugin id with stored values, for finding what removed plugins
+    /// left behind. None for a storage that keeps nothing.
+    fn plugin_ids(&self) -> Result<Vec<String>, SettingsError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Where callers resolve a plugin id's current `settings.schema.json` from:

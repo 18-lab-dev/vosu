@@ -347,3 +347,31 @@ async fn local_official_builds_replace_only_official_catalog_tools_and_keep_thei
 
     bounded!(registry.shutdown());
 }
+
+#[tokio::test]
+async fn a_removed_tools_data_and_settings_are_deleted_separately_and_only_for_it() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = bounded!(host(root.path(), Vec::new()));
+    let data = |id: &str| registry.tool_data(id).join("cache.bin");
+    for id in ["gone", "kept"] {
+        for file in [data(id), registry.tool_settings(id)] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, r#"{"API_KEY":"sentinel"}"#).unwrap();
+        }
+    }
+    let outside = root.path().join("config/outside.json");
+    fs::write(&outside, "{}").unwrap();
+
+    bounded!(registry.remove_installed_data("gone")).unwrap();
+    assert!(!data("gone").exists());
+    assert!(registry.installed_settings_file("gone").is_some());
+    bounded!(registry.remove_installed_settings("gone")).unwrap();
+    assert_eq!(registry.installed_settings_file("gone"), None);
+    // Nothing is left to delete, and an id is never a path.
+    bounded!(registry.remove_installed_settings("gone")).unwrap();
+    bounded!(registry.remove_installed_settings("../outside")).unwrap();
+    assert!(outside.is_file());
+    assert!(data("kept").is_file());
+    assert!(registry.installed_settings_file("kept").is_some());
+    bounded!(registry.shutdown());
+}

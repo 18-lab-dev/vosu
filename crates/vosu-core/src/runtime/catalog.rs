@@ -385,6 +385,7 @@ impl CatalogComposition {
         let handle = Handle::current();
         let application = bundle.version();
         let host_for_builtins = Arc::clone(&host);
+        let settings_file = PluginSettingsStore::file(&roots.config);
         let (runtime, handoff) = tokio::task::spawn_blocking(move || {
             let migration = application
                 .pre
@@ -446,6 +447,7 @@ impl CatalogComposition {
             restart: Arc::clone(&restart),
             suspended: parking_lot::Mutex::default(),
             known: OnceLock::new(),
+            settings_file,
         });
         let _ = removal.runtime.set(Arc::downgrade(&runtime));
         let uninstall = runtime.installed().map(|store| {

@@ -110,6 +110,11 @@ def main():
         for plugin_id in ['acme.pair', 'acme.extra']:
             (daemon.data / 'plugins' / plugin_id).mkdir(parents=True)
             (daemon.data / 'plugins' / plugin_id / 'cache.bin').write_bytes(bytes(2000))
+        # And settings, one a secret, that only `acme.extra` saved.
+        plugin_settings = daemon.config / 'plugins/settings.json'
+        plugin_settings.parent.mkdir(parents=True, exist_ok=True)
+        plugin_settings.write_text(json.dumps({
+            'version': 1, 'plugins': {'acme.extra': {'API_KEY': PLUGIN_SECRET, 'RATE': 1}}}), encoding='utf-8')
         official = root / 'official'
         (official / 'lib').mkdir(parents=True)
         shutil.copy2(process_library, official / 'lib' / process_library.name)
@@ -198,6 +203,9 @@ def main():
                 assert {(p['id'], p['installed_for']) for p in installed} == {('acme.paths', 'requested'), ('acme.echo', 'requested'), ('catalog-overlay', 'requested')}, installed
                 assert daemon.data.exists()
                 assert not any((daemon.data / 'plugins' / plugin_id).exists() for plugin_id in ['acme.pair', 'acme.extra'])
+                # Only the removed plugin's settings went from the shared file.
+                saved = json.loads(plugin_settings.read_text(encoding='utf-8'))['plugins']
+                assert 'acme.extra' not in saved and saved['acme.echo']['LABEL'] == 'from the dashboard', list(saved)
                 status = api('status', headers)
                 assert 'acme.echo' in status['pending_restart'], status
                 # D1: reviewing the game offer downloaded nothing (its review was cancelled).

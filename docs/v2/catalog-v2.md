@@ -1049,10 +1049,10 @@ errors are fixed redacted diagnostics `{"error"}`.
 | `POST /api/catalog/plans/<plan_id>/confirm` `{"approve":[…]}` | `{"job_id"}`; P0 status codes |
 | `GET /api/catalog/jobs/<job_id>` | The catalog `{id,status,phase,tool,error}` envelope |
 | `GET /api/catalog/installed` | Installed records (kind, id, version, exact source, `installed_for`, runtime, approval presence) |
-| `POST /api/catalog/uninstall/preview` `{"kind","id","source"}` | The U0 removal closure and the stored `data` of each package in it, or `409` with `detail.dependents` |
-| `POST /api/catalog/uninstall` `{"kind","id","source","remove_data":[{"kind","id"}]}` | `{"job_id"}`; `409` when `remove_data` names a package this uninstall keeps |
-| `GET /api/catalog/leftover-data` | `{"data":[…]}`: stored data of plugins that are no longer present |
-| `POST /api/catalog/leftover-data/remove` `{"id"}` | `{"job_id"}`; `404` when that plugin has no leftover data |
+| `POST /api/catalog/uninstall/preview` `{"kind","id","source"}` | The U0 removal closure and the stored `data` and saved settings of each package in it, or `409` with `detail.dependents` |
+| `POST /api/catalog/uninstall` `{"kind","id","source","remove_data":[{"kind","id"}],"remove_settings":[{"kind","id"}]}` | `{"job_id"}`; `409` when either list names a package this uninstall keeps. Leaving out `remove_settings` keeps all settings |
+| `GET /api/catalog/leftover-data` | `{"data":[…]}`: stored data and saved settings of plugins that are no longer present |
+| `POST /api/catalog/leftover-data/remove` `{"id","data","settings"}` | `{"job_id"}`; `data` and `settings` are booleans, at least one `true`; `404` when that plugin left nothing behind |
 | `POST /api/catalog/promote` `{"kind","id","source"}` | `{"promoted"}` |
 | `GET /api/catalog/offers`, `POST /api/catalog/offers/<offer_id>/accept` | G0 offers; a requested-reason plan |
 | `GET /api/catalog/art?url=` | Listed art only, inert sandboxed document |
@@ -1072,9 +1072,9 @@ Tool processes are stopped; a loaded plugin keeps running, its package
 directory is removed (on Windows a library the OS holds open makes the move
 fail and the whole removal roll back), and it is reported in
 `restart_required` until the daemon restarts. Data removal is refused for a
-plugin that is still loaded; the preview marks that data `in_use`, and it can
-be deleted as leftover data after the restart. Plugin settings stored in
-`<config>/plugins/settings.json` are not removed on uninstall (core's
+plugin that is still loaded; the preview marks its data and settings `in_use`,
+and both can be deleted as leftovers after the restart. Plugin settings stored
+in `<config>/plugins/settings.json` are removed only by their own choice (core's
 `PluginSettingsStore` owns per-plugin settings since M7, and M8-L2 migrated
 the legacy plugin keys out of `vosu.toml`).
 
@@ -1433,16 +1433,25 @@ as the single commit point. A failure or crash before that point restores
 every directory; after it, recovery removes the backups. Only package
 directories are journaled.
 
-**Data removal.** Uninstalling never deletes data by itself. The preview lists
-`data` for every package in the closure that has any:
-`{"kind","id","paths":[{"path","bytes"}],"in_use"}`, with every file or folder
-that would go and its size (`null` when it could not be measured). The request
-then names, in `remove_data`, exactly the packages whose data the user chose;
-all other packages keep theirs. The dashboard shows one unchecked choice per
-package. A failed deletion is reported after the others have run. Data that was
-kept can be deleted later: leftover data is a `<data>/plugins/<id>` folder
-whose id belongs to no bundled, installed, local or development plugin in any
-state. Saved plugin settings are never removed here.
+**Data and settings removal.** Uninstalling never deletes data or saved
+settings by itself, and they are two separate choices, because settings can
+hold passwords and API keys. The preview lists `data` for every package in the
+closure that has either:
+`{"kind","id","paths":[{"path","bytes"}],"settings":{"files","values"},"in_use"}`.
+`paths` names every data file or folder that would go and its size (`null` when
+it could not be measured). `settings` is `null` when none are saved. Otherwise
+`files` names where they are, and `values` counts this package's settings when
+the file also holds other packages' settings, which stay (plugins), or is
+`null` when the files go whole (tools, and overlays in every settings profile).
+Setting names and values are never returned.
+
+The request then names exactly the packages whose data (`remove_data`) and
+whose settings (`remove_settings`) the user chose; everything else stays. The
+dashboard shows an unchecked choice for each and says that settings include any
+passwords and API keys. A failed deletion is reported after the others have
+run. What was kept from a plugin can be deleted later on the Plugins page, with
+the same two choices: a `<data>/plugins/<id>` folder or saved settings whose id
+belongs to no bundled, installed, local or development plugin in any state.
 
 A file the operating system still holds open, such as a loaded DLL on Windows,
 can make a move fail; the whole removal then rolls back. Promoting an installed

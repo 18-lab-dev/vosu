@@ -121,6 +121,18 @@ impl PluginSettingsService {
         self.storage.load(plugin_id)
     }
 
+    /// Every plugin id with stored overrides.
+    pub fn stored_plugins(&self) -> Result<Vec<String>, SettingsError> {
+        self.storage.plugin_ids()
+    }
+
+    /// Deletes every stored value of `plugin_id`, secrets included. For a
+    /// removed plugin only: no instance is told.
+    pub fn delete_overrides(&self, plugin_id: &str) -> Result<(), SettingsError> {
+        let _write = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        self.storage.store(plugin_id, &Map::new())
+    }
+
     /// The CBOR value for `create`'s `init.settings` (§6.9: "no round trip
     /// is needed for the initial value"). A plugin with no
     /// `settings_schema` gets an empty map.

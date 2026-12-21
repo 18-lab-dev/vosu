@@ -124,7 +124,7 @@ impl PluginSettingsStore {
     /// empty store. Pass the channel-resolved config root (`Paths::config()`)
     /// so release and prerelease roots remain strictly isolated.
     pub fn open(config_root: &Path) -> Self {
-        let path = config_root.join(SETTINGS_DIR).join(SETTINGS_FILENAME);
+        let path = Self::file(config_root);
         let plugins = read_with_limit(&path, MAX_FILE_BYTES).map_err(|failure| {
             let message = failure.redacted_message();
             tracing::warn!(
@@ -138,6 +138,11 @@ impl PluginSettingsStore {
             path,
             plugins: Mutex::new(plugins),
         }
+    }
+
+    /// The one document under `config_root` that holds every plugin's values.
+    pub fn file(config_root: &Path) -> PathBuf {
+        config_root.join(SETTINGS_DIR).join(SETTINGS_FILENAME)
     }
 
     pub fn path(&self) -> &Path {
@@ -212,6 +217,13 @@ impl SettingsStorage for PluginSettingsStore {
             .map_err(|failure| SettingsError::Storage(failure.redacted_message()))?;
         *plugins = Ok(next);
         Ok(())
+    }
+
+    fn plugin_ids(&self) -> Result<Vec<String>, SettingsError> {
+        self.lock()
+            .as_ref()
+            .map(|plugins| plugins.keys().cloned().collect())
+            .map_err(|error| SettingsError::Storage(error.clone()))
     }
 }
 

@@ -406,6 +406,40 @@ impl SettingsStore {
             .join(format!("{name}.settings.values.toml"))
     }
 
+    /// Every file that holds `name`'s saved values: one per profile, and the
+    /// older JSON file they were migrated from.
+    pub fn saved_value_files(&self, name: &str) -> Result<Vec<PathBuf>, SettingsError> {
+        let _guard = PROFILE_MUTATIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.saved_value_files_locked(name)
+    }
+
+    fn saved_value_files_locked(&self, name: &str) -> Result<Vec<PathBuf>, SettingsError> {
+        validate_component(name)?;
+        let mut files = vec![self.settings_root.join(format!("{name}.values.json"))];
+        for profile in self.profiles_locked()?.profiles {
+            files.push(
+                self.profile_root(&profile)?
+                    .join(format!("{name}.settings.values.toml")),
+            );
+        }
+        files.retain(|path| fs::symlink_metadata(path).is_ok());
+        Ok(files)
+    }
+
+    /// Deletes [`Self::saved_value_files`], for an uninstalled overlay whose
+    /// settings the user chose to delete.
+    pub fn remove_saved_values(&self, name: &str) -> Result<(), SettingsError> {
+        let _guard = PROFILE_MUTATIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for path in self.saved_value_files_locked(name)? {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
     fn prior_xdg_schema_path(&self, name: &str) -> PathBuf {
         self.settings_root.join(format!("{name}.settings.toml"))
     }

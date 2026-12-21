@@ -3,8 +3,8 @@
 //! confirmation and installation are serialized, and must share the same
 //! `InstalledStore` as I0's `InstallExecutor`.
 use super::{
-    DataTarget, InstalledGraph, RemovalPlan, RemovalPreview, StoredData, UninstallError, origin,
-    plan_removal,
+    DataTarget, InstalledGraph, LeftoverRemoval, RemovalPlan, RemovalPreview, StoredData,
+    UninstallError, origin, plan_removal,
 };
 use crate::catalog::{
     install::{Faults, HandoffFuture, InstalledKind, InstalledStore, commit_removal, recover},
@@ -36,10 +36,18 @@ pub trait RemovalRuntime: Send + Sync {
         kind: InstalledKind,
         id: &'a str,
     ) -> HandoffFuture<'a, Result<(), String>>;
-    /// What `remove_data` would delete for each target that has any data.
+    /// Only for packages whose saved settings the user chose in this exact
+    /// request; `remove_data` never touches them.
+    fn remove_settings<'a>(
+        &'a self,
+        kind: InstalledKind,
+        id: &'a str,
+    ) -> HandoffFuture<'a, Result<(), String>>;
+    /// What `remove_data` and `remove_settings` would delete for each target
+    /// that has either.
     fn stored_data(&self, targets: Vec<DataTarget>) -> HandoffFuture<'_, Vec<StoredData>>;
-    /// Ids that have a plugin data folder but no plugin: not bundled, not
-    /// installed, not a local or development package.
+    /// Ids that have a plugin data folder or saved settings but no plugin:
+    /// not bundled, not installed, not a local or development package.
     fn leftover_plugins(&self) -> HandoffFuture<'_, Vec<String>>;
 }
 
@@ -52,6 +60,8 @@ pub struct UninstallRequest {
     /// Packages of the removal closure whose data is deleted too. Every other
     /// removed package keeps its data.
     pub remove_data: Vec<DataTarget>,
+    /// The same for saved settings, which are never part of the data.
+    pub remove_settings: Vec<DataTarget>,
 }
 
 struct Shared {
@@ -110,7 +120,7 @@ impl UninstallService {
         let data = self.shared.runtime.stored_data(targets).await;
         Ok(RemovalPreview { plan, data })
     }
-    /// Data folders of plugins that are no longer present.
+    /// Data folders and saved settings of plugins that are no longer present.
     pub async fn leftover_data(&self) -> Vec<StoredData> {
         let targets = self
             .shared
@@ -125,25 +135,38 @@ impl UninstallService {
             .collect();
         self.shared.runtime.stored_data(targets).await
     }
-    /// Delete one removed plugin's data as a catalog job. The gate keeps an
-    /// install from bringing the plugin back while its folder goes away.
+    /// Delete what the user chose of one removed plugin's leftovers as a
+    /// catalog job. The gate keeps an install from bringing the plugin back
+    /// while they go away.
     pub async fn remove_leftover_data(
         &self,
         registry: &PlanRegistry,
-        id: String,
+        choice: LeftoverRemoval,
     ) -> Result<ConfirmResponse, UninstallError> {
         if self.shared.cancel.is_cancelled() {
             return Err(UninstallError::Shutdown);
         }
         let operation = registry.begin_operation()?;
-        if !self.shared.runtime.leftover_plugins().await.contains(&id) {
-            return Err(UninstallError::NoLeftoverData(id));
+        let leftover = self.shared.runtime.leftover_plugins().await;
+        if !leftover.contains(&choice.id) {
+            return Err(UninstallError::NoLeftoverData(choice.id));
         }
         let response = operation.track_job("removing data")?;
         let shared = Arc::clone(&self.shared);
         *self.worker.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(self.runtime.spawn(async move {
-                let result = shared.runtime.remove_data(InstalledKind::Plugin, &id).await;
+                let target = [DataTarget {
+                    kind: InstalledKind::Plugin,
+                    id: choice.id,
+                }];
+                let chosen = |on: bool| if on { &target[..] } else { &[] };
+                let result = delete(
+                    &shared,
+                    &operation,
+                    chosen(choice.data),
+                    chosen(choice.settings),
+                )
+                .await;
                 operation.finish(
                     result.map_err(|error| UninstallError::LeftoverData(error).to_string()),
                 );
@@ -176,7 +199,8 @@ impl UninstallService {
         .await
         .map_err(|_| UninstallError::Worker)?;
         let plan = plan?;
-        if let Some(kept) = request.remove_data.iter().find(|target| {
+        let mut chosen = request.remove_data.iter().chain(&request.remove_settings);
+        if let Some(kept) = chosen.find(|target| {
             !plan
                 .removals
                 .iter()
@@ -308,17 +332,41 @@ async fn execute(
         return Err(error);
     }
     shared.runtime.removed(plan).await;
-    // One failure must not hide the others or stop them.
+    delete(
+        shared,
+        operation,
+        &request.remove_data,
+        &request.remove_settings,
+    )
+    .await
+    .map_err(UninstallError::Data)
+}
+
+/// Deletes exactly the chosen data and saved settings. One failure neither
+/// hides the others nor stops them.
+async fn delete(
+    shared: &Shared,
+    operation: &CatalogOperation,
+    data: &[DataTarget],
+    settings: &[DataTarget],
+) -> Result<(), String> {
     let mut failures = Vec::new();
-    for target in &request.remove_data {
+    for target in data {
         operation.progress("removing data", &target.id);
         if let Err(error) = shared.runtime.remove_data(target.kind, &target.id).await {
             failures.push(format!("{}: {error}", target.id));
         }
     }
+    for target in settings {
+        operation.progress("removing settings", &target.id);
+        let removed = shared.runtime.remove_settings(target.kind, &target.id);
+        if let Err(error) = removed.await {
+            failures.push(format!("{} settings: {error}", target.id));
+        }
+    }
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(UninstallError::Data(failures.join("; ")))
+        Err(failures.join("; "))
     }
 }

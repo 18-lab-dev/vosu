@@ -4,7 +4,7 @@
 // through a reviewed plan (dashboard-catalog-flow.js); nothing here installs
 // directly.
 import { button, cardBanner, cardIcon, catalogArt, image, newerHostNote, node, sourceFailures } from './dashboard-catalog.js';
-import { deleteLeftoverData, installFlow, planRequest, promote, reviewPlan, storedPaths, uninstallFlow } from './dashboard-catalog-flow.js';
+import { deleteLeftoverData, installFlow, planRequest, promote, reviewPlan, storedPaths, storedSettings, uninstallFlow } from './dashboard-catalog-flow.js';
 
 const KIND_LABELS = { tool: 'Tool', plugin: 'Plugin', overlay: 'Overlay' };
 
@@ -146,8 +146,8 @@ export function mountCatalogBrowser({
   sections.push(available);
   if (includeInstalled) sections.push(installed);
 
-  // Data that removed plugins left behind, on the Plugins page.
-  const leftoverTitle = node('h2', 'Data of removed plugins'); leftoverTitle.id = 'catalog-leftover-title';
+  // What removed plugins left behind, on the Plugins page.
+  const leftoverTitle = node('h2', 'Data and settings of removed plugins'); leftoverTitle.id = 'catalog-leftover-title';
   const leftoverCount = node('span', '', 'catalog-installed__count');
   const leftoverSummary = node('summary');
   leftoverSummary.append(leftoverTitle, leftoverCount);
@@ -244,10 +244,13 @@ export function mountCatalogBrowser({
       const label = node('p');
       label.append(node('strong', data.id));
       const controls = node('div', undefined, 'tool-card__actions');
-      controls.append(button('Delete data…', () => deleteLeftoverData({ data, ...context }), {
-        className: 'button button-danger', describe: `Delete the data of ${data.id}`,
+      controls.append(button('Delete…', () => deleteLeftoverData({ data, ...context }), {
+        className: 'button button-danger', describe: `Delete what ${data.id} left behind`,
       }));
-      item.append(label, storedPaths(data), controls);
+      const stored = node('div');
+      stored.append(storedPaths(data));
+      if (data.settings) stored.append(storedSettings(data.settings));
+      item.append(label, stored, controls);
       return item;
     }));
   }

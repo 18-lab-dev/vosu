@@ -263,13 +263,21 @@ try {
   for (const id of ['pair-tool', 'acme.pair', 'acme.extra']) await dialog.locator(`[data-removal="${id}"]`).waitFor();
   for (const id of ['acme.pair', 'acme.extra']) {
     check(!await dialog.locator(`[data-remove-data="${id}"]`).isChecked(), `${id}: deleting data is preselected`);
-    check(/plugins[/\\]acme\.\w+ · 2\.0 kB/.test(await dialog.locator(`[data-removal="${id}"] .catalog-data__paths`).textContent()),
+    check(/plugins[/\\]acme\.\w+ · 2\.0 kB/.test(await dialog.locator(`[data-removal="${id}"] .catalog-data__paths`).first().textContent()),
       `${id}: the data folder or its size is not named`);
   }
-  await dialog.getByRole('button', { name: 'Uninstall, keep data', exact: true }).waitFor();
+  // Saved settings are a choice of their own, and say what they can hold.
+  check(await dialog.locator('[data-remove-settings="acme.pair"]').count() === 0, 'settings are offered for a plugin that saved none');
+  const settingsChoice = dialog.locator('[data-remove-settings="acme.extra"]');
+  check(!await settingsChoice.isChecked(), 'deleting saved settings is preselected');
+  const extraText = await dialog.locator('[data-removal="acme.extra"]').textContent();
+  check(extraText.includes('including any passwords and API keys') && extraText.includes('2 saved settings in '),
+    `the settings choice does not say what it deletes: ${extraText}`);
+  check(!extraText.includes(pluginSecret), 'a saved secret is shown in the uninstall dialog');
+  await dialog.getByRole('button', { name: 'Uninstall, keep data and settings', exact: true }).waitFor();
   await dialog.locator('[data-remove-data="acme.pair"]').check();
   await dialog.screenshot({ path: `${evidence}/uninstall-data.png` });
-  await dialog.getByRole('button', { name: 'Uninstall and delete selected data', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Uninstall and delete selected', exact: true }).click();
   await pairCard.waitFor({ state: 'detached', timeout: 20000 });
   await dialog.waitFor({ state: 'detached', timeout: 20000 });
 
@@ -280,12 +288,28 @@ try {
   await leftover.locator('summary').click();
   check(await leftover.locator('[data-leftover]').count() === 1, 'leftover data is not exactly the kept data');
   await leftover.screenshot({ path: `${evidence}/leftover-data.png` });
-  await leftover.getByRole('button', { name: 'Delete the data of acme.extra', exact: true }).click();
-  dialog = page.locator('dialog.catalog-leftover[open]');
+  const openLeftover = async () => {
+    await leftover.getByRole('button', { name: 'Delete what acme.extra left behind', exact: true }).click();
+    dialog = page.locator('dialog.catalog-leftover[open]');
+    await dialog.waitFor();
+    check(await dialog.getByRole('button', { name: 'Delete selected', exact: true }).isDisabled(), 'leftovers can be deleted without a choice');
+  };
+  await openLeftover();
   check(/plugins[/\\]acme\.extra/.test(await dialog.textContent()), 'the confirmation does not name the folder');
-  await dialog.getByRole('button', { name: 'Delete data', exact: true }).click();
+  await dialog.locator('[data-remove-data="acme.extra"]').check();
+  await dialog.screenshot({ path: `${evidence}/leftover-delete.png` });
+  await dialog.getByRole('button', { name: 'Delete selected', exact: true }).click();
+  await dialog.waitFor({ state: 'detached', timeout: 15000 });
+  // Only the data went: the saved settings are still listed, on their own.
+  await page.waitForFunction(() => document.querySelector('[data-leftover="acme.extra"]')?.textContent.includes('.bin') === false
+    && !/plugins[/\\]acme\.extra/.test(document.querySelector('[data-leftover="acme.extra"]')?.textContent ?? ''));
+  check((await leftover.locator('[data-leftover="acme.extra"]').textContent()).includes('2 saved settings in '), 'deleting the data took the settings with it');
+  await openLeftover();
+  check(await dialog.locator('[data-remove-data]').count() === 0, 'data that is gone is still offered');
+  await dialog.locator('[data-remove-settings="acme.extra"]').check();
+  await dialog.getByRole('button', { name: 'Delete selected', exact: true }).click();
   await leftover.waitFor({ state: 'hidden', timeout: 15000 });
-  passed('pairs: newer-host note, optional extra off by default, per-package data choice, leftover data');
+  passed('pairs: newer-host note, optional extra off by default, separate data and settings choices, leftovers');
 
   // 7. Game offer for the running matched process on /plugins: review only.
   await page.goto(`${DASHBOARD}/plugins`);

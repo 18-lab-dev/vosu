@@ -3,7 +3,7 @@
 use super::*;
 use crate::catalog::{
     install::{InstalledKind, LoadStatus},
-    installed::{DataTarget, UninstallRequest},
+    installed::{DataTarget, LeftoverRemoval, UninstallRequest},
     sources::SourceIdentity,
 };
 use serde::Deserialize;
@@ -25,11 +25,10 @@ struct UninstallBody {
     /// Required: exactly the packages whose data the user chose to delete,
     /// empty to keep everything.
     remove_data: Vec<DataTarget>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LeftoverBody {
-    id: String,
+    /// The packages whose saved settings the user chose to delete. Leaving it
+    /// out keeps them all.
+    #[serde(default)]
+    remove_settings: Vec<DataTarget>,
 }
 
 fn uninstaller(inner: &Inner) -> Result<&Arc<UninstallService>, ApiError> {
@@ -122,6 +121,7 @@ pub(super) async fn preview(inner: &Inner, body: &[u8]) -> ApiResult {
             id,
             source,
             remove_data: Vec::new(),
+            remove_settings: Vec::new(),
         })
         .await?;
     Ok(json(StatusCode::OK, &plan))
@@ -134,6 +134,7 @@ pub(super) async fn uninstall(inner: &Inner, body: &[u8]) -> ApiResult {
         id,
         source,
         remove_data,
+        remove_settings,
     } = parse(body)?;
     let response = uninstaller(inner)?
         .start(
@@ -143,23 +144,29 @@ pub(super) async fn uninstall(inner: &Inner, body: &[u8]) -> ApiResult {
                 id,
                 source,
                 remove_data,
+                remove_settings,
             },
         )
         .await?;
     Ok(json(StatusCode::OK, &response))
 }
 
-/// `GET /api/catalog/leftover-data`: data folders of removed plugins.
+/// `GET /api/catalog/leftover-data`: data folders and saved settings of
+/// removed plugins.
 pub(super) async fn leftover_data(inner: &Inner) -> ApiResult {
     let data = uninstaller(inner)?.leftover_data().await;
     Ok(json(StatusCode::OK, &json!({"data": data})))
 }
 
-/// Deletes the one named plugin's leftover data as a catalog job.
+/// Deletes what the user chose of the one named plugin's leftovers as a
+/// catalog job; choosing nothing is a malformed request.
 pub(super) async fn remove_leftover_data(inner: &Inner, body: &[u8]) -> ApiResult {
-    let LeftoverBody { id } = parse(body)?;
+    let choice: LeftoverRemoval = parse(body)?;
+    if !choice.data && !choice.settings {
+        return Err(ApiError::bad_request());
+    }
     let response = uninstaller(inner)?
-        .remove_leftover_data(inner.runtime().plans(), id)
+        .remove_leftover_data(inner.runtime().plans(), choice)
         .await?;
     Ok(json(StatusCode::OK, &response))
 }

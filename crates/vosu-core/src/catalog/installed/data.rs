@@ -1,12 +1,13 @@
-//! Durable data of packages being removed, and of plugins already removed.
-//! Nothing is deleted unless the user picked that exact package; everything
-//! here only names what a choice would delete.
+//! Durable data and saved settings of packages being removed, and of plugins
+//! already removed. The two are separate choices, because settings can hold
+//! passwords and API keys. Nothing is deleted unless the user picked it for
+//! that exact package; everything here only names what a choice would delete.
 use super::RemovalPlan;
 use crate::catalog::install::InstalledKind;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// One package whose data the user chose to delete.
+/// One package whose data, or whose saved settings, the user chose to delete.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DataTarget {
@@ -14,14 +15,34 @@ pub struct DataTarget {
     pub id: String,
 }
 
-/// Everything on disk that deleting one package's data removes.
+/// Everything on disk that one package's two choices delete.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoredData {
     #[serde(flatten)]
     pub target: DataTarget,
+    /// Data files and folders; empty when the package only saved settings.
     pub paths: Vec<StoredPath>,
-    /// Loaded plugin code still uses it, so it cannot be deleted yet.
+    pub settings: Option<StoredSettings>,
+    /// Loaded plugin code still uses both, so neither can be deleted yet.
     pub in_use: bool,
+}
+
+/// Where a package's saved settings are. Never their names or values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StoredSettings {
+    pub files: Vec<String>,
+    /// How many values of this package go, when its file also holds other
+    /// packages' settings, which stay. `None`: the files go whole.
+    pub values: Option<usize>,
+}
+
+/// The user's choices for one removed plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeftoverRemoval {
+    pub id: String,
+    pub data: bool,
+    pub settings: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -4,11 +4,12 @@
 //! stopped. In-process native code keeps running until vosu restarts (A6b.7).
 //! After commit `removed` forgets the stopped processes, records the native
 //! restart requirements, rescans the web hosts and republishes offers.
-//! `remove_data` deletes only what `stored_data` named for the same package.
+//! `remove_data` and `remove_settings` each delete only what `stored_data`
+//! named under that heading for the same package.
 use super::*;
 use crate::catalog::{
     install::{HandoffFuture, InstalledKind},
-    installed::{DataTarget, RemovalPlan, RemovalRuntime, StoredData, StoredPath},
+    installed::{DataTarget, RemovalPlan, RemovalRuntime, StoredData, StoredPath, StoredSettings},
     runtime::CatalogRuntime,
 };
 use std::{
@@ -43,6 +44,8 @@ pub(super) struct RootRemoval {
     pub(super) suspended: parking_lot::Mutex<Vec<String>>,
     /// Set once plugin management exists.
     pub(super) known: OnceLock<KnownPlugins>,
+    /// Shown to the user; the plugin host's settings service owns the file.
+    pub(super) settings_file: PathBuf,
 }
 
 impl RootRemoval {
@@ -67,14 +70,38 @@ impl RootRemoval {
                 .get()
                 .map(|tools| tools.installed_data_paths(&target.id).to_vec())
                 .unwrap_or_default(),
-            InstalledKind::Overlay => self
-                .handoff
-                .overlay
-                .get()
-                .map(|overlay| overlay.values_path(&target.id))
-                .into_iter()
-                .collect(),
+            // An overlay stores nothing but its settings.
+            InstalledKind::Overlay => Vec::new(),
         }
+    }
+
+    /// Blocking. Settings that cannot be read are not offered.
+    fn stored_settings(
+        handoff: &RootHandoff,
+        settings_file: &std::path::Path,
+        target: &DataTarget,
+    ) -> Option<StoredSettings> {
+        let (files, values) = match target.kind {
+            InstalledKind::Plugin => {
+                let stored = handoff.host.settings().stored_overrides(&target.id).ok()?;
+                (vec![settings_file.to_owned()], Some(stored.len()))
+            }
+            InstalledKind::Tool => {
+                let file = handoff.tools.get()?.installed_settings_file(&target.id)?;
+                (vec![file], None)
+            }
+            InstalledKind::Overlay => {
+                let files = handoff.overlay.get()?.saved_value_files(&target.id).ok()?;
+                (files, None)
+            }
+        };
+        (values != Some(0) && !files.is_empty()).then(|| StoredSettings {
+            files: files
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect(),
+            values,
+        })
     }
 }
 
@@ -205,7 +232,45 @@ impl RemovalRuntime for RootRemoval {
         })
     }
 
+    fn remove_settings<'a>(
+        &'a self,
+        kind: InstalledKind,
+        id: &'a str,
+    ) -> HandoffFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if kind == InstalledKind::Plugin && self.live().contains(id) {
+                return Err(format!(
+                    "{id} keeps running until vosu restarts; its settings were kept"
+                ));
+            }
+            if kind == InstalledKind::Tool {
+                return match self.handoff.tools.get() {
+                    Some(tools) => tools
+                        .remove_installed_settings(id)
+                        .await
+                        .map_err(|error| error.kind().to_string()),
+                    None => Ok(()),
+                };
+            }
+            let handoff = Arc::clone(&self.handoff);
+            let id = id.to_owned();
+            tokio::task::spawn_blocking(move || match (kind, handoff.overlay.get()) {
+                (InstalledKind::Plugin, _) => handoff
+                    .host
+                    .settings()
+                    .delete_overrides(&id)
+                    .map_err(|error| error.to_string()),
+                (_, Some(overlay)) => overlay.remove_saved_values(&id),
+                (_, None) => Ok(()),
+            })
+            .await
+            .map_err(|_| "settings removal worker failed".to_owned())?
+        })
+    }
+
     fn stored_data(&self, targets: Vec<DataTarget>) -> HandoffFuture<'_, Vec<StoredData>> {
+        let handoff = Arc::clone(&self.handoff);
+        let settings_file = self.settings_file.clone();
         let live = self.live();
         let targets: Vec<_> = targets
             .into_iter()
@@ -222,9 +287,11 @@ impl RemovalRuntime for RootRemoval {
                     .filter_map(|(target, paths, in_use)| {
                         let paths: Vec<_> =
                             paths.iter().filter_map(|p| StoredPath::read(p)).collect();
-                        (!paths.is_empty()).then_some(StoredData {
+                        let settings = Self::stored_settings(&handoff, &settings_file, &target);
+                        (!paths.is_empty() || settings.is_some()).then_some(StoredData {
                             target,
                             paths,
+                            settings,
                             in_use,
                         })
                     })
@@ -238,19 +305,21 @@ impl RemovalRuntime for RootRemoval {
     fn leftover_plugins(&self) -> HandoffFuture<'_, Vec<String>> {
         let known = self.known.get().cloned();
         let live = self.live();
-        let root = self.handoff.plugin_data.clone();
+        let handoff = Arc::clone(&self.handoff);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let Some(known) = known.and_then(|known| known()) else {
                     return Vec::new();
                 };
-                let mut ids: Vec<_> = fs::read_dir(root)
+                let settings = handoff.host.settings().stored_plugins();
+                let ids: BTreeSet<_> = fs::read_dir(&handoff.plugin_data)
                     .into_iter()
                     .flatten()
                     .flatten()
                     .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
                     .filter_map(|entry| entry.file_name().into_string().ok())
-                    // Only folders a plugin id could have created.
+                    .chain(settings.unwrap_or_default())
+                    // Only what a plugin id could have created.
                     .filter(|id| {
                         crate::plugin::owns_valid_namespace(&Registration {
                             kind: PackageKind::Plugin,
@@ -263,8 +332,7 @@ impl RemovalRuntime for RootRemoval {
                             && !live.contains(id)
                     })
                     .collect();
-                ids.sort();
-                ids
+                ids.into_iter().collect()
             })
             .await
             .unwrap_or_default()
@@ -295,6 +363,11 @@ mod tests {
         fs::create_dir(data.join("acme.gone/nested")).unwrap();
         fs::write(data.join("acme.gone/nested/more"), [0; 2]).unwrap();
         fs::write(data.join("acme.file"), "not a data folder").unwrap();
+        let store = Arc::new(plugin::settings::PluginSettingsStore::open(root.path()));
+        for id in ["acme.gone", "acme.keyed", "acme.installed", "not-a-plugin"] {
+            let values = serde_json::json!({"API_KEY": "sentinel-key", "RATE": 1});
+            store.store(id, values.as_object().unwrap()).unwrap();
+        }
         #[cfg(unix)]
         std::os::unix::fs::symlink(root.path(), data.join("acme.link")).unwrap();
         let logger = crate::logging::Logger::new(
@@ -305,12 +378,12 @@ mod tests {
         .unwrap();
         let host = PluginHost::new(
             logger.clone(),
-            Arc::new(plugin::settings::PluginSettingsService::new(Arc::new(
-                plugin::settings::PluginSettingsStore::open(root.path()),
-            ))),
+            Arc::new(plugin::settings::PluginSettingsService::new(store.clone())),
             tokio::runtime::Handle::current(),
         );
+        let settings_file = store.path().to_owned();
         let removal = RootRemoval {
+            settings_file: settings_file.clone(),
             handoff: Arc::new(RootHandoff::for_test(
                 host,
                 data.clone(),
@@ -328,31 +401,64 @@ mod tests {
             .set(Arc::new(|| Some(BTreeSet::from(["acme.installed".into()]))));
         assert_eq!(
             removal.leftover_plugins().await,
-            ["acme.gone", "vosu.tools.gone"]
+            ["acme.gone", "acme.keyed", "vosu.tools.gone"]
         );
         let target = |id: &str| DataTarget {
             kind: InstalledKind::Plugin,
             id: id.into(),
         };
+        let settings = Some(StoredSettings {
+            files: vec![settings_file.display().to_string()],
+            values: Some(2),
+        });
+        let stored = removal
+            .stored_data(
+                ["acme.gone", "acme.keyed", "acme.absent"]
+                    .map(target)
+                    .into(),
+            )
+            .await;
         assert_eq!(
-            removal
-                .stored_data(vec![target("acme.gone"), target("acme.absent")])
-                .await,
-            [StoredData {
-                target: target("acme.gone"),
-                paths: vec![StoredPath {
-                    path: data.join("acme.gone").display().to_string(),
-                    bytes: Some(42),
-                }],
-                in_use: false,
-            }]
+            stored,
+            [
+                StoredData {
+                    target: target("acme.gone"),
+                    paths: vec![StoredPath {
+                        path: data.join("acme.gone").display().to_string(),
+                        bytes: Some(42),
+                    }],
+                    settings: settings.clone(),
+                    in_use: false,
+                },
+                StoredData {
+                    target: target("acme.keyed"),
+                    paths: Vec::new(),
+                    settings,
+                    in_use: false,
+                }
+            ]
         );
+        let shown = serde_json::to_string(&stored).unwrap();
+        assert!(!shown.contains("sentinel-key") && !shown.contains("API_KEY"));
+        // Deleting the data keeps the settings, and the other way round.
         removal
             .remove_data(InstalledKind::Plugin, "acme.gone")
             .await
             .unwrap();
         assert!(!data.join("acme.gone").exists());
         assert!(data.join("vosu.tools.gone").exists());
+        assert_eq!(store.load("acme.gone").unwrap()["API_KEY"], "sentinel-key");
+        removal
+            .remove_settings(InstalledKind::Plugin, "acme.gone")
+            .await
+            .unwrap();
+        let reopened = plugin::settings::PluginSettingsStore::open(root.path());
+        assert!(reopened.load("acme.gone").unwrap().is_empty());
+        assert_eq!(reopened.load("acme.keyed").unwrap().len(), 2);
+        assert_eq!(
+            removal.leftover_plugins().await,
+            ["acme.keyed", "vosu.tools.gone"]
+        );
         logger.shutdown().await.unwrap();
     }
     use crate::catalog::{
@@ -418,6 +524,7 @@ mod tests {
                 restart,
                 suspended: parking_lot::Mutex::default(),
                 known: OnceLock::new(),
+                settings_file: root.path().join("settings.json"),
             };
             let plan = RemovalPlan {
                 removals: vec![Removal {

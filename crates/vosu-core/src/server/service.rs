@@ -94,7 +94,10 @@ mod tests {
         fn report_counters(&self) -> Result<Vec<crate::report::ReportCounter>, String> {
             Ok(vec![])
         }
-        fn values_path(&self, _: &str) -> PathBuf {
+        fn saved_value_files(&self, _: &str) -> Result<Vec<PathBuf>, String> {
+            unreachable!("fixture has no saved values")
+        }
+        fn remove_saved_values(&self, _: &str) -> Result<(), String> {
             unreachable!("fixture has no saved values")
         }
         fn valid_folder(&self, name: &str) -> bool {

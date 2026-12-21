@@ -12,8 +12,8 @@
 //! Ordering of one uninstall: gate → install recovery → graph + plan (refusals
 //! return synchronously, no job) → catalog job → stop runtime activity of the
 //! closure → journaled directory moves + records commit → post-commit runtime
-//! notification → data removal for exactly the packages the user chose
-//! (`data`). No lock is held across awaits, filesystem work or runtime
+//! notification → removal of exactly the data and saved settings the user
+//! chose (`data`). No lock is held across awaits, filesystem work or runtime
 //! callbacks.
 mod data;
 mod graph;
@@ -23,7 +23,9 @@ mod service;
 #[cfg(test)]
 mod tests;
 
-pub use data::{DataTarget, RemovalPreview, StoredData, StoredPath};
+pub use data::{
+    DataTarget, LeftoverRemoval, RemovalPreview, StoredData, StoredPath, StoredSettings,
+};
 pub use graph::{GraphEdge, InstalledGraph, InstalledNode};
 pub use remove::{Dependent, DroppedOptional, Removal, RemovalPlan, RemovalReason, plan_removal};
 pub use service::{RemovalRuntime, UninstallRequest, UninstallService};
@@ -44,13 +46,13 @@ pub enum UninstallError {
     Graph(String),
     #[error("runtime activity could not be stopped: {0}")]
     Stop(String),
-    #[error("package removed, but some data could not be deleted: {0}")]
+    #[error("package removed, but not everything you selected could be deleted: {0}")]
     Data(String),
     #[error("{0} is not removed by this uninstall; review it again")]
     DataNotRemoved(String),
-    #[error("{0} has no leftover plugin data")]
+    #[error("{0} left nothing behind that could be deleted")]
     NoLeftoverData(String),
-    #[error("the data could not be deleted: {0}")]
+    #[error("not everything you selected could be deleted: {0}")]
     LeftoverData(String),
     #[error(transparent)]
     Plan(#[from] PlanError),

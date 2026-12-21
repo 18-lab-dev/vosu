@@ -192,8 +192,20 @@ impl OverlayComposition for Overlay {
             .collect())
     }
 
-    fn values_path(&self, id: &str) -> PathBuf {
-        self.root.counters.settings_store().values_path(id)
+    fn saved_value_files(&self, id: &str) -> Result<Vec<PathBuf>, String> {
+        self.root
+            .counters
+            .settings_store()
+            .saved_value_files(id)
+            .map_err(|error| error.to_string())
+    }
+
+    fn remove_saved_values(&self, id: &str) -> Result<(), String> {
+        self.root
+            .counters
+            .settings_store()
+            .remove_saved_values(id)
+            .map_err(|error| error.to_string())
     }
 
     fn valid_folder(&self, name: &str) -> bool {

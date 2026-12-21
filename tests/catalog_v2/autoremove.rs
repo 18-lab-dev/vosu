@@ -61,6 +61,14 @@ impl RemovalRuntime for Lifecycle {
         let path = self.data.join(id);
         Box::pin(async move { std::fs::remove_dir_all(path).map_err(|e| e.kind().to_string()) })
     }
+    fn remove_settings<'a>(
+        &'a self,
+        _: InstalledKind,
+        id: &'a str,
+    ) -> HandoffFuture<'a, Result<(), String>> {
+        self.events.lock().unwrap().push(format!("settings {id}"));
+        Box::pin(async { Ok(()) })
+    }
     fn stored_data(&self, _: Vec<DataTarget>) -> HandoffFuture<'_, Vec<StoredData>> {
         Box::pin(async { Vec::new() })
     }
@@ -229,6 +237,7 @@ impl Fixture {
                 })
                 .into_iter()
                 .collect(),
+            remove_settings: Vec::new(),
         }
     }
     async fn uninstall(&self, id: &str, remove_data: bool) -> Result<CatalogJob, UninstallError> {

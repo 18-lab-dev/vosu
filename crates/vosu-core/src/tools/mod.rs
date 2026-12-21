@@ -599,6 +599,19 @@ impl ToolRegistry {
         .await
         .map_err(io::Error::other)?
     }
+    /// The removed tool's saved settings, if it has any.
+    pub(crate) fn installed_settings_file(&self, id: &str) -> Option<PathBuf> {
+        let path = self.tool_settings(id);
+        (crate::server::ids::valid_id(id) && path.is_file()).then_some(path)
+    }
+    /// U0 removal of a removed tool's saved settings (user choice only).
+    pub async fn remove_installed_settings(&self, id: &str) -> io::Result<()> {
+        let _gate = self.gate.lock().await;
+        match self.installed_settings_file(id) {
+            Some(path) => tokio::fs::remove_file(path).await,
+            None => Ok(()),
+        }
+    }
     async fn rescan(self: &Arc<Self>) {
         let _gate = self.gate.lock().await;
         if let Err(error) = self.recover_replacement() {

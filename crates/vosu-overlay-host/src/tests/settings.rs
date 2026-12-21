@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn removing_saved_values_covers_every_profile_of_one_overlay_only() {
+    let (root, service, _) = fixture();
+    let store = service.settings();
+    for name in ["counter", "other"] {
+        let folder = root.path().join("static").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("settings.json"),
+            serde_json::to_vec(&all_settings()).unwrap(),
+        )
+        .unwrap();
+    }
+    assert!(store.saved_value_files("counter").unwrap().is_empty());
+    store.manage_profile("create", "stream", None).unwrap();
+    for name in [
+        "counter".to_owned(),
+        qualified_counter("counter", "stream"),
+        "other".to_owned(),
+    ] {
+        let input = SettingInput {
+            unique_id: "text".into(),
+            value: json!("secret"),
+        };
+        store.save_user_values(&name, &[input]).unwrap();
+    }
+    let older = store.settings_root().join("counter.values.json");
+    std::fs::write(&older, r#"{"text":"secret"}"#).unwrap();
+    let files = store.saved_value_files("counter").unwrap();
+    assert_eq!(files.len(), 3, "{files:?}");
+    assert!(files.contains(&older) && files.contains(&store.values_path("counter")));
+    store.remove_saved_values("counter").unwrap();
+    assert!(files.iter().all(|path| !path.exists()));
+    assert_eq!(store.saved_value_files("other").unwrap().len(), 1);
+    assert!(store.remove_saved_values("../other").is_err());
+}
+
+#[test]
 fn profile_values_are_isolated_and_default_keeps_legacy_storage() {
     let (root, service, _) = fixture();
     let folder = root.path().join("static/counter");

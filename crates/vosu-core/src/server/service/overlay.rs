@@ -32,8 +32,11 @@ pub trait OverlayComposition: Send + Sync {
     fn discover_import(&self, id: &str) -> Result<(), String>;
     /// The installed overlays the diagnostics report lists.
     fn report_counters(&self) -> Result<Vec<crate::report::ReportCounter>, String>;
-    /// Where the host keeps `id`'s user values (catalog removal).
-    fn values_path(&self, id: &str) -> PathBuf;
+    /// The files that hold `id`'s saved values, in every settings profile
+    /// (catalog removal). Blocking.
+    fn saved_value_files(&self, id: &str) -> Result<Vec<PathBuf>, String>;
+    /// Deletes exactly those files. Blocking.
+    fn remove_saved_values(&self, id: &str) -> Result<(), String>;
     /// Whether `name` is one overlay folder component the host accepts.
     fn valid_folder(&self, name: &str) -> bool;
     /// The overlay folder a socket's decoded `l=` query names, if any.
