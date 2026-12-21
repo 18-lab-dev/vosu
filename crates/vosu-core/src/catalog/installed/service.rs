@@ -2,7 +2,10 @@
 //! holds P0's shared catalog operation gate, so uninstall, promotion, plan
 //! confirmation and installation are serialized, and must share the same
 //! `InstalledStore` as I0's `InstallExecutor`.
-use super::{InstalledGraph, RemovalPlan, UninstallError, origin, plan_removal};
+use super::{
+    DataTarget, InstalledGraph, RemovalPlan, RemovalPreview, StoredData, UninstallError, origin,
+    plan_removal,
+};
 use crate::catalog::{
     install::{Faults, HandoffFuture, InstalledKind, InstalledStore, commit_removal, recover},
     plans::{CatalogOperation, ConfirmResponse, PlanRegistry},
@@ -27,22 +30,28 @@ pub trait RemovalRuntime: Send + Sync {
     }
     /// After the durable commit: forget the removed packages, rescan web hosts.
     fn removed<'a>(&'a self, plan: &'a RemovalPlan) -> HandoffFuture<'a, ()>;
-    /// Only for the explicit target, only when the user chose `remove_data`.
-    /// Never called for autoremoved dependencies, whose data/settings stay.
+    /// Only for packages the user chose in this exact request.
     fn remove_data<'a>(
         &'a self,
         kind: InstalledKind,
         id: &'a str,
     ) -> HandoffFuture<'a, Result<(), String>>;
+    /// What `remove_data` would delete for each target that has any data.
+    fn stored_data(&self, targets: Vec<DataTarget>) -> HandoffFuture<'_, Vec<StoredData>>;
+    /// Ids that have a plugin data folder but no plugin: not bundled, not
+    /// installed, not a local or development package.
+    fn leftover_plugins(&self) -> HandoffFuture<'_, Vec<String>>;
 }
 
-/// Exact installed identity plus the user's explicit data choice.
+/// Exact installed identity plus the user's explicit data choices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UninstallRequest {
     pub kind: InstalledKind,
     pub id: String,
     pub source: SourceIdentity,
-    pub remove_data: bool,
+    /// Packages of the removal closure whose data is deleted too. Every other
+    /// removed package keeps its data.
+    pub remove_data: Vec<DataTarget>,
 }
 
 struct Shared {
@@ -78,14 +87,68 @@ impl UninstallService {
             runtime: handle,
         }
     }
-    /// Advisory read-only review of the closure and refusals: no gate, no
-    /// recovery and no job. `start` recomputes it under the gate.
-    pub async fn preview(&self, request: &UninstallRequest) -> Result<RemovalPlan, UninstallError> {
+    /// Advisory read-only review of the closure, its stored data and
+    /// refusals: no gate, no recovery and no job. `start` recomputes the
+    /// closure under the gate.
+    pub async fn preview(
+        &self,
+        request: &UninstallRequest,
+    ) -> Result<RemovalPreview, UninstallError> {
         let shared = Arc::clone(&self.shared);
         let request = request.clone();
-        tokio::task::spawn_blocking(move || compute(&shared, &request))
+        let plan = tokio::task::spawn_blocking(move || compute(&shared, &request))
             .await
-            .map_err(|_| UninstallError::Worker)?
+            .map_err(|_| UninstallError::Worker)??;
+        let targets = plan
+            .removals
+            .iter()
+            .map(|removal| DataTarget {
+                kind: removal.kind,
+                id: removal.id.clone(),
+            })
+            .collect();
+        let data = self.shared.runtime.stored_data(targets).await;
+        Ok(RemovalPreview { plan, data })
+    }
+    /// Data folders of plugins that are no longer present.
+    pub async fn leftover_data(&self) -> Vec<StoredData> {
+        let targets = self
+            .shared
+            .runtime
+            .leftover_plugins()
+            .await
+            .into_iter()
+            .map(|id| DataTarget {
+                kind: InstalledKind::Plugin,
+                id,
+            })
+            .collect();
+        self.shared.runtime.stored_data(targets).await
+    }
+    /// Delete one removed plugin's data as a catalog job. The gate keeps an
+    /// install from bringing the plugin back while its folder goes away.
+    pub async fn remove_leftover_data(
+        &self,
+        registry: &PlanRegistry,
+        id: String,
+    ) -> Result<ConfirmResponse, UninstallError> {
+        if self.shared.cancel.is_cancelled() {
+            return Err(UninstallError::Shutdown);
+        }
+        let operation = registry.begin_operation()?;
+        if !self.shared.runtime.leftover_plugins().await.contains(&id) {
+            return Err(UninstallError::NoLeftoverData(id));
+        }
+        let response = operation.track_job("removing data")?;
+        let shared = Arc::clone(&self.shared);
+        *self.worker.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(self.runtime.spawn(async move {
+                let result = shared.runtime.remove_data(InstalledKind::Plugin, &id).await;
+                operation.finish(
+                    result.map_err(|error| UninstallError::LeftoverData(error).to_string()),
+                );
+            }));
+        Ok(response)
     }
     /// Admit one uninstall under the shared gate, recover any interrupted
     /// journal, rebuild the graph and plan the closure. Refusals (unknown,
@@ -113,6 +176,14 @@ impl UninstallService {
         .await
         .map_err(|_| UninstallError::Worker)?;
         let plan = plan?;
+        if let Some(kept) = request.remove_data.iter().find(|target| {
+            !plan
+                .removals
+                .iter()
+                .any(|removal| removal.kind == target.kind && removal.id == target.id)
+        }) {
+            return Err(UninstallError::DataNotRemoved(kept.id.clone()));
+        }
         let response = operation.track_job("stopping")?;
         let shared = Arc::clone(&self.shared);
         *self.worker.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -237,13 +308,17 @@ async fn execute(
         return Err(error);
     }
     shared.runtime.removed(plan).await;
-    if request.remove_data {
-        operation.progress("removing data", &request.id);
-        shared
-            .runtime
-            .remove_data(request.kind, &request.id)
-            .await
-            .map_err(UninstallError::Data)?;
+    // One failure must not hide the others or stop them.
+    let mut failures = Vec::new();
+    for target in &request.remove_data {
+        operation.progress("removing data", &target.id);
+        if let Err(error) = shared.runtime.remove_data(target.kind, &target.id).await {
+            failures.push(format!("{}: {error}", target.id));
+        }
     }
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(UninstallError::Data(failures.join("; ")))
+    }
 }

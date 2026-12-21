@@ -40,6 +40,11 @@ All notable user-visible changes to vosu are documented here. Older sections are
 - Updating a tool or its provider plugin after a breaking change now updates
   both in one reviewed plan. Before, each update was refused because of the
   other's installed version, and only uninstalling helped.
+- Uninstalling lists the stored data of every package it removes, with folder
+  and size, and lets you choose which to delete. Before, removing a tool "with
+  data" silently left its plugin's data behind. **Plugins** also lists data
+  that already removed plugins left, so you can delete it. Nothing is deleted
+  unless you select it.
 - Stable upgrades can review official 1.x replacements from the migration
   banner. Check the catalogs, then review and confirm the usual install plan.
   Supported legacy data and settings transfer before the new plugin starts;

@@ -348,6 +348,7 @@ pub struct CatalogComposition {
     uninstall: Option<Arc<UninstallService>>,
     builtins: Arc<BuiltinProviders>,
     restart: Arc<removal::RestartRequired>,
+    removal: Arc<removal::RootRemoval>,
     cancel: CancellationToken,
 }
 impl CatalogComposition {
@@ -444,13 +445,14 @@ impl CatalogComposition {
             runtime: OnceLock::new(),
             restart: Arc::clone(&restart),
             suspended: parking_lot::Mutex::default(),
+            known: OnceLock::new(),
         });
         let _ = removal.runtime.set(Arc::downgrade(&runtime));
         let uninstall = runtime.installed().map(|store| {
             Arc::new(UninstallService::new(
                 Arc::clone(store),
                 Arc::clone(&builtins),
-                removal,
+                Arc::clone(&removal) as _,
                 Handle::current(),
             ))
         });
@@ -460,6 +462,7 @@ impl CatalogComposition {
             uninstall,
             builtins,
             restart,
+            removal,
             cancel: CancellationToken::new(),
         })
     }
@@ -505,6 +508,11 @@ impl CatalogComposition {
     /// Bind the overlay host after catalog recovery, before routes activate.
     pub fn attach_overlay(&self, overlay: Arc<dyn OverlayComposition>) {
         let _ = self.handoff.overlay.set(overlay);
+    }
+
+    /// Which plugins exist, so that only removed plugins' data is leftover.
+    pub(super) fn attach_known_plugins(&self, known: removal::KnownPlugins) {
+        let _ = self.removal.known.set(known);
     }
 
     /// Core service handles for H0's routes.

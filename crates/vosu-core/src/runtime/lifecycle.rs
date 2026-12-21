@@ -409,6 +409,12 @@ impl ProductionRuntime {
         let source = management.dependency_source();
         tools.set_dependency_source(Arc::clone(&source));
         let _ = dependency_source.set(source);
+        if let Some(catalog) = self.catalog.get_mut() {
+            let owner = Arc::downgrade(&management);
+            catalog.attach_known_plugins(Arc::new(move || {
+                owner.upgrade().map(|management| management.known_ids())
+            }));
+        }
         let imports = super::imports::Imports {
             overlay: Arc::clone(&overlay),
             tools: tools.clone(),

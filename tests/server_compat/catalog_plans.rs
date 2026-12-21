@@ -192,7 +192,7 @@ async fn uninstall_preview_start_and_promote_share_the_operation_gate() {
     assert_eq!(
         preview,
         json!({"removals":[{"kind":"tool","id":"skill-tracker","version":"1.0.0",
-            "source":USER,"reason":"explicit"}],"dropped_optional":[]})
+            "source":USER,"reason":"explicit"}],"dropped_optional":[],"data":[]})
     );
     // `remove_data` is an explicit choice.
     assert_eq!(
@@ -203,7 +203,13 @@ async fn uninstall_preview_start_and_promote_share_the_operation_gate() {
         StatusCode::BAD_REQUEST
     );
     let mut request = target.clone();
-    request["remove_data"] = json!(false);
+    // Data of a package this uninstall keeps is refused with no job.
+    request["remove_data"] = json!([{"kind":"plugin","id":"acme.other"}]);
+    let (status, body) = fixture
+        .dashboard(Method::POST, "/api/catalog/uninstall", request.clone())
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    request["remove_data"] = json!([]);
     let job = fixture
         .json(Method::POST, "/api/catalog/uninstall", request)
         .await;

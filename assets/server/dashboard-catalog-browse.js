@@ -4,7 +4,7 @@
 // through a reviewed plan (dashboard-catalog-flow.js); nothing here installs
 // directly.
 import { button, cardBanner, cardIcon, catalogArt, image, node, sourceFailures } from './dashboard-catalog.js';
-import { installFlow, promote, reviewPlan, uninstallFlow } from './dashboard-catalog-flow.js';
+import { deleteLeftoverData, installFlow, promote, reviewPlan, storedPaths, uninstallFlow } from './dashboard-catalog-flow.js';
 
 const KIND_LABELS = { tool: 'Tool', plugin: 'Plugin', overlay: 'Overlay' };
 
@@ -145,6 +145,19 @@ export function mountCatalogBrowser({
   if (includeOffers) sections.push(offers);
   sections.push(available);
   if (includeInstalled) sections.push(installed);
+
+  // Data that removed plugins left behind, on the Plugins page.
+  const leftoverTitle = node('h2', 'Data of removed plugins'); leftoverTitle.id = 'catalog-leftover-title';
+  const leftoverCount = node('span', '', 'catalog-installed__count');
+  const leftoverSummary = node('summary');
+  leftoverSummary.append(leftoverTitle, leftoverCount);
+  const leftoverList = node('ul', undefined, 'catalog-installed__list');
+  const leftover = node('details', undefined, 'catalog-installed');
+  leftover.id = 'catalog-leftover';
+  leftover.hidden = true;
+  leftover.setAttribute('aria-labelledby', 'catalog-leftover-title');
+  leftover.append(leftoverSummary, leftoverList);
+  if (kind === 'plugin') sections.push(leftover);
   anchor.after(...sections);
   const grid = rovingGrid(cards, '.tool-card');
 
@@ -219,6 +232,24 @@ export function mountCatalogBrowser({
       return item;
     }));
   }
+  async function loadLeftovers() {
+    let list = [];
+    try { list = (await requestJson('/api/catalog/leftover-data')).data ?? []; } catch (_error) { /* a disabled catalog is named elsewhere */ }
+    leftover.hidden = !list.length;
+    leftoverCount.textContent = String(list.length);
+    leftoverList.replaceChildren(...list.map((data) => {
+      const item = node('li', undefined, 'catalog-installed__item');
+      item.dataset.leftover = data.id;
+      const label = node('p');
+      label.append(node('strong', data.id));
+      const controls = node('div', undefined, 'tool-card__actions');
+      controls.append(button('Delete data…', () => deleteLeftoverData({ data, ...context }), {
+        className: 'button button-danger', describe: `Delete the data of ${data.id}`,
+      }));
+      item.append(label, storedPaths(data), controls);
+      return item;
+    }));
+  }
   async function loadInstalled() {
     try { records = (await requestJson('/api/catalog/installed')).packages ?? []; } catch (_error) { records = []; }
     renderInstalled();
@@ -238,6 +269,7 @@ export function mountCatalogBrowser({
     await Promise.all([
       includeInstalled ? loadInstalled() : Promise.resolve(),
       includeOffers ? loadOffers() : Promise.resolve(),
+      kind === 'plugin' ? loadLeftovers() : Promise.resolve(),
     ]);
   }
   window.addEventListener('vosu:catalog-changed', () => load(false));

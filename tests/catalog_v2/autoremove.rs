@@ -15,7 +15,8 @@ use vosu_core::catalog::{
         HandoffFuture, InstallExecutor, InstallLayout, InstalledFor, InstalledKind, InstalledStore,
     },
     installed::{
-        Dependent, RemovalPlan, RemovalRuntime, UninstallError, UninstallRequest, UninstallService,
+        DataTarget, Dependent, RemovalPlan, RemovalRuntime, StoredData, UninstallError,
+        UninstallRequest, UninstallService,
     },
     plans::{self, CatalogJob, PlanRegistry},
     resolver::{BuiltinProviders, Candidate, Installed, Request, Snapshot},
@@ -59,6 +60,12 @@ impl RemovalRuntime for Lifecycle {
         self.events.lock().unwrap().push(format!("data {id}"));
         let path = self.data.join(id);
         Box::pin(async move { std::fs::remove_dir_all(path).map_err(|e| e.kind().to_string()) })
+    }
+    fn stored_data(&self, _: Vec<DataTarget>) -> HandoffFuture<'_, Vec<StoredData>> {
+        Box::pin(async { Vec::new() })
+    }
+    fn leftover_plugins(&self) -> HandoffFuture<'_, Vec<String>> {
+        Box::pin(async { Vec::new() })
     }
 }
 
@@ -215,7 +222,13 @@ impl Fixture {
             kind: InstalledKind::Plugin,
             id: id.into(),
             source: self.official.identity.clone(),
-            remove_data,
+            remove_data: remove_data
+                .then(|| DataTarget {
+                    kind: InstalledKind::Plugin,
+                    id: id.into(),
+                })
+                .into_iter()
+                .collect(),
         }
     }
     async fn uninstall(&self, id: &str, remove_data: bool) -> Result<CatalogJob, UninstallError> {
@@ -406,7 +419,7 @@ async fn updating_either_half_of_a_breaking_pair_installs_both_and_keeps_their_o
 }
 
 #[tokio::test]
-async fn autoremove_never_deletes_data_or_settings() {
+async fn autoremove_never_deletes_data_the_user_did_not_choose() {
     let fixture = Fixture::new();
     let base = published(&fixture, "acme.base", json!([]));
     let app = published(
@@ -415,8 +428,8 @@ async fn autoremove_never_deletes_data_or_settings() {
         json!([{"id":"field:acme.base","version":"^1"}]),
     );
     fixture.install(&[&app, &base], "acme.app").await;
-    // Even when the user removes the target's data, the autoremoved
-    // dependency keeps its data/settings.
+    // Choosing the target's data says nothing about the autoremoved
+    // dependency's.
     let job = fixture.uninstall("acme.app", true).await.unwrap();
     assert_eq!((job.status.as_str(), job.error), ("completed", None));
     assert!(fixture.ids().is_empty());

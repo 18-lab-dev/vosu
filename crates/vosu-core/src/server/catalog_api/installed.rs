@@ -3,7 +3,7 @@
 use super::*;
 use crate::catalog::{
     install::{InstalledKind, LoadStatus},
-    installed::UninstallRequest,
+    installed::{DataTarget, UninstallRequest},
     sources::SourceIdentity,
 };
 use serde::Deserialize;
@@ -22,8 +22,14 @@ struct UninstallBody {
     kind: InstalledKind,
     id: String,
     source: SourceIdentity,
-    /// Required: the user explicitly keeps or removes the target's data.
-    remove_data: bool,
+    /// Required: exactly the packages whose data the user chose to delete,
+    /// empty to keep everything.
+    remove_data: Vec<DataTarget>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LeftoverBody {
+    id: String,
 }
 
 fn uninstaller(inner: &Inner) -> Result<&Arc<UninstallService>, ApiError> {
@@ -105,8 +111,9 @@ pub(super) fn list(inner: &Inner) -> ApiResult {
 }
 
 /// Advisory closure review (no gate, no job): explicit target plus every
-/// dependency-only plugin it leaves unreferenced, dropped optional grants,
-/// or a 409 naming the dependents that still require it.
+/// dependency-only plugin it leaves unreferenced, the stored data of each,
+/// dropped optional grants, or a 409 naming the dependents that still
+/// require it.
 pub(super) async fn preview(inner: &Inner, body: &[u8]) -> ApiResult {
     let Target { kind, id, source } = parse(body)?;
     let plan = uninstaller(inner)?
@@ -114,7 +121,7 @@ pub(super) async fn preview(inner: &Inner, body: &[u8]) -> ApiResult {
             kind,
             id,
             source,
-            remove_data: false,
+            remove_data: Vec::new(),
         })
         .await?;
     Ok(json(StatusCode::OK, &plan))
@@ -138,6 +145,21 @@ pub(super) async fn uninstall(inner: &Inner, body: &[u8]) -> ApiResult {
                 remove_data,
             },
         )
+        .await?;
+    Ok(json(StatusCode::OK, &response))
+}
+
+/// `GET /api/catalog/leftover-data`: data folders of removed plugins.
+pub(super) async fn leftover_data(inner: &Inner) -> ApiResult {
+    let data = uninstaller(inner)?.leftover_data().await;
+    Ok(json(StatusCode::OK, &json!({"data": data})))
+}
+
+/// Deletes the one named plugin's leftover data as a catalog job.
+pub(super) async fn remove_leftover_data(inner: &Inner, body: &[u8]) -> ApiResult {
+    let LeftoverBody { id } = parse(body)?;
+    let response = uninstaller(inner)?
+        .remove_leftover_data(inner.runtime().plans(), id)
         .await?;
     Ok(json(StatusCode::OK, &response))
 }

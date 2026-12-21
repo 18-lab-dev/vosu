@@ -1019,8 +1019,10 @@ errors are fixed redacted diagnostics `{"error"}`.
 | `POST /api/catalog/plans/<plan_id>/confirm` `{"approve":[…]}` | `{"job_id"}`; P0 status codes |
 | `GET /api/catalog/jobs/<job_id>` | The catalog `{id,status,phase,tool,error}` envelope |
 | `GET /api/catalog/installed` | Installed records (kind, id, version, exact source, `installed_for`, runtime, approval presence) |
-| `POST /api/catalog/uninstall/preview` `{"kind","id","source"}` | The U0 removal closure, or `409` with `detail.dependents` |
-| `POST /api/catalog/uninstall` `{"kind","id","source","remove_data"}` | `{"job_id"}` |
+| `POST /api/catalog/uninstall/preview` `{"kind","id","source"}` | The U0 removal closure and the stored `data` of each package in it, or `409` with `detail.dependents` |
+| `POST /api/catalog/uninstall` `{"kind","id","source","remove_data":[{"kind","id"}]}` | `{"job_id"}`; `409` when `remove_data` names a package this uninstall keeps |
+| `GET /api/catalog/leftover-data` | `{"data":[…]}`: stored data of plugins that are no longer present |
+| `POST /api/catalog/leftover-data/remove` `{"id"}` | `{"job_id"}`; `404` when that plugin has no leftover data |
 | `POST /api/catalog/promote` `{"kind","id","source"}` | `{"promoted"}` |
 | `GET /api/catalog/offers`, `POST /api/catalog/offers/<offer_id>/accept` | G0 offers; a requested-reason plan |
 | `GET /api/catalog/art?url=` | Listed art only, inert sandboxed document |
@@ -1040,7 +1042,8 @@ Tool processes are stopped; a loaded plugin keeps running, its package
 directory is removed (on Windows a library the OS holds open makes the move
 fail and the whole removal roll back), and it is reported in
 `restart_required` until the daemon restarts. Data removal is refused for a
-plugin that is still loaded. Plugin settings stored in
+plugin that is still loaded; the preview marks that data `in_use`, and it can
+be deleted as leftover data after the restart. Plugin settings stored in
 `<config>/plugins/settings.json` are not removed on uninstall (core's
 `PluginSettingsStore` owns per-plugin settings since M7, and M8-L2 migrated
 the legacy plugin keys out of `vosu.toml`).
@@ -1381,11 +1384,23 @@ optional grants. It then moves each package directory to a same-root backup
 through the install journal and publishes the records without those packages
 as the single commit point. A failure or crash before that point restores
 every directory; after it, recovery removes the backups. Only package
-directories are journaled. Data and settings are removed only for the explicit
-target, and only when the request sets `remove_data`. A file the operating
-system still holds open, such as a loaded DLL on Windows, can make a move fail;
-the whole removal then rolls back. Promoting an explicitly requested installed
-dependency publishes only its `installed_for` record, with a new generation.
+directories are journaled.
+
+**Data removal.** Uninstalling never deletes data by itself. The preview lists
+`data` for every package in the closure that has any:
+`{"kind","id","paths":[{"path","bytes"}],"in_use"}`, with every file or folder
+that would go and its size (`null` when it could not be measured). The request
+then names, in `remove_data`, exactly the packages whose data the user chose;
+all other packages keep theirs. The dashboard shows one unchecked choice per
+package. A failed deletion is reported after the others have run. Data that was
+kept can be deleted later: leftover data is a `<data>/plugins/<id>` folder
+whose id belongs to no bundled, installed, local or development plugin in any
+state. Saved plugin settings are never removed here.
+
+A file the operating system still holds open, such as a loaded DLL on Windows,
+can make a move fail; the whole removal then rolls back. Promoting an
+explicitly requested installed dependency publishes only its `installed_for`
+record, with a new generation.
 
 ### Game detection
 

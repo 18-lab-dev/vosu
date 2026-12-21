@@ -2257,7 +2257,7 @@ Frozen dashboard-listener route inventory (no prefix/wrong-method fallback):
 | `POST /api/catalog/install` | `{"id","kind","source"}` or `{"migration_intent"}` → complete immutable plan, never immediate job. |
 | `POST /api/catalog/plans/<plan_id>/confirm` | `{"approve":[ids...]}` → `{"job_id"}` only after exact recheck/consume. |
 | `GET /api/catalog/jobs/<job_id>` | Existing catalog-job polling object; not `/api/v1/jobs`, never action authority. |
-| `POST /api/catalog/uninstall` | Exact installed `id/kind/source` plus explicit `remove_data` choice → catalog job; refuse named required dependents, preserve dependency-only data. |
+| `POST /api/catalog/uninstall` | Exact installed `id/kind/source` plus the explicit `remove_data` package list → catalog job; refuse named required dependents, preserve all data that was not chosen. |
 | `GET /api/catalog/art?url=...` | Existing listed-art proxy confinement/CSP/nosniff; credential-free/public-only even for private source. |
 
 Each `<source>` is one fully percent-encoded exact identity, decoded once.

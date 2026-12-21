@@ -246,7 +246,44 @@ function dependentsList(error) {
   return list;
 }
 
-// Preview, then one explicit keep/remove-data choice, then the job.
+function sizeText(bytes) {
+  if (bytes === null || bytes === undefined) return 'size unknown';
+  if (bytes < 1000) return `${bytes} B`;
+  const units = ['kB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1000;
+  let unit = 0;
+  while (value >= 999.5 && unit < units.length - 1) { value /= 1000; unit += 1; }
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+
+// The exact files and folders that deleting one package's data removes.
+export function storedPaths(data) {
+  const list = node('ul', undefined, 'catalog-data__paths');
+  for (const entry of data.paths) {
+    const item = node('li');
+    item.append(node('code', entry.path), ` · ${sizeText(entry.bytes)}`);
+    list.append(item);
+  }
+  return list;
+}
+
+// Off unless the user turns it on: data is only deleted by choice.
+function dataChoice(data, label, choices) {
+  const choice = node('label', undefined, 'catalog-plan__approve');
+  const check = node('input'); check.type = 'checkbox';
+  check.dataset.removeData = data.id;
+  check.disabled = data.in_use;
+  choice.append(check, ` Also delete the data of ${label}`);
+  choices.push({ check, target: { kind: data.kind, id: data.id } });
+  const box = node('div', undefined, 'catalog-data');
+  box.append(choice, storedPaths(data));
+  if (data.in_use) {
+    box.append(node('p', 'Running code still uses this data. After vosu restarts, you can delete it on the Plugins page.', 'field-help'));
+  }
+  return box;
+}
+
+// Preview, then one explicit data choice per removed package, then the job.
 export async function uninstallFlow({ target, name, requestJson, notify, errorText }) {
   const label = name || target.name || target.id;
   const request = { kind: target.kind, id: target.id, source: target.source };
@@ -266,27 +303,39 @@ export async function uninstallFlow({ target, name, requestJson, notify, errorTe
     cancel.textContent = 'Close'; cancel.focus();
     return null;
   }
+  const choices = [];
   const list = node('ul', undefined, 'catalog-plan__adds');
   for (const removal of preview.removals ?? []) {
     const item = node('li', undefined, 'catalog-plan__add');
     item.dataset.removal = removal.id;
-    item.append(...packageHeading(removal), ` ${removal.kind} v${removal.version} `,
+    const head = node('p', undefined, 'catalog-plan__head');
+    head.append(...packageHeading(removal), ` ${removal.kind} v${removal.version} `,
       node('span', removal.reason === 'explicit' ? 'Selected' : 'No longer needed', 'badge'));
-    if (removal.fixture) item.append(' ', node('span', 'Official fixture', 'badge'));
+    if (removal.fixture) head.append(' ', node('span', 'Official fixture', 'badge'));
+    item.append(head);
+    const data = (preview.data ?? []).find((entry) => entry.kind === removal.kind && entry.id === removal.id);
+    if (data) item.append(dataChoice(data, removal.name || removal.id, choices));
     list.append(item);
   }
   const autoremoved = (preview.removals ?? []).filter((removal) => removal.reason !== 'explicit').length;
   body.append(node('p', autoremoved
-    ? `Also removes ${autoremoved} dependency ${autoremoved === 1 ? 'plugin' : 'plugins'} nothing else needs. Their data and settings stay.`
+    ? `Also removes ${autoremoved} dependency ${autoremoved === 1 ? 'plugin' : 'plugins'} nothing else needs.`
     : 'Nothing else depends on it.'), list);
+  if (choices.length) {
+    body.append(node('p', 'Data you do not select stays on this computer. Saved settings always stay.', 'field-help'));
+  }
   for (const dropped of preview.dropped_optional ?? []) {
     body.append(node('p', `${dropped.consumer} loses its optional ${dropped.capability} from ${dropped.provider}.`, 'field-help'));
   }
   const progress = node('p', '', 'field-help');
   progress.setAttribute('role', 'status');
   body.append(progress);
-  const run = async (removeData) => {
-    for (const control of body.querySelectorAll('button')) control.disabled = true;
+  const selected = () => choices.filter(({ check }) => check.checked).map(({ target: chosen }) => chosen);
+  const controls = () => [...body.querySelectorAll('button, input')].filter((control) => !control.disabled);
+  const run = async () => {
+    const removeData = selected();
+    const paused = controls();
+    for (const control of paused) control.disabled = true;
     try {
       const response = await requestJson('/api/catalog/uninstall', { method: 'POST', body: JSON.stringify({ ...request, remove_data: removeData }) });
       const job = await pollJob(requestJson, response.job_id, (state) => { progress.textContent = `${state.phase}…`; });
@@ -297,14 +346,44 @@ export async function uninstallFlow({ target, name, requestJson, notify, errorTe
       progress.textContent = `Not uninstalled: ${errorText(error)}`;
       const deps = dependentsList(error);
       if (deps) progress.after(deps);
-      for (const control of body.querySelectorAll('button')) control.disabled = false;
+      for (const control of paused) control.disabled = false;
     } finally { changed(); }
   };
-  body.append(actions(cancel,
-    button('Uninstall, keep data', () => run(false), { className: 'button button-danger' }),
-    button('Uninstall, remove data', () => run(true), { className: 'button button-danger button-danger--solid' })));
+  const uninstall = button('Uninstall', run, { className: 'button button-danger' });
+  const sync = () => {
+    const deletes = selected().length > 0;
+    uninstall.textContent = !choices.length ? 'Uninstall' : deletes ? 'Uninstall and delete selected data' : 'Uninstall, keep data';
+    uninstall.classList.toggle('button-danger--solid', deletes);
+  };
+  for (const { check } of choices) check.addEventListener('change', sync);
+  sync();
+  body.append(actions(cancel, uninstall));
   cancel.focus();
   return preview;
+}
+
+// One removed plugin's leftover data: names the folder, then deletes it.
+export function deleteLeftoverData({ data, requestJson, notify, errorText }) {
+  const { dialog, body } = createActionDialog(`Delete the data of ${data.id}?`, { dismiss: 'explicit' });
+  dialog.classList.add('catalog-dialog', 'catalog-leftover');
+  const progress = node('p', '', 'field-help');
+  progress.setAttribute('role', 'status');
+  const cancel = button('Cancel', () => dialog.close());
+  const remove = button('Delete data', async () => {
+    cancel.disabled = true; remove.disabled = true;
+    try {
+      const response = await requestJson('/api/catalog/leftover-data/remove', { method: 'POST', body: JSON.stringify({ id: data.id }) });
+      const job = await pollJob(requestJson, response.job_id, (state) => { progress.textContent = `${state.phase}…`; });
+      if (job.status !== 'completed') throw new Error(job.error || 'the data was not deleted');
+      notify(`The data of ${data.id} was deleted.`, 'success');
+      dialog.close();
+    } catch (error) {
+      progress.textContent = `Not deleted: ${errorText(error)}`;
+      cancel.disabled = false; remove.disabled = false;
+    } finally { changed(); }
+  }, { className: 'button button-danger button-danger--solid' });
+  body.append(node('p', 'This plugin is no longer installed. Deleting its data cannot be undone:'), storedPaths(data), progress, actions(cancel, remove));
+  cancel.focus();
 }
 
 // Records-only: an installed dependency becomes explicitly requested.

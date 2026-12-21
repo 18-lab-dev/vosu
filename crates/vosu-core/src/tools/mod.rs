@@ -577,12 +577,16 @@ impl ToolRegistry {
         }
         self.publish();
     }
-    /// U0 removal of the explicit target's durable data (user choice only).
+    /// What [`Self::remove_installed_data`] deletes.
+    pub(crate) fn installed_data_paths(&self, id: &str) -> [PathBuf; 2] {
+        [self.tool_data(id), self.cache.join(id)]
+    }
+    /// U0 removal of a removed tool's durable data (user choice only).
     pub async fn remove_installed_data(&self, id: &str) -> io::Result<()> {
         if !crate::server::ids::valid_id(id) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let paths = [self.tool_data(id), self.cache.join(id)];
+        let paths = self.installed_data_paths(id);
         tokio::task::spawn_blocking(move || {
             for path in paths {
                 match fs::remove_dir_all(&path) {

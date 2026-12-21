@@ -197,6 +197,30 @@ impl RemovalRuntime for Recorder {
         let data = self.data.lock().unwrap().clone().unwrap().join(id);
         Box::pin(async move { std::fs::remove_dir_all(data).map_err(|e| e.kind().to_string()) })
     }
+    fn stored_data(&self, targets: Vec<DataTarget>) -> HandoffFuture<'_, Vec<StoredData>> {
+        let data = self.data.lock().unwrap().clone().unwrap();
+        let stored = targets
+            .into_iter()
+            .filter_map(|target| {
+                Some(StoredData {
+                    paths: vec![StoredPath::read(&data.join(&target.id))?],
+                    target,
+                    in_use: false,
+                })
+            })
+            .collect();
+        Box::pin(async { stored })
+    }
+    fn leftover_plugins(&self) -> HandoffFuture<'_, Vec<String>> {
+        let store = InstalledStore::open(self.layout.lock().unwrap().clone().unwrap()).unwrap();
+        let mut ids: Vec<_> = std::fs::read_dir(self.data.lock().unwrap().clone().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|id| store.plugin(id).is_none())
+            .collect();
+        ids.sort();
+        Box::pin(async { ids })
+    }
 }
 
 struct Fixture {
@@ -282,7 +306,7 @@ impl Fixture {
             kind,
             id: id.into(),
             source: source(OFFICIAL),
-            remove_data: false,
+            remove_data: Vec::new(),
         }
     }
     async fn uninstall(&self, request: UninstallRequest) -> Result<CatalogJob, UninstallError> {
@@ -388,7 +412,8 @@ async fn chain_is_removed_recursively_without_an_orphan() {
         .service
         .preview(&fixture.request(InstalledKind::Plugin, "acme.app"))
         .await
-        .unwrap();
+        .unwrap()
+        .plan;
     let closure: Vec<_> = plan
         .removals
         .iter()
@@ -464,7 +489,8 @@ async fn unresolved_optional_is_no_reference_but_a_resolved_one_is() {
         .service
         .preview(&fixture.request(InstalledKind::Plugin, "acme.extra"))
         .await
-        .unwrap();
+        .unwrap()
+        .plan;
     assert_eq!(
         plan.dropped_optional,
         [DroppedOptional {
@@ -548,7 +574,7 @@ async fn autoremove_preserves_data_and_only_explicit_choice_removes_target_data(
         plugin("acme.dep", Dep).provides(&["field:acme.dep"]),
     ]);
     let mut request = fixture.request(InstalledKind::Plugin, "acme.app");
-    request.remove_data = true;
+    request.remove_data = vec![data_of("acme.app")];
     let job = fixture.uninstall(request).await.unwrap();
     assert_eq!(job.status, "completed", "{:?}", job.error);
     assert!(fixture.ids().is_empty());
@@ -569,6 +595,106 @@ async fn autoremove_preserves_data_and_only_explicit_choice_removes_target_data(
     let fixture = Fixture::new(&[plugin("acme.solo", Req)]);
     fixture.remove("acme.solo").await;
     assert!(fixture.data.join("acme.solo/settings.json").is_file());
+}
+
+fn data_of(id: &str) -> DataTarget {
+    DataTarget {
+        kind: InstalledKind::Plugin,
+        id: id.into(),
+    }
+}
+
+#[tokio::test]
+async fn an_autoremoved_providers_data_is_named_and_removable_with_its_tool() {
+    let packages = [
+        plugin("acme.app", Req).requires(&["field:acme.dep"]),
+        plugin("acme.dep", Dep).provides(&["field:acme.dep"]),
+        plugin("acme.other", Req),
+    ];
+    let fixture = Fixture::new(&packages);
+    let mut request = fixture.request(InstalledKind::Plugin, "acme.app");
+    // The review names each package's folder and size, and deletes nothing.
+    let preview = fixture.service.preview(&request).await.unwrap();
+    let stored = |id: &str| StoredData {
+        target: data_of(id),
+        paths: vec![StoredPath {
+            path: fixture.data.join(id).display().to_string(),
+            bytes: Some(id.len() as u64),
+        }],
+        in_use: false,
+    };
+    assert_eq!(preview.data, [stored("acme.app"), stored("acme.dep")]);
+    // A package this uninstall does not remove is refused before anything stops.
+    request.remove_data = vec![data_of("acme.dep"), data_of("acme.other")];
+    assert_eq!(
+        fixture.uninstall(request.clone()).await.unwrap_err(),
+        UninstallError::DataNotRemoved("acme.other".into())
+    );
+    assert!(fixture.recorder.events().is_empty());
+    // Only the provider's data was chosen.
+    request.remove_data.pop();
+    let job = fixture.uninstall(request).await.unwrap();
+    assert_eq!((job.status.as_str(), job.error), ("completed", None));
+    assert_eq!(fixture.ids(), ["acme.other"]);
+    assert!(!fixture.data.join("acme.dep").exists());
+    assert!(fixture.data.join("acme.app/settings.json").is_file());
+}
+
+#[tokio::test]
+async fn one_failed_data_removal_is_reported_without_stopping_the_others() {
+    let fixture = Fixture::new(&[
+        plugin("acme.app", Req).requires(&["field:acme.dep"]),
+        plugin("acme.dep", Dep).provides(&["field:acme.dep"]),
+    ]);
+    std::fs::remove_dir_all(fixture.data.join("acme.app")).unwrap();
+    let mut request = fixture.request(InstalledKind::Plugin, "acme.app");
+    request.remove_data = vec![data_of("acme.app"), data_of("acme.dep")];
+    let job = fixture.uninstall(request).await.unwrap();
+    assert_eq!(
+        job.error.as_deref(),
+        Some("package removed, but some data could not be deleted: acme.app: entity not found")
+    );
+    assert!(!fixture.data.join("acme.dep").exists());
+}
+
+#[tokio::test]
+async fn data_kept_by_an_uninstall_can_be_deleted_later_but_never_an_installed_plugins() {
+    let fixture = Fixture::new(&[
+        plugin("acme.app", Req).requires(&["field:acme.dep"]),
+        plugin("acme.dep", Dep).provides(&["field:acme.dep"]),
+        plugin("acme.other", Req),
+    ]);
+    assert!(fixture.service.leftover_data().await.is_empty());
+    fixture.remove("acme.app").await;
+    let left: Vec<_> = fixture
+        .service
+        .leftover_data()
+        .await
+        .into_iter()
+        .map(|data| data.target)
+        .collect();
+    assert_eq!(left, [data_of("acme.app"), data_of("acme.dep")]);
+    let remove = |id: &'static str| {
+        fixture
+            .service
+            .remove_leftover_data(&fixture.registry, id.into())
+    };
+    for id in ["acme.other", "../data", "acme.unknown"] {
+        let error = remove(id).await.unwrap_err();
+        assert_eq!(error, UninstallError::NoLeftoverData(id.into()));
+        assert_eq!(error.status_code(), 404);
+    }
+    let job = remove("acme.dep").await.unwrap();
+    fixture.service.wait_idle().await;
+    assert_eq!(
+        fixture.registry.job(&job.job_id).unwrap().status,
+        "completed"
+    );
+    assert!(!fixture.data.join("acme.dep").exists());
+    assert!(fixture.data.join("acme.app").exists());
+    assert!(fixture.data.join("acme.other").exists());
+    // The refusals and the job all released the operation gate.
+    drop(fixture.registry.begin_operation().unwrap());
 }
 
 async fn crashed(point: FaultPoint) -> Fixture {

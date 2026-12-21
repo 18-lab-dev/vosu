@@ -220,7 +220,9 @@ try {
   dialog = page.locator('dialog.catalog-uninstall[open]');
   await dialog.locator('[data-removal="catalog-tool"]').waitFor();
   await dialog.screenshot({ path: `${evidence}/uninstall-preview.png` });
-  await dialog.getByRole('button', { name: 'Uninstall, keep data', exact: true }).click();
+  // The tool stored nothing, so there is no data to choose.
+  check(await dialog.locator('[data-remove-data]').count() === 0, 'uninstall offered to delete data that does not exist');
+  await dialog.getByRole('button', { name: 'Uninstall', exact: true }).click();
   await card.waitFor({ state: 'detached', timeout: 20000 });
   check(await page.locator('#tools-root .tool-card').count() === 0, 'uninstall fixture did not leave an empty tools inventory');
   // Before any offer refresh or reload, verify the real empty-inventory

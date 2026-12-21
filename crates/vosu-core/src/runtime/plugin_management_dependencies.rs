@@ -50,6 +50,38 @@ impl PluginManagement {
         })
     }
 
+    /// Every plugin id present in any state: bundled, installed, local and
+    /// development packages, including stopped, refused and staged ones.
+    pub(in crate::runtime) fn known_ids(&self) -> BTreeSet<String> {
+        let mut ids: BTreeSet<String> = self.staged.lock().keys().cloned().collect();
+        for plugin in self.roster_snapshot() {
+            ids.extend(plugin.current_package().map(|package| package.id.clone()));
+            ids.extend(plugin.refused_package.as_ref().map(|p| p.id.clone()));
+        }
+        // A package too broken to read still sits in the folder of its id.
+        ids.extend(
+            self.local_plugins_dir
+                .iter()
+                .filter_map(|root| std::fs::read_dir(root).ok())
+                .flatten()
+                .flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok()),
+        );
+        if let Some((runtime, _)) = &self.catalog
+            && let Some(installed) = runtime.installed()
+        {
+            ids.extend(
+                installed
+                    .snapshot()
+                    .records
+                    .into_iter()
+                    .filter(|record| record.kind == InstalledKind::Plugin)
+                    .map(|record| record.id),
+            );
+        }
+        ids
+    }
+
     fn dependency_inventory(
         &self,
         roster: &[Arc<ManagedPlugin>],

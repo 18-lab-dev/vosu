@@ -549,7 +549,7 @@ fn approval_catalog_official_fixture_tool_launches_only_with_the_exact_opt_in() 
     assert!(ordinary.get("fixture").is_none(), "{ordinary}");
     request(&daemon, Method::POST, &launch_path, Some(&json!({})), 400);
     let mut removal = target.clone();
-    removal["remove_data"] = json!(false);
+    removal["remove_data"] = json!([]);
     let job = request(
         &daemon,
         Method::POST,
@@ -688,7 +688,7 @@ fn approval_catalog_process_runs_actions_restarts_reapproves_and_uninstalls() {
     fixture.invoke(&daemon);
 
     let mut target = fixture.target();
-    target["remove_data"] = json!(false);
+    target["remove_data"] = json!([]);
     let job = request(
         &daemon,
         Method::POST,
