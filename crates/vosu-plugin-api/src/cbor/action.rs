@@ -1,7 +1,10 @@
 //! Actions, CBOR (`docs/v2/plugin-abi.md` §6.8, §6.12).
 
 use ciborium::Value as CborValue;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+use super::decode_value;
 
 /// `caller.kind` on `VOSU_OP_ACTION_INVOKE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -30,7 +33,16 @@ pub struct ActionInvoke {
     #[serde(default)]
     pub session: Option<u64>,
     pub caller: Caller,
+    /// Read them with [`ActionInvoke::arguments`].
     pub args: CborValue,
+}
+
+impl ActionInvoke {
+    /// The arguments as `T`, by JSON's rules ([`decode_value`]): a page's
+    /// `1` is a valid `f64`.
+    pub fn arguments<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+        decode_value(&self.args)
+    }
 }
 
 /// `VOSU_OP_ACTION_PROGRESS` (bidirectional, zero or more, no reply).

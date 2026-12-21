@@ -11,6 +11,7 @@ use crate::cbor::common::deserialize_cbor_map;
 /// (minor 9): a non-map value is rejected on decode.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct SettingsChanged {
+    /// Read them with [`crate::decode_value`].
     #[serde(deserialize_with = "deserialize_cbor_map")]
     pub values: CborValue,
 }

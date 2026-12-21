@@ -15,6 +15,7 @@ use crate::{vosu_host_services, vosu_message, vosu_status};
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Init {
     pub plugin_id: String,
+    /// Read them with [`crate::decode_value`].
     pub settings: CborValue,
     pub data_dir: PathBuf,
 }

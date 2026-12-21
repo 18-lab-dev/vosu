@@ -1,6 +1,7 @@
 //! The backend of the Hello backend tool: one action, which only this tool's
 //! own page can call.
 
+use serde::Deserialize;
 use vosu_plugin_api::{
     ActionResult, ActionStatus, CborValue, HostServices, Init, Message, Plugin, PluginError,
     VtableHostServices, export_plugin, vosu_status,
@@ -10,13 +11,11 @@ struct Hello {
     host: VtableHostServices,
 }
 
-/// vosu has already checked `args` against `greet.args.json`.
-fn name(args: &CborValue) -> Option<&str> {
-    let (_, value) = args
-        .as_map()?
-        .iter()
-        .find(|(key, _)| key.as_text() == Some("name"))?;
-    value.as_text()
+/// The arguments of `greet`. vosu has already checked them against
+/// `greet.args.json`.
+#[derive(Deserialize)]
+struct Greet {
+    name: String,
 }
 
 impl Plugin for Hello {
@@ -28,7 +27,9 @@ impl Plugin for Hello {
         if let Message::ActionInvoke(action) = message
             && action.action == "tool.hello-backend.greet"
         {
-            let name = name(&action.args).ok_or(vosu_status::VOSU_ERR_INVALID_ARGUMENT)?;
+            let Greet { name } = action
+                .arguments()
+                .map_err(|_| vosu_status::VOSU_ERR_INVALID_ARGUMENT)?;
             let answer = format!(
                 "Hello, {name}! This is native code in process {}.",
                 std::process::id()

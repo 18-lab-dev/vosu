@@ -58,6 +58,19 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, CborError> {
     ciborium::from_reader(bytes).map_err(CborError::Decode)
 }
 
+/// Reads `T` from a value that was JSON: action arguments and results,
+/// settings and state.
+///
+/// JSON has one kind of number, CBOR has two. JavaScript writes `1.0` as `1`,
+/// which arrives as a CBOR integer, and `CborValue::deserialized` refuses
+/// that for an `f64`. Here a whole number is accepted for a float, as from
+/// JSON text. An integer field still refuses a fraction. JSON has no byte
+/// strings, so they are an error.
+pub fn decode_value<T: DeserializeOwned>(value: &ciborium::Value) -> Result<T, serde_json::Error> {
+    let json: serde_json::Value = value.deserialized().map_err(serde::de::Error::custom)?;
+    serde_json::from_value(json)
+}
+
 /// A CBOR byte string (major type 2), distinct from a bare `Vec<u8>` field,
 /// which `serde`'s blanket sequence impl would otherwise encode as an array
 /// of integers. Used wherever the spec marks a field `bytes`

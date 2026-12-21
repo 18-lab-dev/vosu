@@ -42,4 +42,4 @@ pub mod settings;
 pub mod state;
 pub mod timer;
 pub use ciborium::Value as CborValue;
-pub use codec::{CborBytes, CborError, decode, encode};
+pub use codec::{CborBytes, CborError, decode, decode_value, encode};

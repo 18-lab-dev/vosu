@@ -57,7 +57,7 @@ pub use cbor::session::{
 pub use cbor::settings::SettingsChanged;
 pub use cbor::state::{Selector, StateEntry, StateSubscribe, StateUpdate};
 pub use cbor::timer::{TimerCancel, TimerFired, TimerSet};
-pub use cbor::{CborBytes, CborError, CborValue, decode, encode};
+pub use cbor::{CborBytes, CborError, CborValue, decode, decode_value, encode};
 pub use envelope::{vosu_bytes, vosu_message};
 pub use flags::VOSU_READ_PLAN_SYNC;
 pub use flat::demand::vosu_demand_changed_header;

@@ -114,7 +114,7 @@ What to know before you write more:
 
 - **The two permission lists are separate.** What the page uses goes in `[[requires]]` and `[[optional]]`; what the native code uses goes in `[[backend.requires]]` and `[[backend.optional]]`. The page does not list its own backend.
 - **Only the page can call it**, from a tab opened with **Open**. For the command line too, set `cli = true` on an action: `vosux <tool id> <action>`.
-- **Check every argument.** Describe each action's arguments as tightly as you can in its schema; vosu refuses anything else. A later version of the page can call the same actions without a new approval.
+- **Check every argument.** Describe each action's arguments as tightly as you can in its schema; vosu refuses anything else. Read them with the SDK's `action.arguments::<T>()`, not from `args` directly: a page's `1.0` arrives as the integer `1`, and only the former accepts that for a decimal. A later version of the page can call the same actions without a new approval.
 - **Keep every file the native code needs in the backend folder, and never write there.** vosu compares the folder with the approved one before each start, so one new or changed file stops the backend. Links are not allowed. Write to the data folder instead, which `create` receives as `init.data_dir`.
 - **Passwords belong in the backend's settings.** Declare them in `settings_schema`, in the [same format as a plugin's](../plugins/authoring.md#package-the-capabilities-you-need). The page cannot read them. `settings.json` holds the page's settings, which any overlay can read.
 - **There is no public state.** Return results from actions, and files as [job artifacts](../v2/api-v1.md#job-artifacts-af12). An action has 30 seconds, as above.

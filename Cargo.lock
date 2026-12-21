@@ -3431,6 +3431,7 @@ dependencies = [
 name = "vosu-hello-backend"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "vosu-plugin-api",
 ]
 
