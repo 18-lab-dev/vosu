@@ -79,6 +79,19 @@ impl PublisherGrant {
         })
     }
 
+    /// The grant of a tool's private backend: it has no namespace and covers
+    /// nothing, so every publication is refused. [`Self::from_manifest`]
+    /// cannot say this, because no plugin may have a backend's reserved id.
+    pub(crate) fn nothing(plugin_id: &str) -> Self {
+        Self {
+            plugin_id: Arc::from(plugin_id),
+            own: false,
+            covers: Vec::new(),
+            core_kinds: Vec::new(),
+            resource_kinds: Vec::new(),
+        }
+    }
+
     pub fn permits(&self, ns: &str, p: &Pointer) -> Permit {
         if ns == "vosu.client" {
             return Permit::ClientNamespace;

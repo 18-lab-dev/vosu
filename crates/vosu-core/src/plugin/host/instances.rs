@@ -118,8 +118,12 @@ impl PluginHost {
             return Err(HostError::ShuttingDown);
         }
         let plugin_id = plugin.manifest().id.clone();
-        let publisher = crate::state::PublisherGrant::from_manifest(plugin.manifest())
-            .map_err(|e| HostError::State(e.to_string()))?;
+        let publisher = if plugin.backend().is_some() {
+            crate::state::PublisherGrant::nothing(&plugin_id)
+        } else {
+            crate::state::PublisherGrant::from_manifest(plugin.manifest())
+                .map_err(|e| HostError::State(e.to_string()))?
+        };
         let registration =
             super::state::SchemaRegistration::new(&self.state, &self.topology_generation, plugin)?;
         let matcher_table = plugin.manifest().matcher.clone();
