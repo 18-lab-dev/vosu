@@ -1,5 +1,6 @@
 use super::*;
 use crate::actions::{JobOwner, ToolAuthority};
+use crate::identity::ToolPackageIdentity;
 use std::sync::atomic::{AtomicBool, Ordering};
 use vosu_plugin_api::{TimerFired, VOSU_FRAME_MAX_BYTES};
 
@@ -96,7 +97,7 @@ fn actions_live_authority_real_caller_and_preflight_release() {
     let (_dir, host) = test_host(runtime.handle().clone());
     let events = instance(&host, 9141, "tests.actions.authority", "");
     let action = host.get("tests.actions.authority.nested.echo").unwrap();
-    let owner = JobOwner::for_tool(Arc::from("tests.live-tool"));
+    let owner = JobOwner::for_tool(ToolPackageIdentity::new("tests.live-tool"));
     let (sink, results) = sink();
     assert_eq!(
         host.invocation_executor().invoke(

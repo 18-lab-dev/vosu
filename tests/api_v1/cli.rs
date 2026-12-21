@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 use vosu_core::actions::{JobOwner, JobRegistry};
+use vosu_core::identity::ToolPackageIdentity;
 use vosu_core::server::{
     api_v1::{
         actions::ActionRoutes, router::ApiV1Router, subscriptions::ApiV1SubscriptionHub,
@@ -94,7 +95,9 @@ fn vosux_production_action_routes() {
             h.host.clone(),
             h.host.invocation_executor(),
             JobRegistry::new(),
-            Arc::new(Authority(JobOwner::for_tool("unused-cli-tool".into()))),
+            Arc::new(Authority(JobOwner::for_tool(ToolPackageIdentity::new(
+                "unused-cli-tool",
+            )))),
         ));
         let listener = bounded(tokio::net::TcpListener::bind("127.0.0.1:0"))
             .await

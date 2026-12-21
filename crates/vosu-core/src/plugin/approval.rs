@@ -20,6 +20,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use vosu_plugin_api::{Capability, PluginManifest};
 use vosu_sys::platform::{atomic_replace, read_published};
 
+use super::backend::{BackendApproval, BackendOrigin};
 use super::error::HostError;
 use super::execution::{ProcessEndpoint, ProcessLaunch, ProcessLauncher, ProcessPackage};
 use super::process::control::{StartupFailure, StartupStage};
@@ -242,6 +243,8 @@ impl FolderGrant {
 #[derive(Clone, Default)]
 struct Records {
     approvals: Vec<ApprovalRecord>,
+    /// Local tools' backends, at most one per tool.
+    backends: Vec<BackendApproval>,
     folders: Vec<FolderGrant>,
 }
 
@@ -257,6 +260,8 @@ pub(crate) struct RevokedApprovals {
 struct ApprovalsFile {
     version: u32,
     approvals: Vec<ApprovalRecord>,
+    #[serde(default)]
+    backends: Vec<BackendApproval>,
     #[serde(default)]
     folders: Vec<FolderGrant>,
 }
@@ -570,6 +575,7 @@ fn read(path: &Path) -> io::Result<Records> {
     }
     let records = Records {
         approvals: file.approvals,
+        backends: file.backends,
         folders: file.folders,
     };
     for (index, record) in records.approvals.iter().enumerate() {
@@ -580,6 +586,20 @@ fn read(path: &Path) -> io::Result<Records> {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("two records for {}", record.id),
+            ));
+        }
+    }
+    for (index, record) in records.backends.iter().enumerate() {
+        // The catalog's own records hold every other origin.
+        let local = matches!(&record.origin, BackendOrigin::Local { path } if path.is_absolute());
+        if !local
+            || records.backends[..index]
+                .iter()
+                .any(|earlier| earlier.id == record.id)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid or duplicate tool backend approval",
             ));
         }
     }
@@ -607,6 +627,8 @@ fn write(path: &Path, records: &Records) -> io::Result<()> {
     struct Published<'a> {
         version: u32,
         approvals: &'a [ApprovalRecord],
+        #[serde(skip_serializing_if = "<[BackendApproval]>::is_empty")]
+        backends: &'a [BackendApproval],
         #[serde(skip_serializing_if = "<[FolderGrant]>::is_empty")]
         folders: &'a [FolderGrant],
     }
@@ -620,6 +642,7 @@ fn write(path: &Path, records: &Records) -> io::Result<()> {
         &Published {
             version: FILE_VERSION,
             approvals: &records.approvals,
+            backends: &records.backends,
             folders: &records.folders,
         },
     )?;

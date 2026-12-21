@@ -59,6 +59,7 @@
 //! out of scope until their respective milestones.
 
 pub mod approval;
+pub mod backend;
 mod discovery;
 mod dispatch;
 mod dispatch_queue;

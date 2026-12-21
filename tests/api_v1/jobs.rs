@@ -14,6 +14,7 @@ use std::{sync::Arc, time::Duration};
 use vosu_core::actions::{
     ActionDescriptor, InvocationPolicy, JobOwner, JobRegistry, Principal, ToolAuthority,
 };
+use vosu_core::identity::ToolPackageIdentity;
 use vosu_core::server::api_v1::{
     actions::{ActionAuthority, ActionRoutes},
     router::ApiV1Router,
@@ -66,7 +67,9 @@ fn router(
                 ..InvocationPolicy::default()
             }),
             jobs,
-            Arc::new(Authority(JobOwner::for_tool("j3".into()))),
+            Arc::new(Authority(JobOwner::for_tool(ToolPackageIdentity::new(
+                "j3",
+            )))),
         )),
         hub,
     )
@@ -247,7 +250,7 @@ fn public_job_waiter_limits_retention_eviction_and_running_capacity() {
     let h = Harness::new();
     h.runtime.block_on(bounded(async {
         let jobs = JobRegistry::new();
-        let owner = JobOwner::for_tool("j3".into());
+        let owner = JobOwner::for_tool(ToolPackageIdentity::new("j3"));
         let source = h.host.api_state_source();
         let hub = ApiV1SubscriptionHub::new(source.clone(), Duration::ZERO);
         let api = ApiV1Router::new(source, hub.clone()).with_actions(ActionRoutes::new(

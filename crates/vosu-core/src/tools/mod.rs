@@ -8,6 +8,7 @@ pub mod action_authority;
 #[cfg(test)]
 #[path = "tests/action_authority.rs"]
 mod action_authority_tests;
+pub mod backend_owner;
 pub mod capabilities;
 mod catalog;
 mod lease;
@@ -23,6 +24,7 @@ mod view;
 
 use crate::catalog::install::InstalledStore;
 use crate::catalog::resolver::{DependencyIndex, DependencySource};
+use crate::identity::ToolPackageIdentity;
 use manifest::ToolPackage;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -74,6 +76,8 @@ struct Saved {
 
 struct Entry {
     id: String,
+    /// What sessions and a private backend of this exact discovery share.
+    identity: ToolPackageIdentity,
     root: PathBuf,
     source: &'static str,
     inactive_fixture: bool,
@@ -742,6 +746,7 @@ impl ToolRegistry {
                 found.insert(
                     key,
                     Arc::new(Entry {
+                        identity: ToolPackageIdentity::new(&id),
                         id,
                         package: lease::PackageRoot::new(path.clone()),
                         root: path,

@@ -50,6 +50,7 @@ runtime -> updater
 tools -> actions
 # Web tools use the exact committed source and current catalog authority.
 tools -> catalog
+tools -> identity
 tools -> plugin
 tools -> server
 report -> config

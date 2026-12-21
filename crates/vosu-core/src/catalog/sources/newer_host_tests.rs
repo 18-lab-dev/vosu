@@ -12,7 +12,7 @@ fn tool(id: &str) -> Value {
 /// An entry in a shape this host has never seen.
 fn future(id: &str) -> Value {
     json!({"id": id, "name": "Future", "version": "3.0.0", "host": ">=2.1.0, <3.0.0",
-        "backend": {"runtime": "sandboxed"}, "requires": "anything",
+        "sandbox": {"runtime": "wasm"}, "requires": "anything",
         "packages": {"riscv64-unknown-linux-gnu": {"oci": "https://example.org/x"}}})
 }
 fn document(tools: &[Value], plugins: &[Value]) -> String {
@@ -119,11 +119,26 @@ fn a_newer_entry_never_relaxes_the_checks_on_anything_else() {
         "catalog.https"
     );
     let mut unknown = tool("now");
-    unknown["backend"] = json!({});
+    unknown["sandbox"] = json!({});
     assert_eq!(
         rule(&document(&[future("next"), unknown], &[])),
         "catalog.shape"
     );
+    // A known field this host cannot act on is refused too, not ignored.
+    let mut backend = tool("now");
+    backend["backend"] = json!({});
+    backend["host"] = json!(">=2.0.0-alpha.3");
+    backend["packages"] = json!({"x86_64-unknown-linux-gnu": package("https://example.org/t.zip")});
+    backend["packages"]["x86_64-unknown-linux-gnu"]["backend_sha256"] = json!("a".repeat(64));
+    let entry = document(&[backend], &[]);
+    let source = SourceIdentity::parse("acme/catalog").unwrap().identity;
+    let on = |version: &str| parse_catalog(&entry, &source, &Version::parse(version).unwrap());
+    assert_eq!(
+        on("2.0.0-alpha.3").unwrap_err().rule,
+        "catalog.backend-unsupported"
+    );
+    // A vosu from before backends only lists it.
+    assert_eq!(on("2.0.0-alpha.2").unwrap().1.len(), 1);
     let mut top: Value = serde_json::from_str(&document(&[future("next")], &[])).unwrap();
     top["signature"] = json!("none");
     assert_eq!(rule(&top.to_string()), "catalog.shape");

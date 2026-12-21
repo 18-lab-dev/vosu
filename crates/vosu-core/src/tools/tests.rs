@@ -875,6 +875,7 @@ async fn catalog_tool_from_trusted_user_source_is_trusted_automatically() {
         artifact: None,
         process_digests: None,
         approval: None,
+        backend: None,
         installed_for: InstalledFor::Requested,
     };
     atomic_json(
@@ -989,3 +990,4 @@ async fn open_root_and_rescan_endpoints_create_folder_and_discover_new_tools() {
 
 mod catalog_discovery;
 mod launch_page;
+mod packages;

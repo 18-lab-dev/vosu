@@ -20,7 +20,7 @@ impl LaunchSession {
         Self {
             tool: entry.id.clone(),
             entry: Arc::downgrade(entry),
-            owner: JobOwner::for_tool(Arc::from(entry.id.as_str())),
+            owner: JobOwner::for_tool(entry.identity.clone()),
         }
     }
     pub(super) fn is_live(&self) -> bool {

@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use vosu_core::identity::ToolPackageIdentity;
 
 use reqwest::{Method, StatusCode, header};
 use serde_json::{Value, json};
@@ -41,7 +42,7 @@ struct Tabs(Mutex<HashMap<String, JobOwner>>);
 
 impl Tabs {
     fn open(&self, token: &str) -> JobOwner {
-        let owner = JobOwner::for_tool("b0.native".into());
+        let owner = JobOwner::for_tool(ToolPackageIdentity::new("b0.native"));
         self.0.lock().unwrap().insert(token.into(), owner.clone());
         owner
     }

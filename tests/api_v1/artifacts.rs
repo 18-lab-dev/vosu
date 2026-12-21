@@ -22,6 +22,7 @@ use std::{
 use vosu_core::actions::{
     ActionDescriptor, InvocationPolicy, JobOwner, JobRegistry, Principal, ToolAuthority,
 };
+use vosu_core::identity::ToolPackageIdentity;
 use vosu_core::server::api_v1::{
     actions::{ActionAuthority, ActionRoutes},
     resources::ResourceHttp,
@@ -39,7 +40,7 @@ struct Tabs(Mutex<HashMap<String, JobOwner>>);
 
 impl Tabs {
     fn open(&self, token: &str) -> JobOwner {
-        let owner = JobOwner::for_tool("b0.tool".into());
+        let owner = JobOwner::for_tool(ToolPackageIdentity::new("b0.tool"));
         self.0.lock().unwrap().insert(token.into(), owner.clone());
         owner
     }

@@ -41,8 +41,8 @@ pub use download::{DownloadFuture, PackageTransport, PublicPackageTransport};
 pub(in crate::catalog) use installed::publish_records;
 pub(crate) use installed::read_manifest;
 pub use installed::{
-    InstalledDocument, InstalledFor, InstalledKind, InstalledRecord, InstalledStore, MAX_RECORDS,
-    RECORDS_FILE,
+    InstalledBackend, InstalledDocument, InstalledFor, InstalledKind, InstalledRecord,
+    InstalledStore, MAX_RECORDS, RECORDS_FILE,
 };
 pub use preflight::MAX_PACKAGE_ENTRIES;
 pub use recovery::{JOURNAL_FILE, Resolution, recover};

@@ -248,6 +248,7 @@ async fn api_v1_schema_and_actions_introspection_return_metadata_without_credent
             ),
             args_schema_json: Arc::new(serde_json::from_str(args_schema_text).unwrap()),
             result_schema_json: Arc::new(serde_json::from_str(result_schema_text).unwrap()),
+            backend: None,
         });
         let actions_routes = super::super::actions::ActionRoutes::new(
             Arc::new(StaticActions(vec![descriptor])),

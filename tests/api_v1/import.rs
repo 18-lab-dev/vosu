@@ -11,6 +11,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
+use vosu_core::identity::ToolPackageIdentity;
 use vosu_core::server::api_v1::{
     actions::{ActionAuthority, ActionRoutes},
     router::ApiV1Router,
@@ -113,7 +114,9 @@ fn real_osu_import_action_http_registry_schema_and_terminal() {
             h.host.clone(),
             h.host.invocation_executor(),
             JobRegistry::new(),
-            Arc::new(Authority(JobOwner::for_tool("i1-tool".into()))),
+            Arc::new(Authority(JobOwner::for_tool(ToolPackageIdentity::new(
+                "i1-tool",
+            )))),
         ));
         let action = vosu_osu::actions::IMPORT_ACTION;
         let absent = h.root.path().join("private-missing-source-sentinel.osz");

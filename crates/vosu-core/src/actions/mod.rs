@@ -16,7 +16,7 @@ pub use invocation::{
     InvocationError, InvocationExecutor, InvocationHost, InvocationId, InvocationPolicy,
     InvocationResult, InvocationSink, JobSink, PreparedInvocation, SessionId,
 };
-pub use registry::{ActionDescriptor, ActionRegistry, ToolAuthority};
+pub use registry::{ActionDescriptor, ActionRegistry, PrivateAction, ToolAuthority};
 
 pub use artifacts::{
     ArtifactDeclaration, ArtifactDownload, ArtifactError, ArtifactHost, ArtifactRefusal,

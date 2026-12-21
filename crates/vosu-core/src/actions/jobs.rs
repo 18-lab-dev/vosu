@@ -11,6 +11,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use super::artifacts::{ArtifactCell, ArtifactView, DueRelease};
+use crate::identity::ToolPackageIdentity;
 
 mod artifact_jobs;
 
@@ -21,20 +22,24 @@ static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
 /// One exact launch-session identity. Clone into its authentication record;
 /// creating another identity, even for the same tool, never inherits its jobs.
 #[derive(Debug, Clone, Default)]
-pub struct JobOwner(Arc<()>, Option<Arc<str>>);
+pub struct JobOwner(Arc<()>, Option<ToolPackageIdentity>);
 
 impl JobOwner {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// A fresh launch identity with its authenticated owning tool metadata.
-    pub fn for_tool(tool_id: Arc<str>) -> Self {
-        Self(Arc::new(()), Some(tool_id))
+    /// A fresh launch identity of the exact tool package it was opened from.
+    pub fn for_tool(package: ToolPackageIdentity) -> Self {
+        Self(Arc::new(()), Some(package))
+    }
+
+    pub fn tool_package(&self) -> Option<&ToolPackageIdentity> {
+        self.1.as_ref()
     }
 
     pub fn tool_id(&self) -> Option<&str> {
-        self.1.as_deref()
+        self.1.as_ref().map(ToolPackageIdentity::tool_id)
     }
 
     pub fn same(&self, other: &Self) -> bool {

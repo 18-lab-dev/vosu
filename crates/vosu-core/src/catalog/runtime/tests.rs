@@ -313,6 +313,7 @@ fn record(artifact: Artifact, approved: bool) -> InstalledRecord {
         target: "x86_64-unknown-linux-gnu".into(),
         sha256: artifact.sha256.iter().map(|b| format!("{b:02x}")).collect(),
         approval: None,
+        backend: None,
         process_digests: (artifact.runtime == Runtime::Process).then_some(digests),
         artifact: Some(artifact),
         installed_for: InstalledFor::Requested,
@@ -526,4 +527,113 @@ async fn removing_a_trusted_source_revokes_like_untrust() {
         .unwrap();
     assert!(kept.approvals_cleared.is_empty());
     runtime.shutdown().await;
+}
+
+#[test]
+fn a_tools_backend_record_is_frozen_and_must_be_consistent() {
+    use crate::{
+        catalog::install::InstalledBackend,
+        plugin::{
+            approval::Sha256Digest,
+            backend::{BackendDigests, BackendOrigin},
+        },
+    };
+    let root = tempfile::tempdir().unwrap();
+    let layout = InstallLayout::new(
+        root.path().join("state"),
+        root.path().join("plugins"),
+        root.path().join("tools"),
+        root.path().join("overlays"),
+        root.path().join("downloads"),
+    )
+    .unwrap();
+    let digests = BackendDigests {
+        backend_sha256: Sha256Digest([1; 32]),
+        library_sha256: Sha256Digest([2; 32]),
+    };
+    let origin = |source: &str| BackendOrigin::Installed {
+        source: source.into(),
+        fixture: false,
+    };
+    let tool = InstalledRecord {
+        kind: InstalledKind::Tool,
+        id: "meter".into(),
+        artifact: None,
+        process_digests: None,
+        backend: Some(InstalledBackend {
+            backend_sha256: digests.backend_sha256,
+            library_sha256: digests.library_sha256,
+            linux_user_namespaces: true,
+            approval: Some(digests.approval("meter", origin(USER))),
+        }),
+        ..record(artifact("acme.proc", Runtime::Process, 3), false)
+    };
+    let value = serde_json::to_value(&tool).unwrap();
+    assert_eq!(
+        value["backend"],
+        serde_json::json!({"backend_sha256":"01".repeat(32),"library_sha256":"02".repeat(32),
+            "linux_user_namespaces":true,"approval":{"id":"tool.meter","runtime":"process",
+            "backend_sha256":"01".repeat(32),"library_sha256":"02".repeat(32),
+            "origin":{"kind":"installed","source":USER}}})
+    );
+    let reopen = |record: InstalledRecord| {
+        write_records(&layout, vec![record]);
+        InstalledStore::open(layout.clone())
+    };
+    assert_eq!(
+        reopen(tool.clone()).unwrap().snapshot().records,
+        [tool.clone()]
+    );
+
+    let approved = |approval| {
+        let mut record = tool.clone();
+        record.backend.as_mut().unwrap().approval = Some(approval);
+        record
+    };
+    for (what, bad) in [
+        (
+            "other tool",
+            approved(digests.approval("other", origin(USER))),
+        ),
+        (
+            "other source",
+            approved(digests.approval("meter", origin("acme/other"))),
+        ),
+        (
+            "local package",
+            approved(digests.approval("meter", BackendOrigin::Local { path: "/t".into() })),
+        ),
+        (
+            "no native target",
+            InstalledRecord {
+                target: "any".into(),
+                ..tool.clone()
+            },
+        ),
+        (
+            "overlay",
+            InstalledRecord {
+                kind: InstalledKind::Overlay,
+                ..tool.clone()
+            },
+        ),
+        (
+            "plugin",
+            InstalledRecord {
+                backend: tool.backend.clone(),
+                ..record(artifact("acme.proc", Runtime::Process, 3), false)
+            },
+        ),
+    ] {
+        assert!(reopen(bad).is_err(), "{what}");
+    }
+    // Records without a backend keep their bytes: older ones still open.
+    let plugin = record(artifact("acme.proc", Runtime::Process, 3), false);
+    assert!(
+        serde_json::to_value(&plugin)
+            .unwrap()
+            .get("backend")
+            .is_none()
+    );
+    reopen(plugin).unwrap();
 }

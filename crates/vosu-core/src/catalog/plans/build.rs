@@ -235,7 +235,7 @@ pub fn build_with_optional(
         let candidate = &snapshot.candidates[i];
         let entry = candidate.entry;
         let native = candidate.kind == PackageKind::Plugin;
-        let target = if native { snapshot.target } else { "any" };
+        let target = entry.package_target(candidate.kind, snapshot.target);
         let artifact = if native {
             let package = &entry.packages[target];
             let hash = decode_hash(&package.sha256);

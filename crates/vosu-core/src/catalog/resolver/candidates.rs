@@ -57,11 +57,11 @@ impl Candidate<'_> {
         if !support.target {
             return Err(Failure::Target(self.entry.id.clone()));
         }
-        let target = if self.kind == PackageKind::Plugin {
-            snapshot.target
-        } else {
-            "any"
-        };
+        // Until an install plan can review a tool's native code.
+        if self.entry.backend.is_some() {
+            return Err(Failure::Backend(self.entry.id.clone()));
+        }
+        let target = self.entry.package_target(self.kind, snapshot.target);
         if self.entry.packages[target].size > snapshot.max_package_bytes {
             return Err(Failure::Size(self.entry.id.clone()));
         }

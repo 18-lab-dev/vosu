@@ -14,8 +14,8 @@ for the package format and for what the host must do.
 `PackageManifest::parse_with_backends` and `Catalog::parse_with_backends`. The
 host does not run backends yet. Until it does, `PackageManifest::parse` and
 `Catalog::parse` refuse them (`manifest.backend-unsupported`,
-`catalog.backend-unsupported`), so a page is never installed or served without
-the backend it needs.
+`catalog.backend-unsupported`), and so does every install plan. A page is never
+installed or served without the backend it needs.
 
 ## Which one to write
 
@@ -329,7 +329,12 @@ official plugin ids for official sources has no equivalent for tools.
 - While the backend is not running, the tool is `blocked` and says why. Status
   reads never compute a digest.
 - Durable data is `<data>/tool-data/<tool id>`. The backend receives it as
-  `data_dir`. Uninstalling keeps data and settings; "remove data" deletes both.
+  `data_dir`. Uninstalling keeps data and settings. Naming the tool in
+  the uninstall's [`remove_data`](catalog-v2.md#dependency-only-autoremove)
+  deletes its data folder, its backend settings and the owner record. This is
+  stricter than for a plugin, whose saved settings stay: a tool's may hold
+  secrets that would outlive their owner. Kept data is listed as leftover data
+  like a plugin's.
 - The package is one directory. Replacing it stops the backend first, even when
   the backend's digest is unchanged.
 
@@ -337,7 +342,7 @@ official plugin ids for official sources has no equivalent for tools.
 
 These are fixed now because several parts of the host share them.
 
-**Approval record.** Stored wherever plugin approvals are today:
+**Approval record.**
 
 ```json
 {
@@ -353,13 +358,17 @@ These are fixed now because several parts of the host share them.
   test source, or `{"kind": "local", "path"}` with the canonical package folder.
   There is no version or package hash: either would ask again after a page-only
   update.
+- A local tool's record is in `<config>/plugins/approvals.json`, in its own
+  `backends` list with at most one per tool. A catalog tool's is in its
+  installed record, below.
 - A plugin's record keeps its current shape. The two are separate strict types.
   A record that is neither is refused, not guessed.
 
 **Installed record.** A tool's record gains `backend`:
-`{"backend_sha256", "library_sha256", "linux_user_namespaces"}`, the values
-verified at install. Its `artifact` and `process_digests` stay `null` or absent,
-and its `approval` holds the record above. A vosu that does not know `backend`
+`{"backend_sha256", "library_sha256", "linux_user_namespaces", "approval"}`.
+The first three are the values verified at install; `approval` is the record
+above, or absent. The tool's `target` is then a native target. Its `artifact`,
+`process_digests` and outer `approval` belong to plugins and stay empty. A vosu that does not know `backend`
 refuses the whole installed-package file. The updater's rollback must expect
 that; it is safe, but no catalog package loads until vosu is updated again.
 
@@ -367,9 +376,13 @@ that; it is safe, but no catalog package loads until vosu is updated again.
 `{"version": 1, "owners": {"<tool id>": {"kind": "catalog", "source": "…"}}}`,
 or `{"kind": "local"}`.
 
+**Tool package identity.** Every discovery of a tool package has its own
+identity. Launch sessions carry it, and so does a loaded backend. They match by
+identity, never by tool id.
+
 **Loaded backend.** `ToolManifest::backend_host` returns the process host's
 manifest and `page_actions`, the full ids the page may call. Core carries both
-on the loaded package, with a handle to the discovered package that owns it. An
+on the loaded package, with the identity of the package that owns it. An
 action's descriptor takes its owner and its page flag from there. Private
 actions always have version `1.0.0` on the wire, so a folder grant survives a
 new tool version.

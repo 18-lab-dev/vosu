@@ -224,14 +224,9 @@ pub(super) fn entries(inner: &Inner) -> ApiResult {
         .flat_map(|snapshot| snapshot.candidates())
         .map(|candidate| {
             let entry = candidate.entry;
-            let package_target = if candidate.kind == PackageKind::Plugin {
-                target
-            } else {
-                "any"
-            };
             let size = entry
                 .packages
-                .get(package_target)
+                .get(entry.package_target(candidate.kind, target))
                 .map(|package| package.size);
             let record = installed
                 .iter()

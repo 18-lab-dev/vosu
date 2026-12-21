@@ -151,8 +151,8 @@ fn cancel_is_advisory_idempotent_and_session_never_retargets() {
 #[test]
 fn invalidated_launch_owner_cancels_only_its_own_running_jobs() {
     let registry = JobRegistry::new();
-    let revoked = JobOwner::for_tool(Arc::from("tool"));
-    let other_tab = JobOwner::for_tool(Arc::from("tool"));
+    let revoked = JobOwner::for_tool(ToolPackageIdentity::new("tool"));
+    let other_tab = JobOwner::for_tool(ToolPackageIdentity::new("tool"));
     let create = |owner: &JobOwner| {
         registry
             .create(Principal::Tool(owner.clone()), "fixture.work".into(), None)

@@ -124,6 +124,25 @@ fn instance_mode(
     matcher: &str,
     registered_sources: &[&str],
 ) -> mpsc::Receiver<Message> {
+    let (loaded, rx) = load(host, name, grants, mode, matcher, registered_sources);
+    create(host, id, &loaded);
+    rx
+}
+
+fn create(host: &Arc<PluginHost>, id: u64, loaded: &registry::LoadedPlugin) {
+    let dir = tempfile::tempdir().unwrap();
+    host.create_instance(PluginInstanceId(id), loaded, dir.path().into(), None)
+        .unwrap();
+}
+
+fn load(
+    host: &Arc<PluginHost>,
+    name: &str,
+    grants: &str,
+    mode: &str,
+    matcher: &str,
+    registered_sources: &[&str],
+) -> (registry::LoadedPlugin, mpsc::Receiver<Message>) {
     let (tx, rx) = mpsc::sync_channel(512);
     EVENTS.lock().unwrap().insert(name.into(), tx);
     let manifest = format!(
@@ -165,7 +184,7 @@ version = "1.0.0"
                     revision: None,
                 }),
         );
-    let loaded = registry::load_bundled(
+    let mut loaded = registry::load_bundled(
         &semver::Version::parse("2.0.0-alpha.1").unwrap(),
         &snapshot,
         &[registry::BundledPlugin {
@@ -180,10 +199,37 @@ version = "1.0.0"
         }],
     )
     .unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    host.create_instance(PluginInstanceId(id), &loaded[0], dir.path().into(), None)
-        .unwrap();
-    rx
+    (loaded.remove(0), rx)
+}
+
+#[test]
+fn a_backends_actions_are_registered_with_their_owner_and_page_flag() {
+    use crate::{identity::ToolPackageIdentity, plugin::backend::LoadedBackend};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _entered = runtime.enter();
+    let (_dir, host) = test_host(runtime.handle().clone());
+    let _plugin = instance(&host, 9601, "tests.actions.plugin", "");
+    let plugin = host.get("tests.actions.plugin.nested.echo").unwrap();
+    assert!(plugin.backend.is_none());
+
+    let owner = ToolPackageIdentity::new("meter");
+    for (id, name, page) in [
+        (9602, "tests.actions.paged", true),
+        (9603, "tests.actions.unpaged", false),
+    ] {
+        let action = format!("{name}.nested.echo");
+        let (mut loaded, _events) = load(&host, name, "", "none", "", &[]);
+        loaded.backend = Some(LoadedBackend {
+            owner: owner.clone(),
+            page_actions: Arc::new(page.then(|| action.clone()).into_iter().collect()),
+        });
+        create(&host, id, &loaded);
+        let private = host.get(&action).unwrap().backend.clone().unwrap();
+        assert!(private.owner.same(&owner));
+        // The same id from another discovery is another package.
+        assert!(!private.owner.same(&ToolPackageIdentity::new("meter")));
+        assert_eq!(private.page, page);
+    }
 }
 
 struct Sink(mpsc::SyncSender<TerminalOutcome>);

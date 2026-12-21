@@ -13,7 +13,7 @@ use vosu_plugin_api::{
 use super::{InstanceSlot, OwnedMessage, PluginHost};
 use crate::actions::{
     ActionDescriptor, ActionRegistry, InvocationError, InvocationExecutor, InvocationId,
-    InvocationPolicy, InvocationSink, JobFailure, Principal, TerminalOutcome,
+    InvocationPolicy, InvocationSink, JobFailure, Principal, PrivateAction, TerminalOutcome,
 };
 use crate::plugin::{PluginInstanceId, registry::LoadedPlugin, session::SessionHandle};
 
@@ -177,6 +177,10 @@ impl PluginHost {
             state.descriptors.insert(
                 id.clone(),
                 Arc::new(ActionDescriptor {
+                    backend: plugin.backend().map(|backend| PrivateAction {
+                        owner: backend.owner.clone(),
+                        page: backend.page_actions.contains(&id),
+                    }),
                     id,
                     version: semver::Version::parse(&declaration.version)
                         .expect("validated manifest"),

@@ -457,3 +457,55 @@ fn every_load_and_restart_passes_the_gate_with_the_approved_digest() {
     assert_eq!(launches(), 2);
     drop(_enter);
 }
+
+#[test]
+fn local_backend_approvals_survive_plugin_changes_and_fail_closed() {
+    use crate::plugin::backend::{BackendDigests, BackendOrigin};
+    let config = tempfile::tempdir().unwrap();
+    let package_dir = tempfile::tempdir().unwrap();
+    let path = config.path().join(APPROVALS_FILE);
+    let digests = BackendDigests {
+        backend_sha256: Sha256Digest([3; 32]),
+        library_sha256: Sha256Digest([4; 32]),
+    };
+    let local = |tool: &str| {
+        let origin = BackendOrigin::Local {
+            path: package_dir.path().join(tool),
+        };
+        serde_json::to_value(digests.approval(tool, origin)).unwrap()
+    };
+    let write = |backends: Value| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = serde_json::json!({"version":1,"approvals":[],"backends":backends});
+        std::fs::write(&path, file.to_string()).unwrap();
+    };
+    write(serde_json::json!([local("meter"), local("other")]));
+
+    // Approving a plugin rewrites the file without losing them.
+    let plugin = package(package_dir.path(), "test.backend.beside");
+    approve_now(&ApprovalStore::open(config.path()), &plugin);
+    let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        file["backends"],
+        serde_json::json!([local("meter"), local("other")])
+    );
+    assert_eq!(file["approvals"].as_array().unwrap().len(), 1);
+
+    let mut relative = local("meter");
+    relative["origin"]["path"] = "meter".into();
+    let mut installed = local("meter");
+    installed["origin"] = serde_json::json!({"kind":"installed","source":"acme/tools"});
+    for bad in [
+        serde_json::json!([local("meter"), local("meter")]),
+        serde_json::json!([relative]),
+        // The catalog's records own this one.
+        serde_json::json!([installed]),
+        serde_json::json!([{"id":"tool.meter"}]),
+    ] {
+        write(bad.clone());
+        let error = ApprovalStore::open(config.path())
+            .check("test.backend.beside", process(&plugin))
+            .unwrap_err();
+        assert_eq!(error.code, "approvals_unreadable", "{bad}");
+    }
+}

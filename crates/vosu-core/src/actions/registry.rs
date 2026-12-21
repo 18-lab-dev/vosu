@@ -5,7 +5,7 @@ use semver::Version;
 use vosu_plugin_api::ActionSessionMode;
 use vosu_plugin_api::manifest::action_schema::CompiledActionSchema;
 
-use crate::identity::PluginInstanceId;
+use crate::identity::{PluginInstanceId, ToolPackageIdentity};
 
 #[derive(Clone, Debug)]
 pub struct ActionDescriptor {
@@ -21,6 +21,16 @@ pub struct ActionDescriptor {
     pub result_schema: Arc<CompiledActionSchema>,
     pub args_schema_json: Arc<serde_json::Value>,
     pub result_schema_json: Arc<serde_json::Value>,
+    /// Set exactly when the provider is a tool's private backend.
+    pub backend: Option<PrivateAction>,
+}
+
+/// Who may call a private backend's action, besides the command line.
+#[derive(Clone, Debug)]
+pub struct PrivateAction {
+    pub owner: ToolPackageIdentity,
+    /// Whether the owner's page may call it at all.
+    pub page: bool,
 }
 
 /// Only currently loaded action providers may be returned.

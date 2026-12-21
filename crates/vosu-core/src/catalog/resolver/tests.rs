@@ -326,6 +326,23 @@ fn builtin_schema_versions_and_resources_resolve_without_nodes() {
     }
 }
 #[test]
+fn a_tool_with_a_backend_is_refused_although_it_has_no_any_package() {
+    let src = source("acme/catalog");
+    let package = json!({"url":"https://example.org/t.zip","sha256":"b".repeat(64),"size":20,
+        "backend_sha256":"c".repeat(64)});
+    let document = json!({"catalog_version":2,"name":"Fixture","published":"now","tools":[{
+        "id":"meter","name":"Meter","version":"1.0.0","host":"^2.0.0","backend":{},
+        "packages":{TARGET:package}}]});
+    let entry = Catalog::parse_with_backends(&document.to_string())
+        .unwrap()
+        .tools
+        .remove(0);
+    let candidates = [candidate(PackageKind::Tool, &entry, &src, 0)];
+    let result = solve(&candidates, &[], &BuiltinProviders::default());
+    assert_eq!(result.errors, [Failure::Backend("meter".into())]);
+    assert!(result.adds.is_empty());
+}
+#[test]
 fn eligibility_errors_are_distinct_and_later_eligible_candidate_wins() {
     let src = source("acme/catalog");
     let root = tool("root", vec![cap("field:acme.provider", "^1")], vec![]);

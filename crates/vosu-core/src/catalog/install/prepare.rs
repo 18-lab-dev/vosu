@@ -117,6 +117,7 @@ pub(super) async fn prepare(
             artifact: add.artifact.clone(),
             process_digests,
             approval: None,
+            backend: None,
             installed_for: InstalledFor::merge(None, add.reason),
         },
         reason: add.reason,

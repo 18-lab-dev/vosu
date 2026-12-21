@@ -665,6 +665,22 @@ fn read_manifest(root: &Path, kind: PackageKind) -> Result<PackageManifest, Impo
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_import_with_a_backend_is_refused_by_name() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("manifest.toml"),
+            "manifest_version=1\nkind='tool'\nid='meter'\nname='Meter'\nversion='1.0.0'\nhost='>=2.0.0'\n[ui]\nroot='web'\n[backend]\nroot='backend'\nabi_version=1\n[backend.targets.x86_64-unknown-linux-gnu]\nlibrary='l.so'\n",
+        )
+        .unwrap();
+        let error = read_manifest(root.path(), PackageKind::Tool).unwrap_err();
+        assert!(
+            error.detail().contains("manifest.backend-unsupported"),
+            "{}",
+            error.detail()
+        );
+    }
+
     #[tokio::test]
     async fn import_shutdown_waits_for_detached_work_and_refuses_late_imports() {
         let imports = ImportTasks::default();

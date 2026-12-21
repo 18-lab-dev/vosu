@@ -33,6 +33,7 @@ impl Registry {
                 result_schema: schema,
                 args_schema_json: Arc::new(serde_json::Value::Bool(true)),
                 result_schema_json: Arc::new(serde_json::Value::Bool(true)),
+                backend: None,
             }),
         );
     }
@@ -222,7 +223,8 @@ async fn live_versions_exact_ids_optional_grants_and_exact_launch_job_ownership(
         owner,
         &descriptor
     ));
-    let unrelated = crate::actions::JobOwner::for_tool(Arc::from("action-web"));
+    let unrelated =
+        crate::actions::JobOwner::for_tool(crate::identity::ToolPackageIdentity::new("action-web"));
     assert!(!crate::actions::ToolAuthority::authorizes(
         host.as_ref(),
         &unrelated,

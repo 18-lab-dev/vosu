@@ -19,6 +19,7 @@ use vosu_plugin_api::manifest::settings::SettingsSchema;
 use vosu_plugin_api::{PluginManifest, Runtime, vosu_plugin_vtable};
 
 use super::approval::Provenance;
+use super::backend::LoadedBackend;
 use super::error::HostError;
 use super::execution::{Execution, LocalCode, PackageOrigin, ProcessPackage, descriptor};
 
@@ -56,11 +57,18 @@ pub struct LoadedPlugin {
     namespace_schemas: Vec<String>,
     action_schemas: std::collections::BTreeMap<String, String>,
     compiled_action_schemas: std::collections::BTreeMap<String, Arc<CompiledActionSchema>>,
+    /// Set only for a tool's private backend, never for a plugin.
+    pub(super) backend: Option<LoadedBackend>,
 }
 
 impl LoadedPlugin {
     pub fn manifest(&self) -> &PluginManifest {
         &self.manifest
+    }
+
+    /// The owning tool package, when this is a tool's private backend.
+    pub fn backend(&self) -> Option<&LoadedBackend> {
+        self.backend.as_ref()
     }
 
     /// Where this package came from. Schema trust and bundled-only grants
@@ -210,6 +218,7 @@ pub fn load_bundled(
                     .iter()
                     .map(|s| (*s).to_owned())
                     .collect(),
+                backend: None,
             })
         })
         .collect()
@@ -572,6 +581,7 @@ fn load_package(
         namespace_schemas,
         action_schemas,
         compiled_action_schemas,
+        backend: None,
     })
 }
 

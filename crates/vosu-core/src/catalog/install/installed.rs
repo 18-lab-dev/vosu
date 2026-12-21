@@ -5,6 +5,7 @@
 use super::{InstallError, InstallLayout};
 use crate::catalog::{approvals::Artifact, plans::Reason, sources::SourceIdentity};
 use crate::plugin::approval::{ApprovalRecord, Digests, Provenance, Sha256Digest};
+use crate::plugin::backend::{BackendApproval, BackendOrigin};
 use serde::{Deserialize, Serialize};
 use std::{io::Write as _, path::Path};
 use vosu_plugin_api::manifest::{PackageKind, PackageManifest};
@@ -58,8 +59,23 @@ impl From<InstalledKind> for PackageKind {
     }
 }
 
+/// The native backend of one committed tool, as verified at install. Its
+/// digest must match again before every start, also when no approval is needed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledBackend {
+    pub backend_sha256: Sha256Digest,
+    pub library_sha256: Sha256Digest,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linux_user_namespaces: bool,
+    /// At most one: approving another backend replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<BackendApproval>,
+}
+
 /// One committed package. `artifact` is present exactly for plugins and binds
-/// the exact id/source/version/hash/runtime an `approval` may cover.
+/// the exact id/source/version/hash/runtime an `approval` may cover. A tool's
+/// native code is in `backend` instead, with its own approval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstalledRecord {
@@ -79,6 +95,8 @@ pub struct InstalledRecord {
     pub process_digests: Option<Digests>,
     #[serde(default, deserialize_with = "read_approval")]
     pub approval: Option<ApprovalRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<InstalledBackend>,
     pub installed_for: InstalledFor,
 }
 
@@ -119,6 +137,24 @@ impl InstalledRecord {
             version: self.version.clone(),
             package_sha256: Sha256Digest(self.artifact.as_ref()?.sha256),
         })
+    }
+
+    /// A `backend` belongs to a tool built for one native target, and its
+    /// approval to exactly this tool from exactly this source.
+    fn backend_is_consistent(&self) -> bool {
+        let Some(backend) = &self.backend else {
+            return true;
+        };
+        let origin = BackendOrigin::Installed {
+            source: self.source.as_str().to_owned(),
+            fixture: self.fixture,
+        };
+        self.kind == InstalledKind::Tool
+            && vosu_plugin_api::manifest::valid_native_target(&self.target)
+            && backend.approval.as_ref().is_none_or(|approval| {
+                approval.id == vosu_plugin_api::manifest::backend_id(&self.id)
+                    && approval.origin == origin
+            })
     }
 
     pub(crate) fn matches_approval(&self, digests: Digests) -> bool {
@@ -165,6 +201,7 @@ impl InstalledDocument {
             };
             if duplicate
                 || !artifact_matches
+                || !record.backend_is_consistent()
                 || !vosu_plugin_api::manifest::files::portable_component(&record.id)
                 || record.id.contains(['/', '\\'])
             {
