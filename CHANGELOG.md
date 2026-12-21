@@ -131,7 +131,7 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 ## Unreleased — 2.0 M8
 
-The in-tree application version remains `2.0.0-alpha.2` until the stable `2.0.0` release cutover.
+The in-tree application version remains `2.0.0-alpha.3` until the stable `2.0.0` release cutover.
 
 - **Hardened plugin settings store (M8-L1):** `PluginSettingsStore` (`<config>/plugins/settings.json`, format v1, 4 MiB cap) now publishes via `atomic_replace`/`read_published`, enters a fail-closed state with redacted diagnostics on corruption or unsupported versions instead of overwriting data, and provides schema-validated `import_missing_overrides` preserving existing valid overrides and explicit `false`/`0`/`""` values.
 - **Normal-root 1.x → 2.0 migration and settings cutover (M8-L2):** Added the crash-recoverable offline migration engine (`crates/vosu-core/src/migration/`, `<config>/migration-v2-journal.json`) for release roots (prerelease roots remain isolated). Deleted Bridge B2 and core's M7 `STATIC_FOLDER_PATH` seeding: `vosu.osu`'s five settings (`CALCULATE_PP`, `POLL_RATE`, `PRECISE_DATA_POLL_RATE`, `SHOW_MP_COMMANDS`, `READ_MANIA_SCROLL_SPEED`) and `vosu.overlayhost`'s `static_folder_path` now live exclusively in `<config>/plugins/settings.json` (edited under **Tools → Plugins** via `GET`/`POST /api/plugins/<id>/settings`). Migration strips the 6 moved keys and 4 retired keys (`ENABLE_KEY_OVERLAY`, `ENABLE_MANIA_KEY_HIT_ERRORS`, `ENABLE_HIT_OFFSETS`, `V2_SUBSCRIPTION_DEBOUNCE`) from canonical `vosu.toml`, copies 1.x catalog sources verbatim with exact-official-only trust, disables 1.x `tool.toml`-only user tools (`needs-2.0-update`) while leaving durable data/settings and user overlays intact, and records offline official replacement `pending_intents` plus closed AF.2 copy-only data/settings transfers. Covered by the 27-test native `migration_compat` corpus.
@@ -159,7 +159,7 @@ The in-tree application version remains `2.0.0-alpha.2` until the stable `2.0.0`
   request; other plugins and Windows launch behavior are unchanged.
   Packaging an opt-in requires the published `vosu-plugin-api`
   `1.0.0-alpha.3` checker or later; older checkers reject the runtime table.
-  The native ABI remains v1. The in-tree application is now `2.0.0-alpha.2`.
+  The native ABI remains v1.
   Plugins using `[runtime.linux]` must declare `host = ">=2.0.0-alpha.2, <3.0.0"`;
   the published `2.0.0-alpha.1` does not support that table.
 

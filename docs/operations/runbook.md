@@ -180,7 +180,7 @@ Signing is off until the repository variable `SIGNPATH_ORGANIZATION_ID` exists. 
    </artifact-configuration>
    ```
 
-   `build.rs` sets `ProductName` to `vosu` and `FileVersion` and `ProductVersion` to the package version's numeric `<major>.<minor>.<patch>.0`. For example, `2.0.0-alpha.2` carries `2.0.0.0`, while `vosu --version` reports `2.0.0-alpha.2`. `scripts/verify-windows-release.ps1` checks the resources against the tag after signing. A static configuration cannot pin a per-release version, so the version check stays in the workflow.
+   `build.rs` sets `ProductName` to `vosu` and `FileVersion` and `ProductVersion` to the package version's numeric `<major>.<minor>.<patch>.0`. For example, `2.0.0-alpha.3` carries `2.0.0.0`, while `vosu --version` reports `2.0.0-alpha.3`. `scripts/verify-windows-release.ps1` checks the resources against the tag after signing. A static configuration cannot pin a per-release version, so the version check stays in the workflow.
 
    Add an artifact configuration with slug `windows-installer` for the second
    submission. Use the same XML structure with `path="vosu-setup.exe"` and

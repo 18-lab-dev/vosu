@@ -89,8 +89,8 @@ be invented for an overlay without its source.
 
 | Axis | Value |
 | --- | --- |
-| Application (`host` ranges match this) | `2.0.0-alpha.N` prereleases, then `2.0.0`. The first published prerelease declares `2.0.0-alpha.1`; the tree declares `2.0.0-alpha.2`, not yet released. |
-| Alpha host range | `>=2.0.0-alpha.1, <3.0.0` by default; `>=2.0.0-alpha.2, <3.0.0` for packages that need later contracts such as B0 artifacts or the ADR 0025 Linux runtime table. The SDK pin does not set the host minimum. |
+| Application (`host` ranges match this) | `2.0.0-alpha.N` prereleases, then `2.0.0`. The first published prerelease declares `2.0.0-alpha.1`; the tree declares `2.0.0-alpha.3`; neither it nor `2.0.0-alpha.2` is released. |
+| Alpha host range | `>=2.0.0-alpha.1, <3.0.0` by default; `>=2.0.0-alpha.2, <3.0.0` for packages that need later contracts such as B0 artifacts or the ADR 0025 Linux runtime table; `>=2.0.0-alpha.3, <3.0.0` for a tool with a [backend](tool-backends.md). The SDK pin does not set the host minimum. |
 | Stable host range | `>=2.0.0, <3.0.0` unless the owner explicitly asks to keep an alpha-compatible range (A8.5). |
 | SDK crate `vosu-plugin-api` | `1.0.0-alpha.N`, then `1.0.0`; major equals ABI major 1. Published `1.0.0-alpha.1` predates B0; published `1.0.0-alpha.2` adds B0's artifact opcodes and codecs. Published `1.0.0-alpha.3` is the first SDK whose checker supports ADR 0025. Consumers pin one exact registry version. Artifact APIs require alpha.2 or later; `[runtime.linux]` packaging requires alpha.3 or later. Each publication is separately owner-approved (S1). |
 | ABI / `manifest_version` / `catalog_version` | ABI 1; manifest format 1; catalog 2 for `catalog-v2.json`, 1 for the frozen `catalog.json`. |

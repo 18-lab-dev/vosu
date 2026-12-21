@@ -38,9 +38,9 @@ The daemon does not render in-game overlays. Use [vosulay](https://github.com/18
 
 ### 2.0 alpha builds
 
-This branch builds the **2.0.0-alpha.2** application version; the published
+This branch builds the **2.0.0-alpha.3** application version; the published
 plugin SDK has its own `1.0.0-alpha.N` version. `vosu --version` reports
-`2.0.0-alpha.2`; the Windows file version is `2.0.0.0`. The stable 1.x
+`2.0.0-alpha.3`; the Windows file version is `2.0.0.0`. The stable 1.x
 install below is separate. Alpha writes to its own `prerelease/` roots by
 default and imports recognized 1.x settings once, read-only. It does not
 import your overlays, plugins or credentials. Configure spare ports to run both
