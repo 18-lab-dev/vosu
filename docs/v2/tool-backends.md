@@ -346,6 +346,177 @@ official plugin ids for official sources has no equivalent for tools.
 - The package is one directory. Replacing it stops the backend first, even when
   the backend's digest is unchanged.
 
+## Dashboard API
+
+Frozen on 2026-12-21, before the host code, so that the dashboard can be built
+in parallel. Every route is on the dashboard listener, needs its CSRF header
+for `POST` and `DELETE`, and answers errors as `{"code", "error"}` unless noted.
+Read `error` to the user; decide on `code`.
+
+### A tool in `GET /api/tools`
+
+A tool's view gains these members. `backend` is `null` for a web-only tool.
+
+```json
+{
+  "status": "blocked",
+  "status_detail": "The backend needs your approval",
+  "has_settings": true,
+  "local_build": true,
+  "local_build_data": {},
+  "backend": {
+    "state": "approval_required",
+    "reason": "approval_required",
+    "detail": "the backend needs approval",
+    "generation": 0,
+    "crash_events": 0,
+    "restarts": 0,
+    "restart_delay_ms": null,
+    "origin": {"kind": "catalog", "source": "acme/tools"},
+    "linux_user_namespaces": false,
+    "requires": [{"id": "action:vosu.osu.beatmap.import", "version": "^1.0.0",
+      "satisfied": true, "provider": "vosu.osu"}],
+    "optional": [],
+    "page_actions": [{"name": "queue.add", "title": "Queue downloads"}],
+    "approval": {
+      "required": true,
+      "approved": false,
+      "trusted_folder": false,
+      "folder": null,
+      "backend_sha256": "…",
+      "library_sha256": "…"
+    },
+    "data_owner": null
+  }
+}
+```
+
+| Member | Meaning |
+| --- | --- |
+| `has_settings` | The page **or** the backend has settings. Both are in one dialog. |
+| `local_build` | Present and `true` when a local build has replaced the catalog version. The tool's `source` is then `user`. `POST /api/catalog/install` for its catalog entry brings the catalog version back. |
+| `local_build_data` | Present when this vosu can replace the tool with a local build **and** that would hand over data: the question below. Show it in the replace dialog. |
+| `backend.reason`, `detail` | Why it is not running: a stable code and a sentence, or `null`. After a crash they stay set while it runs again. |
+| `backend.origin` | `{"kind": "catalog", "source"}` or `{"kind": "local"}`. |
+| `approval.required` | Whether this backend needs an approval at all. |
+| `approval.folder` | The path to send as `trust_folder`, only for a `vosu --tool` folder. |
+| `approval.*_sha256` | What to send back when approving; `null` while the files have not been read. |
+
+`backend.state` is one of:
+
+| State | Meaning | What the user can do |
+| --- | --- | --- |
+| `running` | The page can call it. | |
+| `starting` | It is being checked or started. | |
+| `backoff` | It crashed and restarts in `restart_delay_ms`. | Restart now |
+| `failed` | It does not restart by itself; `reason` says why. | Restart, which reads the files again |
+| `waiting` | A plugin it requires is missing or not running. | Fix the plugin; it then starts by itself |
+| `approval_required` | The native code, or the whole tool, needs one review. | Approve |
+| `data_owner` | Its data belongs to another origin; see `data_owner`. | Choose |
+| `stopped` | The tool is disabled, or its package is being replaced. | Enable the tool |
+
+The tool's own `status` is `running` only while the backend is. `untrusted` and
+`disabled` win over `blocked`. An untrusted tool with a backend needs only the
+approval, never a separate **Trust**: approving trusts the tool too.
+
+### The data-owner question
+
+```json
+{
+  "from": {"kind": "catalog", "source": "acme/tools"},
+  "to": {"kind": "local"},
+  "paths": [{"path": "/home/me/.local/share/vosu/tool-data/meter", "bytes": 1200}],
+  "settings": 3,
+  "secrets": true
+}
+```
+
+`from` is `null` when no origin is recorded. `bytes` is `null` when unknown.
+`settings` counts the backend's stored values. `secrets` is `true` when any of
+them is text: the version that declared them may be gone, so vosu cannot tell a
+password from other text and does not promise that there is none.
+
+### Backend routes
+
+`<id>` is the tool id. Each answers with the tool's new view, except `logs`.
+
+| Route | Body |
+| --- | --- |
+| `POST /api/tools/<id>/backend/approval` | `{"backend_sha256", "library_sha256"}`, and `"trust_folder": <approval.folder>` to trust a development folder across rebuilds |
+| `DELETE /api/tools/<id>/backend/approval` | none; the backend stops |
+| `POST /api/tools/<id>/backend/restart` | `{"generation"}` as shown |
+| `POST /api/tools/<id>/backend/data` | `{"choice": "hand_over"}` or `{"choice": "delete"}`, with the question's `from` and `to` |
+| `GET /api/tools/<id>/backend/logs` | answers `{"id", "lines"}` |
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `invalid_request` | 400 | Malformed body |
+| `unknown_tool`, `no_backend` | 404 | No such tool, or it is web-only |
+| `approval_not_applicable` | 400 | Nothing needs, or has, an approval |
+| `approval_stale` | 409 | The files changed since they were shown; review the new view |
+| `generation_changed` | 409 | It restarted since it was shown |
+| `data_owner_changed` | 409 | The question is no longer the one that was answered |
+| `busy` | 409 | A catalog operation or another start is running; try again |
+| `not_saved` | 500 | Nothing changed, because it could not be written |
+
+There is no separate stop: disabling the tool stops its backend.
+
+### Settings
+
+`GET /api/tools/<id>/settings` keeps its members and gains `backend`: an object
+with `settings`, `values` and `secrets`, or `null`. While the data belongs to
+another origin, `backend` shows the defaults. `POST /api/tools/<id>/settings/backend`
+takes the same `[{"uniqueID", "value"}]`; an empty password keeps the stored
+one and `null` clears it. It answers `{"result": "success"}`, or
+`{"code", "error"}` with `invalid_settings` (400), `data_owner` (409) or
+`not_saved` (500).
+
+### Installing
+
+In an install plan, `adds[].backend.data_owner` holds the question when
+installing would meet another origin's data. Confirming then needs an answer
+for each such tool:
+
+```json
+{"approve": ["meter"], "data": {"meter": "hand_over"}}
+```
+
+A missing answer, or one nobody asked for, is refused like a wrong approval.
+The choice is applied after the files are installed. If the question changed
+meanwhile, nothing is applied and the tool shows `data_owner`.
+
+### Importing and replacing with a local build
+
+`POST /api/tools/import?filename=<name>.zip&replace=true` works as before. An
+imported tool with a backend then shows `approval_required`.
+
+A vosu that lists `local_official_builds` also takes `approve=true` for tools,
+which the replace dialog must send. It approves the exact uploaded backend,
+trusts the tool and starts it. When `local_build_data` is present, the same
+dialog shows it and also sends `hand_over=true`. Without that, the answer is 409
+`data_owner` with the question in `data_owner`, and nothing changes. When the
+new backend does not start, the answer is 409 `replacement_failed` and the old
+version, its approval and its data owner are back.
+
+### Uninstalling and leftovers
+
+The uninstall preview and `GET /api/catalog/leftover-data` describe a tool like
+any package, with `kind: "tool"`. Because a tool has two settings stores,
+`settings` is now a list for every kind, empty when nothing is saved:
+
+```json
+{"kind": "tool", "id": "meter",
+ "paths": [{"path": "…/tool-data/meter", "bytes": 1200}],
+ "settings": [
+   {"file": "…/tools/settings/meter.json", "values": null},
+   {"file": "…/plugins/settings.json", "values": 3}],
+ "in_use": false}
+```
+
+`values: null` means the whole file goes. A number means that many of this
+package's values go and the rest of the file stays. `in_use` is also `true`
+when a `vosu --tool` folder with the same id uses the data; it is then kept.
+
 ## Frozen host shapes
 
 These are fixed now because several parts of the host share them.
@@ -379,6 +550,11 @@ above, or absent. The tool's `target` is then a native target. Its `artifact`,
 `process_digests` and outer `approval` belong to plugins and stay empty. A vosu that does not know `backend`
 refuses the whole installed-package file. The updater's rollback must expect
 that; it is safe, but no catalog package loads until vosu is updated again.
+
+**Local build.** A tool's record gains `"local_build": true` while a local
+build has replaced its files. It is written before those files become visible,
+and only installing from the catalog removes it, in the same atomic write as the
+new record. Such a record keeps its own approval but vouches for nothing.
 
 **Data owner.** `<config>/tools/backend-owners.json`:
 `{"version": 1, "owners": {"<tool id>": {"kind": "catalog", "source": "…"}}}`,
