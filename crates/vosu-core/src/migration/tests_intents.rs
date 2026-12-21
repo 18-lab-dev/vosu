@@ -269,7 +269,7 @@ fn af2_transfer_is_copy_only_splits_secrets_and_never_reruns_after_completed() {
             "concurrency": 4,
             "client_id": "12345",
             "client_secret": secret_value,
-            "hide_owned": true,
+            "follow_current_map": true,
             "unlisted_legacy_key": "must-not-migrate"
         }))
         .unwrap(),
@@ -313,7 +313,7 @@ fn af2_transfer_is_copy_only_splits_secrets_and_never_reruns_after_completed() {
                 "client_secret".to_owned(),
                 "concurrency".to_owned(),
             ],
-            imported_web_tool_keys: vec!["hide_owned".to_owned()],
+            imported_web_tool_keys: vec!["follow_current_map".to_owned()],
         }
     );
 
@@ -335,13 +335,13 @@ fn af2_transfer_is_copy_only_splits_secrets_and_never_reruns_after_completed() {
     assert_eq!(plugin_vals["client_secret"], json!(secret_value));
     assert_eq!(plugin_vals["concurrency"], json!(4));
     assert!(!plugin_vals.contains_key("unlisted_legacy_key"));
-    assert!(!plugin_vals.contains_key("hide_owned"));
+    assert!(!plugin_vals.contains_key("follow_current_map"));
 
     let web_vals: Map<String, Value> = serde_json::from_slice(
         &fs::read(config.join("tools/settings/downloader-v2.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(web_vals.get("hide_owned"), Some(&json!(true)));
+    assert_eq!(web_vals.get("follow_current_map"), Some(&json!(true)));
     assert!(!web_vals.contains_key("client_secret"));
     assert!(!web_vals.contains_key("unlisted_legacy_key"));
 
@@ -567,7 +567,6 @@ fn af2_multi_target_crash_recovery_resumes_remaining_substeps_without_false_coll
                 "concurrency": 6,
                 "client_id": "cid-1",
                 "client_secret": "csec-1",
-                "hide_owned": true,
                 "follow_current_map": false
             }))
             .unwrap(),
@@ -675,7 +674,6 @@ fn af2_multi_target_crash_recovery_resumes_remaining_substeps_without_false_coll
             &fs::read(config.join("tools/settings/downloader-v2.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(web_vals["hide_owned"], json!(true));
         assert_eq!(web_vals["follow_current_map"], json!(false));
 
         // 1.x source files remain completely untouched.
@@ -702,7 +700,7 @@ fn af2_multi_target_crash_recovery_resumes_remaining_substeps_without_false_coll
     fs::write(data.join("tool-data/downloader/queue.db"), b"1x").unwrap();
     fs::write(
         config.join("tools/settings/downloader.json"),
-        serde_json::to_vec_pretty(&json!({"concurrency": 4, "hide_owned": true})).unwrap(),
+        serde_json::to_vec_pretty(&json!({"concurrency": 4, "follow_current_map": true})).unwrap(),
     )
     .unwrap();
 
@@ -731,7 +729,7 @@ fn af2_multi_target_crash_recovery_resumes_remaining_substeps_without_false_coll
     // Plant a genuine 2.0 web-tool setting collision BEFORE retrying.
     fs::write(
         config.join("tools/settings/downloader-v2.json"),
-        r#"{"hide_owned":false}"#,
+        r#"{"follow_current_map":false}"#,
     )
     .unwrap();
     let outcome = execute_af2_transfer(
@@ -756,5 +754,5 @@ fn af2_multi_target_crash_recovery_resumes_remaining_substeps_without_false_coll
         &fs::read(config.join("tools/settings/downloader-v2.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(web_after["hide_owned"], json!(false));
+    assert_eq!(web_after["follow_current_map"], json!(false));
 }

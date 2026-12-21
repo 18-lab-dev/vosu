@@ -30,6 +30,7 @@ fn downloader_schema() -> SettingsSchema {
             {"uniqueID":"concurrency","type":"number","title":"Concurrency","value":2},
             {"uniqueID":"max_file_mb","type":"number","title":"Max MB","value":100},
             {"uniqueID":"no_video","type":"checkbox","title":"No video","value":false},
+            {"uniqueID":"hide_owned","type":"checkbox","title":"Hide owned","value":true},
             {"uniqueID":"client_id","type":"text","title":"Client ID","value":""},
             {"uniqueID":"client_secret","type":"password","title":"Client secret","value":""}
         ]"#,
@@ -506,10 +507,11 @@ fn af2_transfer_is_copy_only_isolates_secrets_and_never_reruns_after_completed()
                 "client_id".to_owned(),
                 "client_secret".to_owned(),
                 "concurrency".to_owned(),
+                "hide_owned".to_owned(),
                 "max_file_mb".to_owned(),
                 "no_video".to_owned(),
             ],
-            imported_web_tool_keys: vec!["follow_current_map".to_owned(), "hide_owned".to_owned(),],
+            imported_web_tool_keys: vec!["follow_current_map".to_owned()],
         }
     );
 
@@ -534,7 +536,8 @@ fn af2_transfer_is_copy_only_isolates_secrets_and_never_reruns_after_completed()
     let plugin_vals = store.load("vosu.tools.downloader").unwrap();
     assert_eq!(plugin_vals.get("client_secret"), Some(&json!(secret)));
     assert_eq!(plugin_vals.get("concurrency"), Some(&json!(5)));
-    assert!(!plugin_vals.contains_key("hide_owned"));
+    assert_eq!(plugin_vals.get("hide_owned"), Some(&json!(true)));
+    assert!(!plugin_vals.contains_key("follow_current_map"));
     assert!(!plugin_vals.contains_key("unlisted_extra"));
 
     // Web tool settings hold ONLY web-tool keys — NEVER `client_secret` or unlisted keys.
@@ -544,8 +547,8 @@ fn af2_transfer_is_copy_only_isolates_secrets_and_never_reruns_after_completed()
         "secret leaked into web tool settings!"
     );
     let web_vals: Value = serde_json::from_str(&web_raw).unwrap();
-    assert_eq!(web_vals["hide_owned"], json!(true));
     assert_eq!(web_vals["follow_current_map"], json!(false));
+    assert!(web_vals.get("hide_owned").is_none());
     assert!(web_vals.get("client_secret").is_none());
     assert!(web_vals.get("unlisted_extra").is_none());
 
@@ -598,7 +601,7 @@ fn af2_transfer_detects_no_overwrite_collisions_across_all_destinations() {
             config.join("tools/settings/downloader.json"),
             serde_json::to_vec_pretty(&json!({
                 "concurrency": 4,
-                "hide_owned": true
+                "follow_current_map": true
             }))
             .unwrap(),
         )
@@ -625,7 +628,7 @@ fn af2_transfer_detects_no_overwrite_collisions_across_all_destinations() {
             "web_tool_settings" => {
                 fs::write(
                     config.join("tools/settings/downloader-v2.json"),
-                    r#"{"hide_owned":false}"#,
+                    r#"{"follow_current_map":false}"#,
                 )
                 .unwrap();
             }
@@ -690,7 +693,7 @@ fn af2_transfer_detects_no_overwrite_collisions_across_all_destinations() {
             "web_tool_settings" => {
                 assert_eq!(
                     fs::read_to_string(config.join("tools/settings/downloader-v2.json")).unwrap(),
-                    r#"{"hide_owned":false}"#
+                    r#"{"follow_current_map":false}"#
                 );
                 assert!(!data.join("plugins/vosu.tools.downloader").exists());
                 assert!(store.load("vosu.tools.downloader").unwrap().is_empty());
@@ -727,7 +730,7 @@ fn af2_transfer_resumes_cleanly_after_mid_transfer_interruption() {
             serde_json::to_vec_pretty(&json!({
                 "concurrency": 3,
                 "client_secret": "resume-secret",
-                "hide_owned": true
+                "follow_current_map": true
             }))
             .unwrap(),
         )
@@ -772,7 +775,7 @@ fn af2_transfer_resumes_cleanly_after_mid_transfer_interruption() {
         if stage == "after_web_settings" {
             fs::write(
                 config.join("tools/settings/downloader-v2.json"),
-                "{\n  \"hide_owned\": true\n}\n",
+                "{\n  \"follow_current_map\": true\n}\n",
             )
             .unwrap();
             spec.web_settings_copied = true;
@@ -814,6 +817,6 @@ fn af2_transfer_resumes_cleanly_after_mid_transfer_interruption() {
             Some(&json!("resume-secret"))
         );
         let web_vals = read_json_value(&config.join("tools/settings/downloader-v2.json"));
-        assert_eq!(web_vals["hide_owned"], json!(true));
+        assert_eq!(web_vals["follow_current_map"], json!(true));
     }
 }

@@ -14,6 +14,8 @@ mod config;
 mod installed;
 #[path = "migration/layouts.rs"]
 mod layouts;
+#[path = "migration/official_settings.rs"]
+mod official_settings;
 #[path = "migration/recovery.rs"]
 mod recovery;
 #[path = "migration/settings.rs"]

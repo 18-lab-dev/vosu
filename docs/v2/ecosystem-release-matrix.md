@@ -255,10 +255,10 @@ between the two columns only by amending this table.
 | lazer-library | → `vosu.tools.lazer-library` data dir | `lazer_data_dir` | — |
 | map-analysis | → `vosu.tools.map-analysis` data dir | `local_window`, `local_hop`, `strain_window`, `strain_hop` | `map-analysis-v2`: `follow_game`, `show_etterna`, `show_prism`, `show_quaver`, `show_interlude`, `show_osu`, `show_reform`, `show_dan7k`, `show_danln`, `timeline_system` |
 | server-pp | → `vosu.tools.server-pp` data dir | `calculators.folder`, `calculators.files`, `calculators.enabled`, `calculators.names`, `calculators.fuel`, `calculators.memory_mib` | — |
-| practice | → `vosu.tools.practice` data dir | `lead_in_ms`, `lead_out_ms`, `gap_ms`, `fade_ms`, `pitch_with_rate`, `export_dir`, `open_exports` | `practice-v2`: `map_analysis_timeline` |
+| practice | → `vosu.tools.practice` data dir | `lead_in_ms`, `lead_out_ms`, `gap_ms`, `fade_ms`, `pitch_with_rate`, `export_dir`, `open_exports`, `map_analysis_timeline` | `practice-v2`: none |
 | replay-renderer | → `vosu.tools.replay-renderer` data dir | all 22: `audio.master`, `audio.master_mute`, `audio.music`, `audio.hitsounds`, `audio.mute`, `audio.fallback`, `audio.limiter`, `osu_dir`, `songs_dir`, `skin`, `mania.scroll_speed`, `resolution`, `fps`, `outro_ms`, `fade_ms`, `output_dir`, `encoder`, `export_for`, `discord_mb`, `parallel_jobs`, `render_gpu`, `ffmpeg_path` | — |
 | skin-studio | → `vosu.tools.skin-studio` data dir | `stable_skins_dir`, `lazer_skins`, `credits` | `skin-studio-v2`: `start_ruleset` |
-| downloader | → `vosu.tools.downloader` data dir | `concurrency`, `max_file_mb`, `no_video`, `songs_dir`, `sources`, `client_id`, `client_secret` (write-only secret) | `downloader-v2`: `hide_owned`, `follow_current_map` |
+| downloader | → `vosu.tools.downloader` data dir | `concurrency`, `max_file_mb`, `no_video`, `hide_owned`, `sources`, `client_id`, `client_secret` (write-only secret); retired: `songs_dir` (imports go through the attached osu! client) | `downloader-v2`: `follow_current_map` |
 | map-preview | none (no service) | — | `map-preview-v2`: `skin`, `mania_scroll_speed`, `note_speed`, `show_bar`, `show_progress`, `controls_open` |
 | vosulay | → `vosu.vosulay` data dir | `backend`: no persisted managed-tool key (1.x used host-provided `VOSU_URL`); `autostart`: no user setting (1.x `tool.toml` set `service.startup = "always"`, preserved by the `true` default) | `vosulay-editor`: none |
 

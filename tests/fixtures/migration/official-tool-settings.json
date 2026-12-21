@@ -1,0 +1,204 @@
+{
+  "legacy_commit": "12ac7f19a29ebe2db19d352ed5fc9fc80e3fd4d8",
+  "current_commit": "59332e23fd643046a49fba684eb4f1d004b7250b",
+  "tools": {
+    "downloader": {
+      "legacy": [
+        {"uniqueID": "concurrency", "type": "number", "value": 1},
+        {"uniqueID": "max_file_mb", "type": "number", "value": 64},
+        {"uniqueID": "no_video", "type": "checkbox", "value": true},
+        {"uniqueID": "songs_dir", "type": "text", "value": ""},
+        {"uniqueID": "hide_owned", "type": "checkbox", "value": true},
+        {"uniqueID": "follow_current_map", "type": "checkbox", "value": true},
+        {"uniqueID": "sources", "type": "textarea", "value": "[\n  {\n    \"name\": \"osu.direct\",\n    \"base\": \"https://osu.direct\",\n    \"enabled\": true,\n    \"priority\": 0,\n    \"interval_ms\": 2000,\n    \"terms_url\": \"https://osu.direct/tos\",\n    \"automation_permitted\": true\n  }\n]"},
+        {"uniqueID": "client_id", "type": "text", "value": ""},
+        {"uniqueID": "client_secret", "type": "password", "value": ""}
+      ],
+      "plugin": [
+        {"uniqueID": "concurrency", "type": "number", "value": 1},
+        {"uniqueID": "max_file_mb", "type": "number", "value": 64},
+        {"uniqueID": "no_video", "type": "checkbox", "value": true},
+        {"uniqueID": "hide_owned", "type": "checkbox", "value": true},
+        {"uniqueID": "sources", "type": "textarea", "value": "[\n  {\n    \"name\": \"osu.direct\",\n    \"base\": \"https://osu.direct\",\n    \"enabled\": true,\n    \"priority\": 0,\n    \"interval_ms\": 2000,\n    \"terms_url\": \"https://osu.direct/tos\",\n    \"automation_permitted\": true\n  }\n]"},
+        {"uniqueID": "client_id", "type": "text", "value": ""},
+        {"uniqueID": "client_secret", "type": "password", "value": ""}
+      ],
+      "web": [
+        {"uniqueID": "follow_current_map", "type": "checkbox", "value": true}
+      ]
+    },
+    "lazer-library": {
+      "legacy": [
+        {"uniqueID": "lazer_data_dir", "type": "text", "value": ""}
+      ],
+      "plugin": [
+        {"uniqueID": "lazer_data_dir", "type": "text", "value": ""}
+      ],
+      "web": []
+    },
+    "map-analysis": {
+      "legacy": [
+        {"uniqueID": "follow_game", "type": "checkbox", "value": true},
+        {"uniqueID": "show_etterna", "type": "checkbox", "value": true},
+        {"uniqueID": "show_prism", "type": "checkbox", "value": true},
+        {"uniqueID": "show_quaver", "type": "checkbox", "value": true},
+        {"uniqueID": "show_interlude", "type": "checkbox", "value": true},
+        {"uniqueID": "show_osu", "type": "checkbox", "value": true},
+        {"uniqueID": "show_reform", "type": "checkbox", "value": true},
+        {"uniqueID": "show_dan7k", "type": "checkbox", "value": true},
+        {"uniqueID": "show_danln", "type": "checkbox", "value": true},
+        {"uniqueID": "timeline_system", "type": "options", "value": "etterna"},
+        {"uniqueID": "local_window", "type": "number", "value": 12},
+        {"uniqueID": "local_hop", "type": "number", "value": 1},
+        {"uniqueID": "strain_window", "type": "number", "value": 1},
+        {"uniqueID": "strain_hop", "type": "number", "value": 0.25}
+      ],
+      "plugin": [
+        {"uniqueID": "local_window", "type": "number", "value": 12},
+        {"uniqueID": "local_hop", "type": "number", "value": 1},
+        {"uniqueID": "strain_window", "type": "number", "value": 1},
+        {"uniqueID": "strain_hop", "type": "number", "value": 0.25}
+      ],
+      "web": [
+        {"uniqueID": "follow_game", "type": "checkbox", "value": true},
+        {"uniqueID": "show_etterna", "type": "checkbox", "value": true},
+        {"uniqueID": "show_prism", "type": "checkbox", "value": true},
+        {"uniqueID": "show_quaver", "type": "checkbox", "value": true},
+        {"uniqueID": "show_interlude", "type": "checkbox", "value": true},
+        {"uniqueID": "show_osu", "type": "checkbox", "value": true},
+        {"uniqueID": "show_reform", "type": "checkbox", "value": true},
+        {"uniqueID": "show_dan7k", "type": "checkbox", "value": true},
+        {"uniqueID": "show_danln", "type": "checkbox", "value": true},
+        {"uniqueID": "timeline_system", "type": "options", "value": "etterna"}
+      ]
+    },
+    "map-preview": {
+      "legacy": [
+        {"uniqueID": "skin", "type": "options", "value": "client"},
+        {"uniqueID": "mania_scroll_speed", "type": "number", "value": 0},
+        {"uniqueID": "note_speed", "type": "number", "value": 1},
+        {"uniqueID": "show_bar", "type": "checkbox", "value": true},
+        {"uniqueID": "show_progress", "type": "checkbox", "value": true},
+        {"uniqueID": "controls_open", "type": "checkbox", "value": false}
+      ],
+      "plugin": [],
+      "web": [
+        {"uniqueID": "skin", "type": "options", "value": "client"},
+        {"uniqueID": "mania_scroll_speed", "type": "number", "value": 0},
+        {"uniqueID": "note_speed", "type": "number", "value": 1},
+        {"uniqueID": "show_bar", "type": "checkbox", "value": true},
+        {"uniqueID": "show_progress", "type": "checkbox", "value": true},
+        {"uniqueID": "controls_open", "type": "checkbox", "value": false}
+      ]
+    },
+    "practice": {
+      "legacy": [
+        {"uniqueID": "lead_in_ms", "type": "number", "value": 2000},
+        {"uniqueID": "lead_out_ms", "type": "number", "value": 1000},
+        {"uniqueID": "gap_ms", "type": "number", "value": 2000},
+        {"uniqueID": "fade_ms", "type": "number", "value": 0},
+        {"uniqueID": "pitch_with_rate", "type": "checkbox", "value": false},
+        {"uniqueID": "export_dir", "type": "text", "value": ""},
+        {"uniqueID": "open_exports", "type": "checkbox", "value": true},
+        {"uniqueID": "map_analysis_timeline", "type": "checkbox", "value": true}
+      ],
+      "plugin": [
+        {"uniqueID": "lead_in_ms", "type": "number", "value": 2000},
+        {"uniqueID": "lead_out_ms", "type": "number", "value": 1000},
+        {"uniqueID": "gap_ms", "type": "number", "value": 2000},
+        {"uniqueID": "fade_ms", "type": "number", "value": 0},
+        {"uniqueID": "pitch_with_rate", "type": "checkbox", "value": false},
+        {"uniqueID": "export_dir", "type": "text", "value": ""},
+        {"uniqueID": "open_exports", "type": "checkbox", "value": true},
+        {"uniqueID": "map_analysis_timeline", "type": "checkbox", "value": true}
+      ],
+      "web": []
+    },
+    "replay-renderer": {
+      "legacy": [
+        {"uniqueID": "audio.master", "type": "number", "value": 100},
+        {"uniqueID": "audio.master_mute", "type": "number", "value": 0},
+        {"uniqueID": "audio.music", "type": "number", "value": 100},
+        {"uniqueID": "audio.hitsounds", "type": "number", "value": 80},
+        {"uniqueID": "audio.mute", "type": "number", "value": 0},
+        {"uniqueID": "audio.fallback", "type": "number", "value": 1},
+        {"uniqueID": "audio.limiter", "type": "number", "value": 1},
+        {"uniqueID": "osu_dir", "type": "text", "value": ""},
+        {"uniqueID": "songs_dir", "type": "text", "value": ""},
+        {"uniqueID": "skin", "type": "text", "value": ""},
+        {"uniqueID": "mania.scroll_speed", "type": "number", "value": 20},
+        {"uniqueID": "resolution", "type": "text", "value": "1920x1080"},
+        {"uniqueID": "fps", "type": "number", "value": 60},
+        {"uniqueID": "outro_ms", "type": "number", "value": 1250},
+        {"uniqueID": "fade_ms", "type": "number", "value": 250},
+        {"uniqueID": "output_dir", "type": "text", "value": ""},
+        {"uniqueID": "encoder", "type": "options", "value": "auto"},
+        {"uniqueID": "export_for", "type": "options", "value": "standard"},
+        {"uniqueID": "discord_mb", "type": "options", "value": "20"},
+        {"uniqueID": "parallel_jobs", "type": "number", "value": 0},
+        {"uniqueID": "render_gpu", "type": "text", "value": ""},
+        {"uniqueID": "ffmpeg_path", "type": "text", "value": ""}
+      ],
+      "plugin": [
+        {"uniqueID": "audio.master", "type": "number", "value": 100},
+        {"uniqueID": "audio.master_mute", "type": "number", "value": 0},
+        {"uniqueID": "audio.music", "type": "number", "value": 100},
+        {"uniqueID": "audio.hitsounds", "type": "number", "value": 80},
+        {"uniqueID": "audio.mute", "type": "number", "value": 0},
+        {"uniqueID": "audio.fallback", "type": "number", "value": 1},
+        {"uniqueID": "audio.limiter", "type": "number", "value": 1},
+        {"uniqueID": "osu_dir", "type": "text", "value": ""},
+        {"uniqueID": "songs_dir", "type": "text", "value": ""},
+        {"uniqueID": "skin", "type": "text", "value": ""},
+        {"uniqueID": "mania.scroll_speed", "type": "number", "value": 20},
+        {"uniqueID": "resolution", "type": "text", "value": "1920x1080"},
+        {"uniqueID": "fps", "type": "number", "value": 60},
+        {"uniqueID": "outro_ms", "type": "number", "value": 1250},
+        {"uniqueID": "fade_ms", "type": "number", "value": 250},
+        {"uniqueID": "output_dir", "type": "text", "value": ""},
+        {"uniqueID": "encoder", "type": "options", "value": "auto"},
+        {"uniqueID": "export_for", "type": "options", "value": "standard"},
+        {"uniqueID": "discord_mb", "type": "options", "value": "20"},
+        {"uniqueID": "parallel_jobs", "type": "number", "value": 0},
+        {"uniqueID": "render_gpu", "type": "text", "value": ""},
+        {"uniqueID": "ffmpeg_path", "type": "text", "value": ""}
+      ],
+      "web": []
+    },
+    "server-pp": {
+      "legacy": [
+        {"uniqueID": "calculators.folder", "type": "text", "value": ""},
+        {"uniqueID": "calculators.files", "type": "textarea", "value": ""},
+        {"uniqueID": "calculators.enabled", "type": "textarea", "value": "*"},
+        {"uniqueID": "calculators.names", "type": "textarea", "value": ""},
+        {"uniqueID": "calculators.fuel", "type": "number", "value": 10},
+        {"uniqueID": "calculators.memory_mib", "type": "number", "value": 16}
+      ],
+      "plugin": [
+        {"uniqueID": "calculators.folder", "type": "text", "value": ""},
+        {"uniqueID": "calculators.files", "type": "textarea", "value": ""},
+        {"uniqueID": "calculators.enabled", "type": "textarea", "value": "*"},
+        {"uniqueID": "calculators.names", "type": "textarea", "value": ""},
+        {"uniqueID": "calculators.fuel", "type": "number", "value": 10},
+        {"uniqueID": "calculators.memory_mib", "type": "number", "value": 16}
+      ],
+      "web": []
+    },
+    "skin-studio": {
+      "legacy": [
+        {"uniqueID": "stable_skins_dir", "type": "text", "value": ""},
+        {"uniqueID": "lazer_skins", "type": "checkbox", "value": true},
+        {"uniqueID": "credits", "type": "checkbox", "value": true},
+        {"uniqueID": "start_ruleset", "type": "options", "value": "follow"}
+      ],
+      "plugin": [
+        {"uniqueID": "stable_skins_dir", "type": "text", "value": ""},
+        {"uniqueID": "lazer_skins", "type": "checkbox", "value": true},
+        {"uniqueID": "credits", "type": "checkbox", "value": true}
+      ],
+      "web": [
+        {"uniqueID": "start_ruleset", "type": "options", "value": "follow"}
+      ]
+    }
+  }
+}
