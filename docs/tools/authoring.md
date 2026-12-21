@@ -8,7 +8,27 @@ description: "Manifest, UI, state, actions, settings and testing reference for 2
 
 New to tools? Follow [Create a tool](create-a-tool.md) from an empty directory to a published catalog. This page is the companion reference; the [tool protocol](protocol.md) is the contract for routes, launch sessions and the bridge, and [API v1](../v2/api-v1.md) for state, resources and actions.
 
-A 2.0 tool is a static web application. vosu serves its files; only the dashboard's **Open** gives a browser tab a launch session. No tool process is started. Native work belongs to a [plugin](../plugins/authoring.md) action.
+A 2.0 tool is a page that vosu serves. Only the dashboard's **Open** gives a browser tab a launch session, which it needs to call actions. Most tools are just that page. A tool that needs native code can bring its own [backend](#give-a-tool-its-own-backend).
+
+## Plugin or backend?
+
+First check that you need native code at all. A page can already read game state, load the chart's files and call the actions that vosu and installed plugins offer. You need native code for what a browser cannot do, such as reading the user's files, keeping a password or running a long calculation.
+
+If you do, ask one question: **who will use it?**
+
+- **Only this tool's page:** put it inside the tool, as its **backend**. The user gets one package to install, update and remove. Nothing else can call it.
+- **Anything else as well**, such as another tool, an overlay or a plugin: write a [plugin](../plugins/authoring.md). A plugin adds something to vosu that others can build on.
+
+| You are making | Write |
+| --- | --- |
+| A page that shows the current chart and combo | A web tool, no native code |
+| A downloader whose queue only its own page controls | A tool with a backend |
+| A page with an account password for its own service | A tool with a backend |
+| A search of the user's beatmaps that several tools use | A plugin |
+| A live value that overlays can show | A plugin: overlays only read state, and a backend cannot publish any |
+| Support for another game | A plugin |
+
+Not sure? If only your page needs it today, write a backend. You cannot open part of a backend to others later. If something else needs that part, move it into a plugin.
 
 ## Development launch
 
@@ -24,7 +44,7 @@ The [Hello web example](../../examples/tools/hello-web/) is a complete tool with
 
 - `field:<namespace>[.<field>…]` for state it reads, such as `field:vosu.play` or `field:vosu.osu.play.pp.current`;
 - `resource:<kind>` for files it loads through resource references, such as `resource:chart.background`;
-- `action:<plugin-id>.<name>` for each plugin action it invokes.
+- `action:<plugin-id>.<name>` for each plugin action it invokes. The tool's own backend is never listed.
 
 The install plan shows the list and an unresolved `requires` entry blocks the tool. An action is callable only when listed **and** resolved to an installed provider, and only from a tab with a live launch session. Field and resource requirements describe dependencies; they are not a read firewall. Put a capability in `optional` when the tool works without it. Built-in namespaces (`vosu.client`, `vosu.status`, `vosu.chart`, `vosu.play`, `vosu.skin`) resolve without installing anything; fields the current session does not fill remain absent or unknown.
 
@@ -70,19 +90,44 @@ their demand follows the subscription, not an HTTP read or a separate feed.
 Pass an `AbortSignal` to cancel: aborting before the request sends nothing, aborting while the job is being created still cancels it, and aborting later sends `DELETE`. Cancellation is advisory; a result that wins the race stands.
 
 The job deadline is 30 seconds even with `start`. For longer work, poll
-short status actions with the plugin's [operation id](../v2/api-v1.md#plugin-owned-operations-af3),
+short status actions with the provider's [operation id](../v2/api-v1.md#plugin-owned-operations-af3),
 not the start action's job id. Once ready, a short output action can
 attach a [protected artifact](../v2/api-v1.md#job-artifacts-af12) to its job:
 use `vosu.start` and `await handle.artifacts()` for authenticated `fetch`
 and `download`. Do not put the file at a public resource URL.
 
+## Give a tool its own backend
+
+vosu may not run backends yet: see the status line of the [tool backend contract](../v2/tool-backends.md), which is also the reference for every field and rule below.
+
+Start from [Hello backend](../../examples/tools/hello-backend/), a page with one action. The parts fit together like this:
+
+1. `[backend]` in `manifest.toml` names a folder, a library for each system you support, and the actions.
+2. The library is a Rust `cdylib` that uses the same [SDK](../plugins/authoring.md#pin-the-sdk-and-the-host-separately) as a plugin. vosu runs it in a separate process while the tool is enabled.
+3. The page calls an action by its full id, `tool.<tool id>.<action name>`:
+
+   ```js
+   await vosu.invoke('tool.hello-backend.greet', { name: 'Ada' }, { session: null });
+   ```
+
+What to know before you write more:
+
+- **The two permission lists are separate.** What the page uses goes in `[[requires]]` and `[[optional]]`; what the native code uses goes in `[[backend.requires]]` and `[[backend.optional]]`. The page does not list its own backend.
+- **Only the page can call it**, from a tab opened with **Open**. For the command line too, set `cli = true` on an action: `vosux <tool id> <action>`.
+- **Check every argument.** Describe each action's arguments as tightly as you can in its schema; vosu refuses anything else. A later version of the page can call the same actions without a new approval.
+- **Keep every file the native code needs in the backend folder, and never write there.** vosu compares the folder with the approved one before each start, so one new or changed file stops the backend. Links are not allowed. Write to the data folder instead, which `create` receives as `init.data_dir`.
+- **Passwords belong in the backend's settings.** Declare them in `settings_schema`, in the [same format as a plugin's](../plugins/authoring.md#package-the-capabilities-you-need). The page cannot read them. `settings.json` holds the page's settings, which any overlay can read.
+- **There is no public state.** Return results from actions, and files as [job artifacts](../v2/api-v1.md#job-artifacts-af12). An action has 30 seconds, as above.
+- **It is not sandboxed.** The code can use the user's files and network. Unless your source is trusted, users must approve it. An update that changes only the page does not ask again.
+- **Start `host` at `>=2.0.0-alpha.3`**, the first vosu that supports backends. The checker refuses a lower start.
+
 ## Settings
 
-Optional `settings.json` reuses the [overlay settings format](../../README.md#overlay-settings-profiles), including defaults and the dashboard editor; tools do not use profiles. `await vosu.settings()` returns the effective values with defaults applied. It is a public read that overlays can make too, so `password` settings are never included: a web tool cannot read a secret. A credential belongs in the settings of the plugin that uses it. Re-read settings when the tab regains focus rather than caching them for its lifetime.
+Optional `settings.json` reuses the [overlay settings format](../../README.md#overlay-settings-profiles), including defaults and the dashboard editor; tools do not use profiles. `await vosu.settings()` returns the effective values with defaults applied. It is a public read that overlays can make too, so `password` settings are never included: a page cannot read a secret. A credential belongs in the settings of the backend or plugin that uses it. Re-read settings when the tab regains focus rather than caching them for its lifetime.
 
 ## Distribution
 
-A release is a ZIP with `manifest.toml` at the root, the UI files, `settings.json` when used, and redistributable license texts. List it under `tools` in `catalog-v2.json` and validate the catalog and extracted packages with the SDK's [`vosu-package-check`](../v2/catalog-v2.md#package-checker-af10). See [publishing](create-a-tool.md#9-package-and-publish) and [catalog identity updates](catalog.md). Any native dependency is a separately reviewed plugin package: an untrusted-source process plugin needs explicit native approval and is not sandboxed. Official tools are maintained in [vosu-tools](https://github.com/18-lab-dev/vosu-tools); vosu embeds none.
+A release is a ZIP with `manifest.toml` at the root, the UI files, `settings.json` when used, and redistributable license texts. List it under `tools` in `catalog-v2.json` and validate the catalog and extracted packages with the SDK's [`vosu-package-check`](../v2/catalog-v2.md#package-checker-af10). See [publishing](create-a-tool.md#9-package-and-publish) and [catalog identity updates](catalog.md). A tool with a [backend](#give-a-tool-its-own-backend) has one ZIP per system instead of one `any` ZIP, and each needs a `backend_sha256` in the catalog. `vosu-package-check --backend-digest <extracted package> --target <target>` prints it; do not compute it yourself. A plugin that the tool needs is a separately reviewed package. Native code from an untrusted source needs explicit approval, and neither kind is sandboxed. Official tools are maintained in [vosu-tools](https://github.com/18-lab-dev/vosu-tools); vosu embeds none.
 
 ## Test a tool
 

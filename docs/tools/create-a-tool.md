@@ -6,7 +6,7 @@ description: "Build a 2.0 web tool, connect it to live state and a plugin action
 
 # Create a tool
 
-A vosu **tool** is a static web application hosted beside your overlays. It reads live game state through [API v1](../v2/api-v1.md) without a credential. A tab launched from the dashboard can also invoke its declared actions through the tool bridge. A tool runs no process of its own: native work belongs to a [plugin](../plugins/authoring.md) action. Here you will build **Hello web**: a live chart and play readout with the chart's background, a setting, and an optional beatmap import action, then package it for other users.
+A vosu **tool** is a static web application hosted beside your overlays. It reads live game state through [API v1](../v2/api-v1.md) without a credential. A tab launched from the dashboard can also invoke its declared actions through the tool bridge. This tutorial's tool has no native code. If yours needs some, finish this page first, then read [Plugin or backend?](authoring.md#plugin-or-backend). Here you will build **Hello web**: a live chart and play readout with the chart's background, a setting, and an optional beatmap import action, then package it for other users.
 
 ## 1. Prepare
 
@@ -229,7 +229,7 @@ On the Tools page, choose this tool's **Settings**, change **Accuracy decimals**
 
 ## 8. Call a plugin action
 
-Tools reach native work only through plugin actions. The bundled osu! plugin declares `vosu.osu.beatmap.import`, which imports a `.osz` archive into the focused osu! client. An independently packaged native plugin needs its own reviewed install plan, with [native approval](../plugins/authoring.md#runtime-trust-and-native-approval) where required. Declare this action optional so the readout can work without a resolved import capability:
+A page reaches native work through actions: those of plugins, as here, or those of the tool's [own backend](authoring.md#give-a-tool-its-own-backend). The bundled osu! plugin declares `vosu.osu.beatmap.import`, which imports a `.osz` archive into the focused osu! client. An independently packaged native plugin needs its own reviewed install plan, with [native approval](../plugins/authoring.md#runtime-trust-and-native-approval) where required. Declare this action optional so the readout can work without a resolved import capability:
 
 ```sh
 cat >> "$TOOL/manifest.toml" <<'EOF'

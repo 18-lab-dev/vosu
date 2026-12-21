@@ -401,6 +401,20 @@ vosu-package-check --catalog "$DIST/catalog-v2.json" --packages-root "$DIST/extr
   --host-version "$HOST_VERSION" --source "$OFFICIAL_SOURCE" --registry-context "$REGISTRY_CONTEXT"
 ```
 
+A tool with a [backend](tool-backends.md) needs `1.0.0-alpha.4` or later,
+which is not published yet. For each of its targets the checker computes the
+backend digest from the extracted package and compares it with the entry's
+`backend_sha256`. A link, a special file or a name that is not portable
+anywhere in the backend folder fails. To get the value for the catalog, a
+publisher's script runs:
+
+```sh
+vosu-package-check --backend-digest "$DIST/extracted/tools/<id>/<T>" --target <T>
+```
+
+It prints the digest and nothing else. It does not validate the rest of the
+package.
+
 It reads already-extracted package roots (each repository's scripts keep
 download, archive-safety and extraction), the explicit application version,
 the exact source identity and a registration-context file whose format S0
@@ -434,10 +448,11 @@ exactly; then every catalog id is checked as official and namespace schemas
 compile with official provenance. `registrations` and `namespace_revisions`
 map field for field onto `Registration`/`NamespaceRevision`
 (`provenance`: `third-party`, `official` or `trusted-bundled`), and
-`common_defs_schema` is the host release's `common-defs.schema.json`. Each
-plugin target's library, settings schema and action schemas must exist in the
-package. Action schemas compile through the SDK's bounded-profile compiler
-(`manifest::action_schema`), the settings schema parses through
+`common_defs_schema` is the host release's `common-defs.schema.json`. The
+library, settings schema and action schemas of each plugin or tool backend
+target must exist in the package. Action schemas compile through the SDK's
+bounded-profile compiler (`manifest::action_schema`), the settings schema
+parses through
 `manifest::settings::SettingsSchema::parse`, and every package path, byte
 bound and portable-name rule comes from `manifest::files`; vosu's installer
 and plugin loader call the same functions, so the checker cannot pass a

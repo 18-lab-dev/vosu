@@ -89,6 +89,15 @@ namespace revisions to validate against, and the host release's
 example's `context.rs`. A pass grants no trust: only the host decides which
 source is official.
 
+Checking a tool with its own native backend needs `1.0.0-alpha.4` or later.
+Its catalog entry lists a `backend_sha256` for each target. Print it from the
+extracted package:
+
+```sh
+sdk-tools/bin/vosu-package-check \
+    --backend-digest "$PWD/dist/extracted/tools/<id>/<T>" --target "<T>"
+```
+
 ## Not in this crate
 
 Synchronous read plans for vosu's own bundled readers and the registration

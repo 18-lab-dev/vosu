@@ -1,6 +1,8 @@
 # Authoring a native plugin
 
-Choose a plugin when your extension needs native code, a state provider, or an action. A [tool](../tools/authoring.md) is a static UI that can request actions; an [overlay](../overlays/authoring.md) reads state and resources and cannot invoke actions. Neither runs a native service. osu! is the supported game; the common state layer is designed so readers need not hard-code a game where a common field suffices.
+A plugin adds something to vosu itself that others can use: support for a game, live state, or actions for more than one tool. If only one tool's page needs your native code, do not write a plugin. Put it inside that tool as its [backend](../tools/authoring.md#give-a-tool-its-own-backend), so users install one package. [Plugin or backend?](../tools/authoring.md#plugin-or-backend) has examples.
+
+A [tool](../tools/authoring.md) is a page that can call actions; an [overlay](../overlays/authoring.md) reads state and resources and cannot invoke actions. osu! is the supported game; the common state layer is designed so readers need not hard-code a game where a common field suffices.
 
 ## Pin the SDK and the host separately
 
@@ -18,6 +20,7 @@ vosu-plugin-api = "=1.0.0-alpha.3"
 | --- | --- |
 | `vosu-plugin-api` `1.0.0-alpha.2` | Rust SDK release; alpha.2 adds job-artifact codecs and host calls that alpha.1 does not have. |
 | `vosu-plugin-api` `1.0.0-alpha.3` | First SDK with package checking for `[runtime.linux]`; older checkers reject the runtime table. It adds no native ABI requirements. |
+| `vosu-plugin-api` `1.0.0-alpha.4` | Not published yet. First SDK that parses and checks a [tool backend](../v2/tool-backends.md). The library itself can use an older SDK. |
 | `abi_version = 1` | Native ABI major; the shared library exports `vosu_plugin_entry_v1`. Additive opcodes do not change that symbol. |
 | `host` | Semver requirement on the **vosu application**, not the SDK. Use `>=2.0.0, <3.0.0` for stable-only packages. Explicitly include the prerelease of the host you support when testing alphas; `>=2.0.0` does not admit an alpha. For packages using `[runtime.linux]`, use `>=2.0.0-alpha.2, <3.0.0`: the first host alpha does not accept the table. |
 | `manifest_version = 1`, `catalog_version = 2` | Package and catalog formats, not ABI or application versions. |
@@ -31,7 +34,7 @@ package-check workflow.
 
 ## Package the capabilities you need
 
-Every ZIP puts [`manifest.toml`](../v2/catalog-v2.md#package-manifest-v2-manifesttoml) at its root. A `kind = "plugin"` manifest has a dotted id (use a namespace you own), a runtime request, the ABI major and a relative library path per native target (`x86_64-unknown-linux-gnu` `.so`, `x86_64-pc-windows-msvc` `.dll`). `kind = "tool"` has `[ui]` instead; `kind = "overlay"` has a root `index.html` and can set a `resolution`. Do not mix kind-specific sections.
+Every ZIP puts [`manifest.toml`](../v2/catalog-v2.md#package-manifest-v2-manifesttoml) at its root. A `kind = "plugin"` manifest has a dotted id (use a namespace you own; `tool.` is reserved for tool backends), a runtime request, the ABI major and a relative library path per native target (`x86_64-unknown-linux-gnu` `.so`, `x86_64-pc-windows-msvc` `.dll`). `kind = "tool"` has `[ui]` instead; `kind = "overlay"` has a root `index.html` and can set a `resolution`. Do not mix kind-specific sections.
 
 - Only plugins declare `[[provides]]`. Publish a whole namespace with a package-relative JSON Schema whose `title` is the namespace. The host reads the bounded [schema and sampling annotations](../v2/catalog-v2.md#capability-fields-plugin-tool-and-overlay-manifests); it does **not** validate every state publication against a third-party JSON Schema. Keep public values safe at the producer.
 - Use `[[requires]]` for capabilities you cannot run without, `[[optional]]` for those you can do without. Capabilities include `field:`, `resource:`, `action:` and `game:`; overlays may only require or optionally use fields and resources. Declare exactly what you need. A plugin's ABI read and action grants are enforced; HTTP reads under API v1's peer policy are not made private by a capability declaration.
