@@ -1,14 +1,17 @@
 use super::tests::{
-    OFFICIAL, Plaintext, Server, catalog, plan, plugin, prerequisites, record, sha, zip,
+    OFFICIAL, Plaintext, Server, TARGET, catalog, plan, plugin, prerequisites, record, sha, zip,
 };
 use super::*;
 use crate::catalog::plans::{CatalogJob, PlanRegistry};
 use crate::migration::{
     IntentStatus, load_journal, save_journal, tests_intents::seed_legacy_runtime,
 };
+use crate::plugin::settings::{PluginSettingsStore, SettingsStorage};
 use crate::runtime::catalog_migration::MigrationRuntime;
+use crate::tools::backend_owner::{BackendOwner, BackendOwnerStore};
 use serde_json::{Value, json};
 use std::fs;
+use vosu_plugin_api::catalog::Catalog;
 
 const PREVIEW_INTENT: &str = "tool:18-lab-dev/vosu-tools:map-preview";
 const PREVIEW_AF2: &str = "af2:map-preview:map-preview-v2";
@@ -469,4 +472,188 @@ async fn af2_collision_keeps_both_sides_and_still_hands_off_the_plugin() {
     let summary = crate::migration::load_migration_summary(&fixture.config()).unwrap();
     assert_eq!(summary.intents[0].status["state"], "collision");
     assert!(summary.intents[0].target_id.is_none());
+}
+
+const PRACTICE_INTENT: &str = "tool:18-lab-dev/vosu-tools:practice";
+const PRACTICE_AF2: &str = "af2:practice:practice-v2";
+
+/// The one-package 2.0 practice tool, or an earlier one that is only a page.
+fn practice(fixture: &Fixture, version: &str, backend: bool) -> PinnedPlan {
+    let mut manifest = format!(
+        "kind = \"tool\"\nmanifest_version = 1\nid = \"practice-v2\"\nname = \"Practice\"\n\
+         version = \"{version}\"\nhost = \"^2\"\nreplaces = [\"practice\"]\n[ui]\nroot = \"web\"\n"
+    );
+    let mut files = vec![("web/index.html", &b"<!doctype html>"[..])];
+    let mut entry = json!({"id":"practice-v2","name":"Practice","version":version,"host":"^2",
+        "replaces":["practice"]});
+    let mut package = json!({"url":fixture.server.url("/practice.zip")});
+    if backend {
+        manifest += &format!(
+            "[backend]\nroot = \"backend\"\nabi_version = 1\n\
+             settings_schema = \"settings.schema.json\"\n\
+             [backend.targets.{TARGET}]\nlibrary = \"lib/practice.so\"\n"
+        );
+        files.push(("backend/lib/practice.so", b"native"));
+        files.push((
+            "backend/settings.schema.json",
+            br#"[{"uniqueID":"lead_in_ms","type":"number","title":"Lead-in","value":1000}]"#,
+        ));
+        let root = tempfile::tempdir().unwrap();
+        for (name, bytes) in &files {
+            let path = root.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let PackageManifest::Tool(tool) = PackageManifest::parse_with_backends(&manifest).unwrap()
+        else {
+            unreachable!()
+        };
+        let digest = tool.backend.unwrap();
+        let digest = digest.digest(root.path(), "practice-v2", TARGET).unwrap();
+        package["backend_sha256"] = json!(installed::hex(&digest.backend_sha256));
+        entry["backend"] = json!({"actions":[]});
+    }
+    files.insert(0, ("manifest.toml", manifest.as_bytes()));
+    let archive = zip(&files);
+    package["sha256"] = json!(sha(&archive));
+    package["size"] = json!(archive.len());
+    fixture.server.serve("/practice.zip", archive);
+    entry["packages"] = json!({if backend { TARGET } else { "any" }: package});
+    let catalog = json!({"catalog_version":2,"name":"S7","published":"now","tools":[entry]});
+    plan(
+        &Catalog::parse_with_backends(&catalog.to_string()).unwrap(),
+        &record(OFFICIAL, true),
+        PackageKind::Tool,
+        "practice-v2",
+    )
+}
+
+/// 1.x practice with one copy and one changed setting.
+async fn legacy_practice() -> Fixture {
+    let fixture = Fixture::new("practice").await;
+    let data = fixture.root.path().join("tool-data/practice");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("index.json"), b"1.x index").unwrap();
+    fs::write(
+        fixture.config().join("tools/settings/practice.json"),
+        br#"{"lead_in_ms":2500}"#,
+    )
+    .unwrap();
+    let mut journal = load_journal(&fixture.config()).unwrap().unwrap();
+    for intent in &mut journal.pending_intents {
+        intent.resolved_target_id = Some("practice-v2".into());
+    }
+    save_journal(&fixture.config(), &mut journal).unwrap();
+    fixture
+}
+
+impl Fixture {
+    fn waits(&self, origin: &BackendOwner) -> bool {
+        MigrationRuntime::open(&self.config(), None).blocks_backend("practice-v2", origin)
+    }
+
+    /// The backend's index, its settings and their owner.
+    fn practice_state(&self) -> (Option<Vec<u8>>, Value, Option<BackendOwner>) {
+        let config = self.config();
+        let stored = PluginSettingsStore::open(&config);
+        (
+            fs::read(self.root.path().join("tool-data/practice-v2/index.json")).ok(),
+            Value::Object(stored.load("tool.practice-v2").unwrap()),
+            BackendOwnerStore::open(&config.join("tools"))
+                .owner("practice-v2")
+                .unwrap(),
+        )
+    }
+}
+
+fn from_catalog(source: &str) -> BackendOwner {
+    BackendOwner::Catalog {
+        source: record(source, true).identity,
+    }
+}
+
+#[tokio::test]
+async fn a_backend_waits_until_its_1x_data_settings_and_owner_are_in_place() {
+    for crash in [false, true] {
+        let fixture = legacy_practice().await;
+        assert!(fixture.waits(&from_catalog(OFFICIAL)));
+        // Neither of these ever gets the 1.x data, so neither may wait for it.
+        assert!(!fixture.waits(&BackendOwner::Local {}));
+        assert!(!fixture.waits(&from_catalog("acme/tools")));
+
+        let executor = fixture.executor();
+        if crash {
+            executor.inject(Faults {
+                crash: Some(commit::FaultPoint::RecordsPublished),
+                fail: None,
+            });
+        }
+        let plan = practice(&fixture, "1.0.0", true).for_migration(PRACTICE_INTENT.into());
+        let job = install(&executor, plan).await;
+        if crash {
+            assert_eq!(job.error.as_deref(), Some("simulated crash"));
+            assert!(fixture.waits(&from_catalog(OFFICIAL)));
+            assert_eq!(fixture.practice_state(), (None, json!({}), None));
+            fixture.executor().load_committed().await;
+        } else {
+            assert_eq!(job.status, "completed", "{:?}", job.error);
+        }
+        let moved = (
+            Some(b"1.x index".to_vec()),
+            json!({"lead_in_ms": 2500}),
+            Some(from_catalog(OFFICIAL)),
+        );
+        assert_eq!(fixture.practice_state(), moved);
+        assert!(!fixture.waits(&from_catalog(OFFICIAL)));
+        assert_eq!(fixture.status(PRACTICE_INTENT), IntentStatus::Completed);
+        assert_eq!(fixture.status(PRACTICE_AF2), IntentStatus::Completed);
+        let prefs = fixture.prefs();
+        assert!(prefs.get("practice").is_none());
+        assert_eq!(prefs["practice-v2"]["trusted"], true);
+        let old = fixture.root.path().join("tool-data/practice/index.json");
+        assert_eq!(fs::read(old).unwrap(), b"1.x index");
+        assert!(!fixture.root.path().join("plugins").exists());
+    }
+}
+
+#[tokio::test]
+async fn the_1x_data_waits_for_the_official_package_that_has_the_backend() {
+    let fixture = legacy_practice().await;
+    let nothing = (None, json!({}), None);
+    let plan = practice(&fixture, "1.0.0", false).for_migration(PRACTICE_INTENT.into());
+    let job = install(&fixture.executor(), plan).await;
+    assert_eq!(job.status, "completed", "{:?}", job.error);
+    assert_eq!(fixture.practice_state(), nothing);
+    assert_eq!(fixture.status(PRACTICE_AF2), IntentStatus::Pending);
+    assert!(fixture.waits(&from_catalog(OFFICIAL)));
+
+    // The update that brings the backend, replaced by a local build before the
+    // next start: the catalog's record stays, but the files are not its own.
+    let executor = fixture.executor();
+    executor.inject(Faults {
+        crash: Some(commit::FaultPoint::RecordsPublished),
+        fail: None,
+    });
+    let job = install(&executor, practice(&fixture, "1.1.0", true)).await;
+    assert_eq!(job.error.as_deref(), Some("simulated crash"));
+    let store = InstalledStore::open(fixture.layout.clone()).unwrap();
+    store.set_local_build("practice-v2", true).unwrap();
+    fixture.executor().load_committed().await;
+    assert_eq!(fixture.practice_state(), nothing);
+
+    let store = InstalledStore::open(fixture.layout.clone()).unwrap();
+    store.set_local_build("practice-v2", false).unwrap();
+    fixture.executor().load_committed().await;
+    assert_eq!(fixture.practice_state().0.unwrap(), b"1.x index");
+    assert_eq!(fixture.status(PRACTICE_AF2), IntentStatus::Completed);
+}
+
+#[tokio::test]
+async fn an_unreadable_journal_keeps_only_the_official_backends_waiting() {
+    let fixture = legacy_practice().await;
+    fs::write(crate::migration::journal_path(&fixture.config()), b"{").unwrap();
+    let migration = MigrationRuntime::open(&fixture.config(), None);
+    assert!(migration.blocks_backend("practice-v2", &from_catalog(OFFICIAL)));
+    assert!(!migration.blocks_backend("practice-v2", &BackendOwner::Local {}));
+    assert!(!migration.blocks_backend("meter", &from_catalog(OFFICIAL)));
 }

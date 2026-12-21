@@ -35,10 +35,12 @@ pub mod summary;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_af2;
+#[cfg(test)]
 mod tests_crash;
 #[cfg(test)]
 pub(crate) mod tests_intents;
-pub use af2_transfer::Af2Settings;
+pub use af2_transfer::{Af2Owners, Af2Settings, Af2Stores};
 
 use std::collections::BTreeMap;
 use std::io;
@@ -142,6 +144,10 @@ pub enum MigrationError {
         "plugin settings store is unavailable or corrupt; repair plugins/settings.json before retrying"
     )]
     PluginSettingsStoreFailed,
+    #[error(
+        "the owners of tool data are unknown or could not be saved; repair tools/backend-owners.json before retrying"
+    )]
+    BackendOwnersFailed,
     #[error("migrated catalog sources could not be published")]
     SourcesPublishFailed,
     #[error("refusing to operate on symlinked migration path {label}")]

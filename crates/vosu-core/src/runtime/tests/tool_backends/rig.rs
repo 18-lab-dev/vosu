@@ -175,11 +175,10 @@ impl Rig {
             tokio::runtime::Handle::current(),
         );
         let version = semver::Version::parse(VERSION).unwrap();
-        let handoff = Arc::new(RootHandoff::for_test(
-            Arc::clone(&host),
-            base.join("plugin-data"),
-            version.clone(),
-        ));
+        let handoff = Arc::new(
+            RootHandoff::for_test(Arc::clone(&host), base.join("plugin-data"), version.clone())
+                .with_migration_for_test(&config),
+        );
         let catalog = Arc::new(CatalogRuntime::open(
             Arc::clone(&host),
             CatalogHost {
@@ -225,7 +224,7 @@ impl Rig {
             approvals: Arc::clone(&approvals),
             catalog: Arc::downgrade(&catalog),
             pool: crate::plugin::WorkerPool::new(1, 16),
-            migrating: Box::new(|_, _| false),
+            migrating: handoff.migration_gate(),
         });
         handoff.attach_tools_for_test(Arc::clone(&registry));
         let providers = Arc::new(Providers {

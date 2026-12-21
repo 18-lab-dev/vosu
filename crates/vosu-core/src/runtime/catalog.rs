@@ -262,8 +262,29 @@ impl RootHandoff {
         }
     }
 
+    /// Whether a tool's backend must wait for its 1.x data.
+    pub(super) fn migration_gate(self: &Arc<Self>) -> crate::tools::Migrating {
+        let handoff = Arc::downgrade(self);
+        Box::new(move |tool, origin| {
+            handoff.upgrade().is_some_and(|handoff| {
+                let migration = handoff.migration.as_ref();
+                migration.is_some_and(|migration| migration.blocks_backend(tool, origin))
+            })
+        })
+    }
+
+    #[cfg(all(test, feature = "test-harness"))]
+    pub(super) fn with_migration_for_test(mut self, config: &Path) -> Self {
+        let settings = Arc::clone(self.host.settings());
+        self.migration = Some(MigrationRuntime::open(config, Some(settings)));
+        self
+    }
+
     #[cfg(all(test, feature = "test-harness"))]
     pub(super) fn attach_tools_for_test(&self, tools: Arc<crate::tools::ToolRegistry>) {
+        if let Some(migration) = &self.migration {
+            migration.attach_tools(&tools);
+        }
         let _ = self.tools.set(tools);
     }
 
@@ -581,7 +602,7 @@ impl CatalogComposition {
             approvals,
             catalog: Arc::downgrade(&self.runtime),
             pool: Arc::clone(&self.handoff.pool),
-            migrating: Box::new(|_, _| false),
+            migrating: self.handoff.migration_gate(),
         });
     }
 

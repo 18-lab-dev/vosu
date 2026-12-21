@@ -23,6 +23,8 @@ use crate::{
     tools::backend_owner::BackendOwner,
 };
 
+#[path = "tool_backends/migration.rs"]
+mod migration;
 #[path = "tool_backends/rig.rs"]
 mod rig;
 use rig::*;

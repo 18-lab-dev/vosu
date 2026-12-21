@@ -1,5 +1,5 @@
 //! AF.2 settings parity: every setting an official 1.x tool saved lands in the
-//! 2.0 half (plugin or page) whose own settings document declares it.
+//! 2.0 half (native code or page) whose own settings document declares it.
 //!
 //! `official-tool-settings.json` lists the value-bearing `uniqueID`/`type`/
 //! `value` of each tool's settings documents in `18-lab-dev/vosu-tools`: the
@@ -12,10 +12,11 @@ use std::fs;
 
 use serde_json::{Map, Value, json};
 use vosu_core::migration::{
-    AF2_TRANSFER_MAP, Af2TransferOutcome, MigrationOutcome, execute_af2_transfer,
+    AF2_TRANSFER_MAP, Af2Stores, Af2TransferOutcome, MigrationOutcome, execute_af2_transfer,
     run_local_migration,
 };
 use vosu_core::plugin::settings::PluginSettingsStore;
+use vosu_core::tools::backend_owner::BackendOwnerStore;
 use vosu_plugin_api::manifest::settings::SettingsSchema;
 use vosu_sys::platform::BuildChannel;
 
@@ -95,7 +96,10 @@ fn every_saved_official_setting_reaches_the_half_that_declares_it() {
             &data,
             &mut journal,
             &format!("af2:{tool}:{target}"),
-            &store,
+            Af2Stores {
+                settings: &store,
+                owners: &BackendOwnerStore::open(&config.join("tools")),
+            },
             Some(&schema),
         );
         assert_eq!(

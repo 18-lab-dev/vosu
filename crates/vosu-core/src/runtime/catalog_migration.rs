@@ -1,4 +1,5 @@
 //! Catalog operation-gate extension for the normal-root migration journal.
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -14,12 +15,16 @@ use crate::catalog::{
     sources::{SourceIdentity, SourceSnapshot},
 };
 use crate::plugin::settings::PluginSettingsService;
-use crate::tools::{self, ToolRegistry};
+use crate::tools::{
+    self, ToolRegistry,
+    backend_owner::{BackendOwner, BackendOwnerStore},
+};
 
 use crate::migration::{
-    AF2_TRANSFER_MAP, Af2TransferOutcome, CatalogSourceLookup, IntentKind, IntentStatus,
-    MigrationError, MigrationJournal, MigrationSummary, PendingIntent, SharedSummary, af2_row_for,
-    execute_af2_transfer, load_journal, load_migration_summary, resolve_intents, save_journal,
+    AF2_TRANSFER_MAP, Af2Owners, Af2Stores, Af2TransferOutcome, Af2TransferRow,
+    CatalogSourceLookup, IntentKind, IntentStatus, MigrationError, MigrationJournal,
+    MigrationSummary, PendingIntent, SharedSummary, af2_row_for, execute_af2_transfer,
+    load_journal, load_migration_summary, resolve_intents, save_journal,
 };
 
 pub(crate) struct MigrationRuntime {
@@ -28,6 +33,41 @@ pub(crate) struct MigrationRuntime {
     tools: OnceLock<Weak<ToolRegistry>>,
     settings: Option<Arc<PluginSettingsService>>,
     refreshed: AtomicBool,
+    /// Tools whose 1.x data has not arrived yet; `None` while the journal
+    /// cannot be read.
+    awaiting_data: parking_lot::RwLock<Option<BTreeSet<&'static str>>>,
+}
+
+impl Af2Owners for BackendOwnerStore {
+    fn owner(&self, tool: &str) -> Result<Option<BackendOwner>, MigrationError> {
+        Self::owner(self, tool).map_err(|_| MigrationError::BackendOwnersFailed)
+    }
+
+    fn record(&self, tool: &str, owner: BackendOwner) -> Result<(), MigrationError> {
+        self.set(tool, Some(owner))
+            .map_err(|_| MigrationError::BackendOwnersFailed)
+    }
+}
+
+/// The tools whose backends must not start before their 1.x data arrived.
+fn awaiting_data(config: &Path) -> Option<BTreeSet<&'static str>> {
+    let journal = load_journal(config).ok()?;
+    let intents = journal.map(|journal| journal.pending_intents);
+    Some(
+        intents
+            .iter()
+            .flatten()
+            .filter(|intent| {
+                intent.kind == IntentKind::Af2CrossKindTransfer
+                    && !matches!(
+                        intent.status,
+                        IntentStatus::Completed | IntentStatus::Collision { .. }
+                    )
+            })
+            .filter_map(|intent| af2_row_for(&intent.legacy_id, &intent.official_source))
+            .filter_map(Af2TransferRow::owned_tool)
+            .collect(),
+    )
 }
 
 impl LegacyReplacement {
@@ -60,6 +100,7 @@ impl MigrationRuntime {
             tools: OnceLock::new(),
             settings,
             refreshed: AtomicBool::new(false),
+            awaiting_data: parking_lot::RwLock::new(awaiting_data(config)),
         }
     }
 
@@ -103,6 +144,23 @@ impl MigrationRuntime {
         )
     }
 
+    /// Whether the backend of `tool` from `origin` must wait: its first start
+    /// would create the data folder that its 1.x data has yet to be copied to.
+    /// Only the row's official package gets that data. Reads no file.
+    pub(crate) fn blocks_backend(&self, tool: &str, origin: &BackendOwner) -> bool {
+        let BackendOwner::Catalog { source } = origin else {
+            return false;
+        };
+        AF2_TRANSFER_MAP
+            .iter()
+            .any(|row| row.owned_tool() == Some(tool) && row.official_source == source.as_str())
+            && self
+                .awaiting_data
+                .read()
+                .as_ref()
+                .is_none_or(|tools| tools.contains(tool))
+    }
+
     fn tools(&self) -> Option<Arc<ToolRegistry>> {
         self.tools.get()?.upgrade()
     }
@@ -123,6 +181,7 @@ impl MigrationRuntime {
             summary = summary.map(MigrationSummary::hide_unverified_targets);
         }
         *self.summary.write() = summary;
+        *self.awaiting_data.write() = awaiting_data(&self.config);
     }
 }
 
@@ -397,6 +456,11 @@ impl MigrationHandoff for MigrationRuntime {
         if matches!(row.status, IntentStatus::Collision { .. }) {
             return Ok(());
         }
+        // The data of a tool's backend waits for the official package that has
+        // the backend, not for a local build or a page without one.
+        if target.owned_tool().is_some() && (record.local_build || record.backend.is_none()) {
+            return Ok(());
+        }
         let old = row.legacy_id.clone();
         let has_web_successor = target.target_web_tool.is_some();
         let registry = self.tools();
@@ -414,12 +478,20 @@ impl MigrationHandoff for MigrationRuntime {
                 ));
                 &fallback
             };
+            // The registry answers from memory, so it must see the new owner.
+            let own_store;
+            let owners = if let Some(registry) = &registry {
+                registry.backend_owners()
+            } else {
+                own_store = BackendOwnerStore::open(&self.config.join("tools"));
+                &own_store
+            };
             let result = execute_af2_transfer(
                 &self.config,
                 data,
                 &mut journal,
                 &intent_id,
-                settings,
+                Af2Stores { settings, owners },
                 schema.as_ref(),
             );
             self.refresh_summary();

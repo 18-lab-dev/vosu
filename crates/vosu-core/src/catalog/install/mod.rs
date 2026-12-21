@@ -805,18 +805,24 @@ async fn transfer_before_load(
     .map_err(|_| InstallError::Worker)?
 }
 
+/// What the package's native half, a plugin or a tool's backend, can be set to.
 pub(crate) fn installed_settings_schema(
     layout: &InstallLayout,
     record: &InstalledRecord,
 ) -> Result<Option<vosu_plugin_api::manifest::settings::SettingsSchema>, InstallError> {
     use vosu_plugin_api::manifest::settings::{MAX_SETTINGS_SCHEMA_BYTES, SettingsSchema};
-    let PackageManifest::Plugin(plugin) = read_manifest(layout, record)? else {
+    let path = match read_manifest(layout, record)? {
+        PackageManifest::Plugin(plugin) => plugin.settings_schema,
+        PackageManifest::Tool(tool) => tool.backend.and_then(|backend| {
+            let path = backend.settings_schema?;
+            Some(format!("{}/{path}", backend.root))
+        }),
+        PackageManifest::Overlay(_) => None,
+    };
+    let Some(path) = path else {
         return Ok(None);
     };
-    let Some(path) = plugin.settings_schema else {
-        return Ok(None);
-    };
-    let root = layout.destination(PackageKind::Plugin, &record.id)?;
+    let root = layout.destination(record.package_kind(), &record.id)?;
     let text = preflight::read_asset(&root, &path, MAX_SETTINGS_SCHEMA_BYTES)?;
     SettingsSchema::parse(&text)
         .map(Some)

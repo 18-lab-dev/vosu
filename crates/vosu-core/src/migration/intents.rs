@@ -10,7 +10,7 @@
 //! - `>1` claims -> `IntentStatus::Conflict { candidates }` (never first-pick)
 //! - lookup error -> `IntentStatus::RetryableError` (never falls back to another source)
 //!
-//! AF.2 cross-kind transfers are strictly copy-only (never moving or deleting
+//! AF.2 transfers are strictly copy-only (never moving or deleting
 //! 1.x bytes), fail closed with `IntentStatus::Collision` if any destination
 //! data or setting already exists, and never re-run after `IntentStatus::Completed`.
 
@@ -36,12 +36,36 @@ pub use super::af2_transfer::{Af2TransferOutcome, execute_af2_transfer};
 pub struct Af2TransferRow {
     pub legacy_tool_id: &'static str,
     pub official_source: &'static str,
+    /// The plugin that takes over the native half.
     pub target_plugin: Option<&'static str>,
+    /// `tool.<target_web_tool>` when that tool's own backend takes it over
+    /// (ADR 0029). Never set together with `target_plugin`.
+    pub target_backend: Option<&'static str>,
     pub copy_durable_data: bool,
     pub plugin_settings_keys: &'static [&'static str],
     pub secret_plugin_keys: &'static [&'static str],
     pub target_web_tool: Option<&'static str>,
     pub web_tool_settings_keys: &'static [&'static str],
+}
+
+impl Af2TransferRow {
+    /// Where the native half keeps its settings in `<config>/plugins/settings.json`.
+    pub fn native_id(&self) -> Option<&'static str> {
+        self.target_plugin.or(self.target_backend)
+    }
+
+    /// The native half's data folder: its parent below `<data>` and its name.
+    pub fn data_folder(&self) -> Option<(&'static str, &'static str)> {
+        match self.target_plugin {
+            Some(plugin) => Some(("plugins", plugin)),
+            None => self.owned_tool().map(|tool| ("tool-data", tool)),
+        }
+    }
+
+    /// The tool whose stored backend data has a recorded owner.
+    pub fn owned_tool(&self) -> Option<&'static str> {
+        self.target_backend.and(self.target_web_tool)
+    }
 }
 
 /// Complete closed AF.2 cross-kind transfer table (9 official 1.x tools).
@@ -50,6 +74,7 @@ pub const AF2_TRANSFER_MAP: [Af2TransferRow; 9] = [
         legacy_tool_id: "lazer-library",
         official_source: "18-lab-dev/vosu-tools",
         target_plugin: Some("vosu.tools.lazer-library"),
+        target_backend: None,
         copy_durable_data: true,
         plugin_settings_keys: &["lazer_data_dir"],
         secret_plugin_keys: &[],
@@ -60,6 +85,7 @@ pub const AF2_TRANSFER_MAP: [Af2TransferRow; 9] = [
         legacy_tool_id: "map-analysis",
         official_source: "18-lab-dev/vosu-tools",
         target_plugin: Some("vosu.tools.map-analysis"),
+        target_backend: None,
         copy_durable_data: true,
         plugin_settings_keys: &["local_window", "local_hop", "strain_window", "strain_hop"],
         secret_plugin_keys: &[],
@@ -80,7 +106,8 @@ pub const AF2_TRANSFER_MAP: [Af2TransferRow; 9] = [
     Af2TransferRow {
         legacy_tool_id: "server-pp",
         official_source: "18-lab-dev/vosu-tools",
-        target_plugin: Some("vosu.tools.server-pp"),
+        target_plugin: None,
+        target_backend: Some("tool.server-pp-v2"),
         copy_durable_data: true,
         plugin_settings_keys: &[
             "calculators.folder",
@@ -97,7 +124,8 @@ pub const AF2_TRANSFER_MAP: [Af2TransferRow; 9] = [
     Af2TransferRow {
         legacy_tool_id: "practice",
         official_source: "18-lab-dev/vosu-tools",
-        target_plugin: Some("vosu.tools.practice"),
+        target_plugin: None,
+        target_backend: Some("tool.practice-v2"),
         copy_durable_data: true,
         plugin_settings_keys: &[
             "lead_in_ms",
@@ -116,7 +144,8 @@ pub const AF2_TRANSFER_MAP: [Af2TransferRow; 9] = [
     Af2TransferRow {
         legacy_tool_id: "replay-renderer",
         official_source: "18-lab-dev/vosu-tools",
-        target_plugin: Some("vosu.tools.replay-renderer"),
+        target_plugin: None,
+        target_backend: Some("tool.replay-renderer-v2"),
         copy_durable_data: true,
         plugin_settings_keys: &[
             "audio.master",
@@ -149,7 +178,8 @@ pub const AF2_TRANSFER_MAP: [Af2TransferRow; 9] = [
     Af2TransferRow {
         legacy_tool_id: "skin-studio",
         official_source: "18-lab-dev/vosu-tools",
-        target_plugin: Some("vosu.tools.skin-studio"),
+        target_plugin: None,
+        target_backend: Some("tool.skin-studio-v2"),
         copy_durable_data: true,
         plugin_settings_keys: &["stable_skins_dir", "lazer_skins", "credits"],
         secret_plugin_keys: &[],
@@ -159,7 +189,8 @@ pub const AF2_TRANSFER_MAP: [Af2TransferRow; 9] = [
     Af2TransferRow {
         legacy_tool_id: "downloader",
         official_source: "18-lab-dev/vosu-tools",
-        target_plugin: Some("vosu.tools.downloader"),
+        target_plugin: None,
+        target_backend: Some("tool.downloader-v2"),
         copy_durable_data: true,
         plugin_settings_keys: &[
             "concurrency",
@@ -178,6 +209,7 @@ pub const AF2_TRANSFER_MAP: [Af2TransferRow; 9] = [
         legacy_tool_id: "map-preview",
         official_source: "18-lab-dev/vosu-tools",
         target_plugin: None,
+        target_backend: None,
         copy_durable_data: false,
         plugin_settings_keys: &[],
         secret_plugin_keys: &[],
@@ -195,6 +227,7 @@ pub const AF2_TRANSFER_MAP: [Af2TransferRow; 9] = [
         legacy_tool_id: "vosulay",
         official_source: "18-lab-dev/vosulay",
         target_plugin: Some("vosu.vosulay"),
+        target_backend: None,
         copy_durable_data: true,
         plugin_settings_keys: &[],
         secret_plugin_keys: &[],
@@ -456,13 +489,15 @@ pub fn resolve_intents(
                         .any(|entry| entry.kind == PackageKind::Plugin && entry.id == plugin_id)
                         .then_some(plugin_id)
                 } else if let Some(web_tool_id) = row.target_web_tool {
-                    entries
+                    // Conflicting claims pick nothing, as for the tool itself.
+                    let claims: Vec<_> = entries
                         .iter()
-                        .any(|entry| {
+                        .filter(|entry| {
                             entry.kind == PackageKind::Tool
-                                && entry.id == web_tool_id
                                 && entry.replaces.contains(&intent.legacy_id)
                         })
+                        .collect();
+                    (!claims.is_empty() && claims.iter().all(|entry| entry.id == web_tool_id))
                         .then_some(web_tool_id)
                 } else {
                     None

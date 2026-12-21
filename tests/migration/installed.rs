@@ -7,12 +7,14 @@ use std::fs;
 use axum::body::Bytes;
 use axum::http::{Method, StatusCode};
 use serde_json::{Map, Value, json};
+use vosu_core::catalog::sources::SourceIdentity;
 use vosu_core::migration::{
-    AF2_TRANSFER_MAP, Af2TransferOutcome, CatalogSourceLookup, IntentStatus, MigrationOutcome,
-    ValidatedCatalogEntry, execute_af2_transfer, load_journal, resolve_intents,
+    AF2_TRANSFER_MAP, Af2Stores, Af2TransferOutcome, CatalogSourceLookup, IntentStatus,
+    MigrationOutcome, ValidatedCatalogEntry, execute_af2_transfer, load_journal, resolve_intents,
     run_local_migration, save_journal,
 };
 use vosu_core::plugin::settings::{PluginSettingsStore, SettingsStorage};
+use vosu_core::tools::backend_owner::{BackendOwner, BackendOwnerStore};
 use vosu_core::tools::{ExtraRoots, ToolRegistry};
 use vosu_overlay_host::CounterService;
 use vosu_plugin_api::manifest::PackageKind;
@@ -406,7 +408,7 @@ fn official_intents_cover_zero_one_multiple_wrong_kind_and_lookup_error_without_
             candidates: vec!["practice-alt".to_owned(), "practice-v2".to_owned()],
         }
     );
-    let practice_transfer = find("af2:practice:vosu.tools.practice");
+    let practice_transfer = find("af2:practice:practice-v2");
     assert_eq!(practice_transfer.status, IntentStatus::Pending);
     assert_eq!(practice_transfer.resolved_target_id, None);
     assert_eq!(
@@ -487,14 +489,17 @@ fn af2_transfer_is_copy_only_isolates_secrets_and_never_reruns_after_completed()
         panic!("expected Completed");
     };
 
-    let intent_id = "af2:downloader:vosu.tools.downloader";
+    let intent_id = "af2:downloader:downloader-v2";
     let dl_schema = downloader_schema();
     let outcome = execute_af2_transfer(
         &config,
         &data,
         &mut journal,
         intent_id,
-        &store,
+        Af2Stores {
+            settings: &store,
+            owners: &BackendOwnerStore::open(&config.join("tools")),
+        },
         Some(&dl_schema),
     )
     .unwrap();
@@ -525,15 +530,15 @@ fn af2_transfer_is_copy_only_isolates_secrets_and_never_reruns_after_completed()
         settings_bytes
     );
 
-    // Durable data copied to `<data>/plugins/vosu.tools.downloader/`.
+    // Durable data copied to `<data>/tool-data/downloader-v2/`.
     assert_eq!(
-        fs::read(data.join("plugins/vosu.tools.downloader/nested/queue.db")).unwrap(),
+        fs::read(data.join("tool-data/downloader-v2/nested/queue.db")).unwrap(),
         data_bytes
     );
 
     // Plugin settings store holds allowlisted plugin keys including `client_secret`,
     // never web-tool keys or unlisted keys.
-    let plugin_vals = store.load("vosu.tools.downloader").unwrap();
+    let plugin_vals = store.load("tool.downloader-v2").unwrap();
     assert_eq!(plugin_vals.get("client_secret"), Some(&json!(secret)));
     assert_eq!(plugin_vals.get("concurrency"), Some(&json!(5)));
     assert_eq!(plugin_vals.get("hide_owned"), Some(&json!(true)));
@@ -555,7 +560,7 @@ fn af2_transfer_is_copy_only_isolates_secrets_and_never_reruns_after_completed()
     // Modify 2.0 destination after completion; re-running MUST return AlreadyCompleted
     // and never overwrite post-transfer edits!
     fs::write(
-        data.join("plugins/vosu.tools.downloader/nested/queue.db"),
+        data.join("tool-data/downloader-v2/nested/queue.db"),
         b"2.0-user-updated",
     )
     .unwrap();
@@ -564,13 +569,16 @@ fn af2_transfer_is_copy_only_isolates_secrets_and_never_reruns_after_completed()
         &data,
         &mut journal,
         intent_id,
-        &store,
+        Af2Stores {
+            settings: &store,
+            owners: &BackendOwnerStore::open(&config.join("tools")),
+        },
         Some(&dl_schema),
     )
     .unwrap();
     assert_eq!(rerun, Af2TransferOutcome::AlreadyCompleted);
     assert_eq!(
-        fs::read(data.join("plugins/vosu.tools.downloader/nested/queue.db")).unwrap(),
+        fs::read(data.join("tool-data/downloader-v2/nested/queue.db")).unwrap(),
         b"2.0-user-updated"
     );
 }
@@ -579,7 +587,7 @@ fn af2_transfer_is_copy_only_isolates_secrets_and_never_reruns_after_completed()
 fn af2_transfer_detects_no_overwrite_collisions_across_all_destinations() {
     let schemas = bundled_migration_schemas();
     let dl_schema = downloader_schema();
-    let intent_id = "af2:downloader:vosu.tools.downloader";
+    let intent_id = "af2:downloader:downloader-v2";
 
     for kind in ["data_dir", "plugin_settings", "web_tool_settings"] {
         let tmp = tempfile::tempdir().unwrap();
@@ -610,9 +618,9 @@ fn af2_transfer_detects_no_overwrite_collisions_across_all_destinations() {
         let store = PluginSettingsStore::open(&config);
         match kind {
             "data_dir" => {
-                fs::create_dir_all(data.join("plugins/vosu.tools.downloader")).unwrap();
+                fs::create_dir_all(data.join("tool-data/downloader-v2")).unwrap();
                 fs::write(
-                    data.join("plugins/vosu.tools.downloader/existing.dat"),
+                    data.join("tool-data/downloader-v2/existing.dat"),
                     b"keep-2x-data",
                 )
                 .unwrap();
@@ -620,7 +628,7 @@ fn af2_transfer_detects_no_overwrite_collisions_across_all_destinations() {
             "plugin_settings" => {
                 store
                     .store(
-                        "vosu.tools.downloader",
+                        "tool.downloader-v2",
                         &Map::from_iter([("concurrency".to_owned(), json!(9))]),
                     )
                     .unwrap();
@@ -646,7 +654,10 @@ fn af2_transfer_detects_no_overwrite_collisions_across_all_destinations() {
             &data,
             &mut journal,
             intent_id,
-            &store,
+            Af2Stores {
+                settings: &store,
+                owners: &BackendOwnerStore::open(&config.join("tools")),
+            },
             Some(&dl_schema),
         )
         .unwrap();
@@ -672,22 +683,19 @@ fn af2_transfer_detects_no_overwrite_collisions_across_all_destinations() {
         match kind {
             "data_dir" => {
                 assert_eq!(
-                    fs::read(data.join("plugins/vosu.tools.downloader/existing.dat")).unwrap(),
+                    fs::read(data.join("tool-data/downloader-v2/existing.dat")).unwrap(),
                     b"keep-2x-data"
                 );
-                assert!(!data.join("plugins/vosu.tools.downloader/item.dat").exists());
-                assert!(store.load("vosu.tools.downloader").unwrap().is_empty());
+                assert!(!data.join("tool-data/downloader-v2/item.dat").exists());
+                assert!(store.load("tool.downloader-v2").unwrap().is_empty());
                 assert!(!config.join("tools/settings/downloader-v2.json").exists());
             }
             "plugin_settings" => {
                 assert_eq!(
-                    store
-                        .load("vosu.tools.downloader")
-                        .unwrap()
-                        .get("concurrency"),
+                    store.load("tool.downloader-v2").unwrap().get("concurrency"),
                     Some(&json!(9))
                 );
-                assert!(!data.join("plugins/vosu.tools.downloader").exists());
+                assert!(!data.join("tool-data/downloader-v2").exists());
                 assert!(!config.join("tools/settings/downloader-v2.json").exists());
             }
             "web_tool_settings" => {
@@ -695,8 +703,8 @@ fn af2_transfer_detects_no_overwrite_collisions_across_all_destinations() {
                     fs::read_to_string(config.join("tools/settings/downloader-v2.json")).unwrap(),
                     r#"{"follow_current_map":false}"#
                 );
-                assert!(!data.join("plugins/vosu.tools.downloader").exists());
-                assert!(store.load("vosu.tools.downloader").unwrap().is_empty());
+                assert!(!data.join("tool-data/downloader-v2").exists());
+                assert!(store.load("tool.downloader-v2").unwrap().is_empty());
             }
             _ => unreachable!(),
         }
@@ -707,7 +715,7 @@ fn af2_transfer_detects_no_overwrite_collisions_across_all_destinations() {
 fn af2_transfer_resumes_cleanly_after_mid_transfer_interruption() {
     let schemas = bundled_migration_schemas();
     let dl_schema = downloader_schema();
-    let intent_id = "af2:downloader:vosu.tools.downloader";
+    let intent_id = "af2:downloader:downloader-v2";
 
     for stage in ["after_data", "after_plugin_settings", "after_web_settings"] {
         let tmp = tempfile::tempdir().unwrap();
@@ -751,19 +759,25 @@ fn af2_transfer_resumes_cleanly_after_mid_transfer_interruption() {
             .unwrap();
         let spec = intent.af2_transfer.as_mut().unwrap();
 
+        // The owner is recorded before the first substep.
+        let source = SourceIdentity::parse("18-lab-dev/vosu-tools").unwrap();
+        BackendOwnerStore::open(&config.join("tools"))
+            .set(
+                "downloader-v2",
+                Some(BackendOwner::Catalog {
+                    source: source.identity,
+                }),
+            )
+            .unwrap();
         // Substep 1 committed: data copied.
-        fs::create_dir_all(data.join("plugins/vosu.tools.downloader")).unwrap();
-        fs::write(
-            data.join("plugins/vosu.tools.downloader/queue.db"),
-            b"1x-queue",
-        )
-        .unwrap();
+        fs::create_dir_all(data.join("tool-data/downloader-v2")).unwrap();
+        fs::write(data.join("tool-data/downloader-v2/queue.db"), b"1x-queue").unwrap();
         spec.data_copied = true;
 
         if matches!(stage, "after_plugin_settings" | "after_web_settings") {
             store
                 .store(
-                    "vosu.tools.downloader",
+                    "tool.downloader-v2",
                     &Map::from_iter([
                         ("concurrency".to_owned(), json!(3)),
                         ("client_secret".to_owned(), json!("resume-secret")),
@@ -790,7 +804,10 @@ fn af2_transfer_resumes_cleanly_after_mid_transfer_interruption() {
             &data,
             &mut reloaded,
             intent_id,
-            &fresh_store,
+            Af2Stores {
+                settings: &fresh_store,
+                owners: &BackendOwnerStore::open(&config.join("tools")),
+            },
             Some(&dl_schema),
         )
         .unwrap();
@@ -806,12 +823,12 @@ fn af2_transfer_resumes_cleanly_after_mid_transfer_interruption() {
             .unwrap();
         assert_eq!(final_intent.status, IntentStatus::Completed);
         assert_eq!(
-            fs::read(data.join("plugins/vosu.tools.downloader/queue.db")).unwrap(),
+            fs::read(data.join("tool-data/downloader-v2/queue.db")).unwrap(),
             b"1x-queue"
         );
         assert_eq!(
             fresh_store
-                .load("vosu.tools.downloader")
+                .load("tool.downloader-v2")
                 .unwrap()
                 .get("client_secret"),
             Some(&json!("resume-secret"))

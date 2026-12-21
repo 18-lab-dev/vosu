@@ -10,7 +10,7 @@ pub mod action_authority;
 mod action_authority_tests;
 pub mod backend_owner;
 mod backends;
-pub use backends::BackendParts;
+pub use backends::{BackendParts, Migrating};
 pub mod capabilities;
 mod catalog;
 mod lease;

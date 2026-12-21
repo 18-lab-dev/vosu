@@ -140,9 +140,9 @@ mutation needs one.
 
 **2026-12-21, owner decision ([ADR 0029](../decisions/0029-tool-backends.md)).**
 Five of the pairs above become one tool each, with a private
-[backend](tool-backends.md). The table above and the plugin rows of sections 4
-and 5 for these five stay in force until the host runs backends and each
-package is converted. No catalog v2 with the pairs has been published.
+[backend](tool-backends.md). Sections 4 and 5 already describe the merged
+packages. The table above stays in force for a package until it is converted.
+No catalog v2 with the pairs has been published.
 
 | Plugin it replaces | Becomes the backend of | Durable data moves to | Settings key moves to |
 | --- | --- | --- | --- |
@@ -154,8 +154,9 @@ package is converted. No catalog v2 with the pairs has been published.
 
 Data moves from `<data>/plugins/<plugin id>`. Settings move between keys of
 `<config>/plugins/settings.json`; secrets keep their values. Page settings stay
-in `<config>/tools/settings/<tool id>.json`. For a 1.x user, section 5's
-transfer writes straight to the new places.
+in `<config>/tools/settings/<tool id>.json`. This move is only for an install
+that has the pairs. For a 1.x user, section 5's transfer writes straight to the
+new places.
 
 Action names stay the same below the new id: `vosu.tools.practice.generated.list`
 becomes `tool.practice-v2.generated.list`, or `vosux practice-v2 generated.list`.
@@ -208,15 +209,21 @@ pointer or resource kind, settings/data owner and named test, is T0's
 plan's complex-router inventory. Renaming a frozen action below after T0
 lands requires an amendment here.
 
-| Plugin | Frozen action names |
+**2026-12-21 ([ADR 0029](../decisions/0029-tool-backends.md)).** Five plugins
+became tool backends. Their action names below keep their spelling under the new
+id, for example `tool.practice-v2.generated.list`. They are private: only the
+tool's own page and, with `cli = true`, `vosux <tool id> <action>` can call them,
+so they have no `action:` capability and no version of their own.
+
+| Plugin or tool backend | Frozen action names |
 | --- | --- |
 | `vosu.tools.lazer-library` | `library.status`, `beatmaps.query`, `beatmapsets.query`, `skins.query`, `scores.query` |
 | `vosu.tools.map-analysis` | `calculate`, `beatmap.query`, `timeline.query`, `sections.query` |
-| `vosu.tools.server-pp` | `calculate`, `servers.query` |
-| `vosu.tools.practice` | `generate.start`, `generate.status`, `generate.cancel`, `profiles.list`, `profiles.save`, `profiles.delete`, `generated.list`, `generated.delete`, `generated.open`, `import` |
-| `vosu.tools.downloader` | `workspace.*`, `lookup`, `search.start`, `search.status`, `search.cancel`, `library.*`, `queue.*`, `download.status`, `download.pause`, `download.resume`, `download.retry`, `download.cancel`, `import` (the `*` sets are fixed by T0) |
-| `vosu.tools.replay-renderer` | `context.query`, `replays.list`, `replay.upload.begin`/`append`/`finish`/`abort`, `replay.open`, `sizes.list`, `sizes.save`, `sizes.last.set`, `layout.set`, `export.settings.set`, `overlay.size.set`, `sizes.delete`, `overlays.list`, `assets.open`, `presets.list`, `presets.save`, `presets.delete`, `render.start`, `render.status`, `render.cancel`, `render.plan`, `render.output`, `preview.start`, `preview.state.set`, `preview.stop`, `skin.upload.begin`/`append`/`finish`/`abort`, `skins.delete` |
-| `vosu.tools.skin-studio` | `library.query`, `skin.query`, `skin.save`, `folders.add`, `folders.forget`, `build.start`/`status`/`cancel`, `export.start`/`status`/`cancel`, `export.open`, `upload.begin`/`append`/`finish`/`abort`, `uploads.remove`, `plays.last`, `rows.query`, `derive`, `review`, `apply`, `restore` (each with `.start`/`.status`/`.cancel` forms where the work is long), `applied.query`, `applied.unfinished` |
+| `tool.server-pp-v2` | `calculate`, `servers.query` |
+| `tool.practice-v2` | `generate.start`, `generate.status`, `generate.cancel`, `profiles.list`, `profiles.save`, `profiles.delete`, `generated.list`, `generated.delete`, `generated.open`, `import` |
+| `tool.downloader-v2` | `workspace.*`, `lookup`, `search.start`, `search.status`, `search.cancel`, `library.*`, `queue.*`, `download.status`, `download.pause`, `download.resume`, `download.retry`, `download.cancel`, `import` (the `*` sets are fixed by T0) |
+| `tool.replay-renderer-v2` | `context.query`, `replays.list`, `replay.upload.begin`/`append`/`finish`/`abort`, `replay.open`, `sizes.list`, `sizes.save`, `sizes.last.set`, `layout.set`, `export.settings.set`, `overlay.size.set`, `sizes.delete`, `overlays.list`, `assets.open`, `presets.list`, `presets.save`, `presets.delete`, `render.start`, `render.status`, `render.cancel`, `render.plan`, `render.output`, `preview.start`, `preview.state.set`, `preview.stop`, `skin.upload.begin`/`append`/`finish`/`abort`, `skins.delete` |
+| `tool.skin-studio-v2` | `library.query`, `skin.query`, `skin.save`, `folders.add`, `folders.forget`, `build.start`/`status`/`cancel`, `export.start`/`status`/`cancel`, `export.open`, `upload.begin`/`append`/`finish`/`abort`, `uploads.remove`, `plays.last`, `rows.query`, `derive`, `review`, `apply`, `restore` (each with `.start`/`.status`/`.cancel` forms where the work is long), `applied.query`, `applied.unfinished` |
 | `vosu.vosulay` | `start`, `stop`, `restart`, `status` (all `session = "none"`), plus one concrete action per editor operation routed to the existing `ManageEditor` authority; never a `message`/passthrough action |
 
 The four vosulay lifecycle actions also follow the
@@ -230,6 +237,9 @@ Session and CLI rules:
   without one: utility queries and edits are `session = "none"` (or
   `optional`), never `required`. Removing a no-game path is a regression,
   not a simplification.
+- Server pp's page gets its live results through a backend action that is added
+  with the merged package. It takes the place of the removed `current` and `pp`
+  state.
 - `vosu.osu.beatmap.import` calls from practice and downloader use the
   session handle captured when the user started the operation; focus changes
   never retarget them. Stable `queued`/F5-required and lazer `submitted` are
@@ -239,17 +249,18 @@ Session and CLI rules:
 
 Exposure ledger (AF.6). Public means readable under API v1 peer policy by
 any overlay, tool or API client; protected means reachable only through an
-action the caller holds a grant for.
+action the caller holds a grant for, or through a backend's private action. A
+tool backend has no namespace, so it can publish nothing.
 
-| Plugin | Public (session namespace / session-published resources) | Protected (action results, B0 artifacts) |
+| Plugin or tool backend | Public (session namespace / session-published resources) | Protected (action results, B0 artifacts) |
 | --- | --- | --- |
 | lazer-library | `status` summary for the current session | query results; chart/skin/replay bytes for no-game use through B0 artifacts |
 | map-analysis | `current`, `timeline`, `sections`, `status` (below) | `calculate`, `*.query` results |
-| server-pp | `current`, `pp` | `calculate`, `servers.query` |
-| practice | none required; T4 may publish current-chart views per session, never generated files or paths | profiles, generated list, previews (B0), import results |
-| downloader | none required | workspace, lookup, search, library, queue and download state; credentials are never returned, even to its own UI |
+| server-pp | none; the plugin's `current` and `pp` are removed | `calculate`, `servers.query`, live results |
+| practice | none | profiles, generated list, previews (B0), import results |
+| downloader | none | workspace, lookup, search, library, queue and download state; credentials are never returned, even to its own UI |
 | replay-renderer | none; its 1.x read list was empty | every former GET: context, replay list, replays, assets, presets, plans, outputs (B0) |
-| skin-studio | only safe, session-published skin assets already public through `vosu.skin` | library, skin, exports (B0), plays, rows, applied state |
+| skin-studio | none; safe skin assets stay public through `vosu.skin` | library, skin, exports (B0), plays, rows, applied state |
 | vosulay | none | status and editor operations |
 
 Raw host paths, credentials and private replay/skin lists never appear in a
@@ -273,21 +284,28 @@ follow the same generation rule.
 ## 5. Settings and durable data transfer
 
 AF.2's closed map. M8's core migration executes it once, through its
-journal (A8.3); plugin code never reads a 1.x tool root, and no plugin gets a
-permission to copy arbitrary legacy directories. Secrets and settings the
-native code consumes go to the plugin's `settings_schema`; presentation-only
-settings go to the web tool's `settings.json`. A component unit may move a key
-between the two columns only by amending this table.
+journal (A8.3); plugin and backend code never reads a 1.x tool root, and no
+package gets a permission to copy arbitrary legacy directories. Secrets and
+settings the native code consumes go to the `settings_schema` of the plugin or
+backend; presentation-only settings go to the web tool's `settings.json`. A
+component unit may move a key between the two columns only by amending this table.
 
-| 1.x tool | Durable data `<data>/tool-data/<id>/` | To plugin settings | To web tool settings |
+What the native half is decides where its data and settings go:
+
+| Native half | Durable data | Key in `<config>/plugins/settings.json` |
+| --- | --- | --- |
+| Plugin `<plugin id>` | `<data>/plugins/<plugin id>` | `<plugin id>` |
+| [Backend](tool-backends.md) of tool `<tool id>` | `<data>/tool-data/<tool id>` | `tool.<tool id>` |
+
+| 1.x tool | Durable data `<data>/tool-data/<id>/` | To native settings | To web tool settings |
 | --- | --- | --- | --- |
 | lazer-library | → `vosu.tools.lazer-library` data dir | `lazer_data_dir` | — |
 | map-analysis | → `vosu.tools.map-analysis` data dir | `local_window`, `local_hop`, `strain_window`, `strain_hop` | `map-analysis-v2`: `follow_game`, `show_etterna`, `show_prism`, `show_quaver`, `show_interlude`, `show_osu`, `show_reform`, `show_dan7k`, `show_danln`, `timeline_system` |
-| server-pp | → `vosu.tools.server-pp` data dir | `calculators.folder`, `calculators.files`, `calculators.enabled`, `calculators.names`, `calculators.fuel`, `calculators.memory_mib` | — |
-| practice | → `vosu.tools.practice` data dir | `lead_in_ms`, `lead_out_ms`, `gap_ms`, `fade_ms`, `pitch_with_rate`, `export_dir`, `open_exports`, `map_analysis_timeline` | `practice-v2`: none |
-| replay-renderer | → `vosu.tools.replay-renderer` data dir | all 22: `audio.master`, `audio.master_mute`, `audio.music`, `audio.hitsounds`, `audio.mute`, `audio.fallback`, `audio.limiter`, `osu_dir`, `songs_dir`, `skin`, `mania.scroll_speed`, `resolution`, `fps`, `outro_ms`, `fade_ms`, `output_dir`, `encoder`, `export_for`, `discord_mb`, `parallel_jobs`, `render_gpu`, `ffmpeg_path` | — |
-| skin-studio | → `vosu.tools.skin-studio` data dir | `stable_skins_dir`, `lazer_skins`, `credits` | `skin-studio-v2`: `start_ruleset` |
-| downloader | → `vosu.tools.downloader` data dir | `concurrency`, `max_file_mb`, `no_video`, `hide_owned`, `sources`, `client_id`, `client_secret` (write-only secret); retired: `songs_dir` (imports go through the attached osu! client) | `downloader-v2`: `follow_current_map` |
+| server-pp | → backend of `server-pp-v2` | `calculators.folder`, `calculators.files`, `calculators.enabled`, `calculators.names`, `calculators.fuel`, `calculators.memory_mib` | — |
+| practice | → backend of `practice-v2` | `lead_in_ms`, `lead_out_ms`, `gap_ms`, `fade_ms`, `pitch_with_rate`, `export_dir`, `open_exports`, `map_analysis_timeline` | `practice-v2`: none |
+| replay-renderer | → backend of `replay-renderer-v2` | all 22: `audio.master`, `audio.master_mute`, `audio.music`, `audio.hitsounds`, `audio.mute`, `audio.fallback`, `audio.limiter`, `osu_dir`, `songs_dir`, `skin`, `mania.scroll_speed`, `resolution`, `fps`, `outro_ms`, `fade_ms`, `output_dir`, `encoder`, `export_for`, `discord_mb`, `parallel_jobs`, `render_gpu`, `ffmpeg_path` | — |
+| skin-studio | → backend of `skin-studio-v2` | `stable_skins_dir`, `lazer_skins`, `credits` | `skin-studio-v2`: `start_ruleset` |
+| downloader | → backend of `downloader-v2` | `concurrency`, `max_file_mb`, `no_video`, `hide_owned`, `sources`, `client_id`, `client_secret` (write-only secret); retired: `songs_dir` (imports go through the attached osu! client) | `downloader-v2`: `follow_current_map` |
 | map-preview | none (no service) | — | `map-preview-v2`: `skin`, `mania_scroll_speed`, `note_speed`, `show_bar`, `show_progress`, `controls_open` |
 | vosulay | → `vosu.vosulay` data dir | `backend`: no persisted managed-tool key (1.x used host-provided `VOSU_URL`); `autostart`: no user setting (1.x `tool.toml` set `service.startup = "always"`, preserved by the `true` default) | `vosulay-editor`: none |
 
@@ -306,16 +324,30 @@ Rules:
   target, runs on install of its web successor. If the target is offline,
   unreachable or unpublished, the row stays pending and the 1.x files stay
   in place.
+- **Backend rows** run for the official package of the tool, once it has a
+  backend. A page without one and a local build leave the row pending. The
+  backend does not start before its row is completed or has collided.
+- **Owner first.** A backend row records the official source as the
+  [owner of the tool's data](tool-backends.md#who-owns-the-data) before it writes
+  the first file or setting. An interruption can leave an owner without data,
+  never data without its owner. An owner with nothing stored is replaced.
 - **Copy, never move.** AF.2 never deletes or rewrites the original package,
   durable data or settings files. Copies are durable before the row is marked
   done. Prerelease roots do not run the transfer.
 - **Collision.** A destination that already holds data, or a setting that
   already has a 2.0 value, is never overwritten or merged: the row records
   `collision`, leaves both sides untouched and the dashboard says so. The
-  plugin can still start using the existing 2.0 state.
+  target can still start using the existing 2.0 state. For a backend, a data
+  folder or any backend setting that is not recorded as the official source's is
+  a collision too, and the recorded owner does not change.
 - **Restart.** An interrupted row resumes from the journal, including a crash
   after install commit or after publishing a destination but before recording
   its receipt. A completed copy never runs again.
+- **Paths inside the data** are copied as they are; core does not know a
+  package's files. Practice's `index.json` names its copies by absolute path. Right
+  after the transfer those paths still lead to the untouched 1.x files. The
+  package must accept them and find its own copies in its data folder instead,
+  because the 1.x folder may be deleted later.
 - **Unlisted keys** are not migrated. A key a unit retires (for example a
   path the plugin no longer needs) is listed as retired here, never silently
   dropped.
@@ -324,7 +356,7 @@ Rules:
   no 2.0 web successor. If there is a web successor that has not been installed,
   keep the saved preferences without catalog provenance so its later approved
   replacement can carry them forward.
-- **Secrets** are copied only into the plugin's write-only `password`
+- **Secrets** are copied only into the native half's write-only `password`
   settings, never into a web tool, a log or an action result.
 
 ## 6. Pins, toolchains and platforms
