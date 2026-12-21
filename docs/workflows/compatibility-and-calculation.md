@@ -54,6 +54,9 @@ differ from upstream's in these cases:
 - Maps with long notes written `end,sample` instead of `end:sample`, as in O2Jam
   conversions. Upstream drops those notes, so its stars and pp are too low, also
   in `/api/calculate/pp`.
+- osu!standard and mania maps where a slider, spinner or long note ends after the
+  last object. Upstream's live calculator stops at the last object's end time and
+  leaves out the longer object and the ones after it.
 
 Pinned calculator, map-parser, and osu! framework revisions are declared in `Cargo.toml` metadata and evidenced under `tools/oracle/`, `crates/vosu-pp/rosu-map-api/`, and `crates/vosu-pp/rosu-pp-api/`. Treat these pinned API forks and their licenses/source mappings as provenance rather than ordinary application code.
 

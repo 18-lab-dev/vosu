@@ -144,7 +144,13 @@ impl ManiaGradualDifficulty {
             return;
         }
 
-        let final_end_time = self.objects[target - 1].end_time;
+        // Stepping object by object reaches the latest end among them, not that of the last one:
+        // a long note can outlast the notes after it.
+        let batch_end_time = self.objects[self.idx..target]
+            .iter()
+            .fold(f64::NEG_INFINITY, |latest, object| {
+                latest.max(object.end_time)
+            });
 
         while self.idx < target {
             let object = &self.objects[self.idx];
@@ -163,7 +169,8 @@ impl ManiaGradualDifficulty {
         while let Some(curr) = self.diff_objects.get(self.diff_idx) {
             let curr = curr.get();
 
-            if curr.end_time * self.difficulty.get_clock_rate() > final_end_time {
+            // Compared unscaled, like osu!: a clock rate can round the end time up.
+            if self.objects[self.diff_idx + 1].end_time > batch_end_time {
                 break;
             }
 

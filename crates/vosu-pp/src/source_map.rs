@@ -26,7 +26,7 @@ const BLACK_BOX_SPEC: &str =
     "public Rust/downstream contracts and committed black-box compatibility vectors";
 const ACCURACY_SPEC: &str = "black-box vectors: Classic omits osu! slider-tail and large-tick accuracy terms; mania perfect weight 300 with Classic, otherwise 305";
 const DATA_SPEC: &str = "black-box vectors: camelCase wire fields, zero-filled cross-ruleset fields, Taiko effectiveMissCount = estimated unstable rate or -1, empty strain peaks report section length 0, and osu! aim, speed and reading graphs as fixed 400 ms section peaks of per-object difficulties with 0.15 per-second decay into each new section";
-const GRADUAL_SPEC: &str = "black-box vectors: one step per source hit object processes difficulty objects whose base object ends by that object's end time; skip-to-time counts objects ending at or before the time; rewind and negative skips rebuild from the start";
+const GRADUAL_SPEC: &str = "black-box vectors: one step per source hit object processes difficulty objects whose base object ends by that object's end time; a batch reaches the latest end time among its objects, so the last object completes the map as osu!'s full calculation does; skip-to-time counts objects ending at or before the time; rewind and negative skips rebuild from the start";
 
 /// Declared behavior attribution; see `docs/provenance-audit.md` for open questions.
 ///

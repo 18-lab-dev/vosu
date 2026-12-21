@@ -388,6 +388,17 @@ drops the long notes on its `main` branch. `/api/calculate/pp` uses the
 published rosu-pp crate, so it adds the missing colon before parsing. Tests:
 `crates/vosu-pp/tests/decode_vectors.rs`.
 
+**Batched source stepping.** The per-source stepping vosu added to the fork
+copied an early stop from the recorded wrapper calculator: a batch ended at its
+last object's end time, so a full calculation left out every object after a
+slider or long note that outlasts the last one. osu!'s
+`DifficultyCalculator.Calculate` processes every object, and so does rosu-pp's
+own one-pass calculation. The osu! and mania `difficulty/gradual.rs` files now
+advance a batch to the latest end time among its objects. Taiko and catch step
+by index and were not affected. Five recorded difficulty vectors and one
+performance contract contain the early stop. The fixture is unchanged; the tests
+use its stepped results and osu!'s own values there.
+
 ## Integrity and packaging
 
 Since 2026-10-10 ([ADR 0012](decisions/0012-simplify-provenance-checks.md)),
