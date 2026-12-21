@@ -132,7 +132,8 @@ pub use registry::load_official_osu_benchmark;
 #[cfg(feature = "test-harness")]
 pub use registry::load_official_test_fixture;
 pub use registry::{
-    BundledPlugin, LoadedPlugin, development_roots, load_bundled, load_development, load_installed,
+    BundledPlugin, LoadedPlugin, LocalOfficialBuilds, development_roots, load_bundled,
+    load_development, load_installed, load_local,
 };
 #[cfg(target_os = "linux")]
 pub use scan::LinuxModuleTable;

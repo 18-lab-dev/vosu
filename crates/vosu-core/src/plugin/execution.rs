@@ -57,6 +57,13 @@ pub enum PackageOrigin {
     /// bundled-only surface grants.
     #[cfg(any(feature = "test-harness", feature = "bench-harness"))]
     OfficialTestFixture,
+    /// A local or development package with an official `vosu.*` id in a
+    /// build compiled with `local-official-builds`, which runs the owner's
+    /// own fixed builds of official plugins. Official namespace and schema
+    /// trust, never bundled-only grants; a process package still needs
+    /// launch approval. Never present in a published release build.
+    #[cfg(feature = "local-official-builds")]
+    LocalOfficial,
 }
 
 impl PackageOrigin {
@@ -68,6 +75,8 @@ impl PackageOrigin {
             Self::Development | Self::Installed { official: false } => false,
             #[cfg(any(feature = "test-harness", feature = "bench-harness"))]
             Self::OfficialTestFixture => true,
+            #[cfg(feature = "local-official-builds")]
+            Self::LocalOfficial => true,
         }
     }
 }

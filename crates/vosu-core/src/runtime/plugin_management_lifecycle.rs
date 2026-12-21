@@ -173,7 +173,12 @@ impl PluginManagement {
         }))
         .await;
         let views: Vec<_> = plugins.into_iter().map(|(_, view)| view).collect();
-        respond(StatusCode::OK, json!({"plugins": views}))
+        let mut listing = json!({"plugins": views});
+        if self.local_official.enabled() {
+            // The dashboard offers "Replace with local build…" for official ids.
+            listing["local_official_builds"] = json!(true);
+        }
+        respond(StatusCode::OK, listing)
     }
 
     pub(super) async fn runtime_action(&self, id: &str, verb: Verb) -> Response {

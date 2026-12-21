@@ -236,12 +236,33 @@ pub fn load_development(
     dir: &Path,
     debug_build: bool,
 ) -> Result<LoadedPlugin, HostError> {
+    load_local(
+        application_version,
+        snapshot,
+        dir,
+        debug_build,
+        LocalOfficialBuilds::default(),
+    )
+}
+
+/// [`load_development`] for a local package under the startup's
+/// [`LocalOfficialBuilds`] switch: when it covers the package's id, the
+/// package is a local official build, and `debug_build` (the in-process
+/// grant) is the caller's decision for it too.
+pub fn load_local(
+    application_version: &semver::Version,
+    snapshot: &super::host::ValidationSnapshot,
+    dir: &Path,
+    debug_build: bool,
+    local: LocalOfficialBuilds,
+) -> Result<LoadedPlugin, HostError> {
     load_package_dir(
         application_version,
         snapshot,
         dir,
         PackageOrigin::Development,
         debug_build,
+        local,
     )
 }
 
@@ -277,6 +298,7 @@ pub fn load_official_test_fixture(
         dir,
         PackageOrigin::OfficialTestFixture,
         debug_build,
+        LocalOfficialBuilds::default(),
     )
 }
 
@@ -295,6 +317,7 @@ pub fn load_official_osu_benchmark(
         dir,
         PackageOrigin::OfficialTestFixture,
         false,
+        LocalOfficialBuilds::default(),
     )?;
     if loaded.manifest.id != "vosu.osu" {
         return Err(HostError::State("the M5 benchmark expects vosu.osu".into()));
@@ -315,8 +338,13 @@ fn load_package_dir(
     dir: &Path,
     origin: PackageOrigin,
     debug_build: bool,
+    local: LocalOfficialBuilds,
 ) -> Result<LoadedPlugin, HostError> {
     let text = std::fs::read_to_string(dir.join("manifest.toml"))?;
+    let origin = match origin {
+        PackageOrigin::Development => local_origin(local, &text),
+        origin => origin,
+    };
     let manifest = parse_plugin(
         &text,
         application_version,
@@ -336,6 +364,55 @@ fn load_package_dir(
         });
     }
     load_package(manifest, &text, dir, origin, None)
+}
+
+/// Whether local and development packages with an official `vosu.*` id run
+/// as official ([`PackageOrigin`]`::LocalOfficial`), so the owner can run
+/// their own fixed builds of official plugins. Off by default; only a build
+/// compiled with the `local-official-builds` feature can construct the
+/// enabled value, and only production startup does. Published release builds
+/// never enable the feature, so there such an id stays refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LocalOfficialBuilds(bool);
+
+impl LocalOfficialBuilds {
+    #[cfg(feature = "local-official-builds")]
+    pub const ENABLED: Self = Self(true);
+
+    pub fn enabled(self) -> bool {
+        self.0
+    }
+
+    /// Whether a local package with plugin id `id` is a local official build.
+    pub fn covers(self, id: &str) -> bool {
+        self.0 && id.starts_with("vosu.")
+    }
+
+    /// Whether the `manifest.toml` in `dir` names a local official build;
+    /// startup asks before loading whether it may grant in-process.
+    pub fn covers_package(self, dir: &Path) -> bool {
+        self.0
+            && std::fs::read_to_string(dir.join("manifest.toml"))
+                .is_ok_and(|text| self.covers_manifest(&text))
+    }
+
+    fn covers_manifest(self, text: &str) -> bool {
+        self.0
+            && vosu_plugin_api::manifest::PackageManifest::parse(text).is_ok_and(|package| {
+                package.kind() == vosu_plugin_api::manifest::PackageKind::Plugin
+                    && self.covers(package.fields().id)
+            })
+    }
+}
+
+fn local_origin(local: LocalOfficialBuilds, text: &str) -> PackageOrigin {
+    #[cfg(feature = "local-official-builds")]
+    if local.covers_manifest(text) {
+        return PackageOrigin::LocalOfficial;
+    }
+    #[cfg(not(feature = "local-official-builds"))]
+    let _ = (local, text);
+    PackageOrigin::Development
 }
 
 /// Loads one catalog-installed plugin from its committed package directory

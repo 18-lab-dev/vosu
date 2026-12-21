@@ -171,7 +171,9 @@ impl PluginManagement {
                 dir,
                 cfg!(debug_assertions),
             ),
-            _ => crate::plugin::load_development(&self.version, &snapshot, dir, false),
+            _ => {
+                crate::plugin::load_local(&self.version, &snapshot, dir, false, self.local_official)
+            }
         };
         let reloaded = match loaded {
             Ok(loaded) => loaded,

@@ -78,20 +78,37 @@ pub(super) struct Imports {
     pub shutdown: CancellationToken,
 }
 
-fn options(query: Option<&str>) -> Result<(String, bool), ImportError> {
+/// The upload's query: its file name, `replace=true` to replace an existing
+/// local package and, in a build with local official builds, `approve=true`
+/// to approve the uploaded plugin's exact digests and run it at once.
+struct ImportOptions {
+    name: String,
+    replace: bool,
+    approve: bool,
+}
+
+fn options(query: Option<&str>, local_official: bool) -> Result<ImportOptions, ImportError> {
     let invalid = || {
         ImportError::invalid(
             "invalid_request",
-            "Specify filename and optional replace=true",
+            if local_official {
+                "Specify filename and optional replace=true and approve=true"
+            } else {
+                "Specify filename and optional replace=true"
+            },
         )
     };
     let mut filename = None;
     let mut replace = None;
+    let mut approve = None;
     for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
         match key.as_ref() {
             "filename" if filename.is_none() => filename = Some(value),
             "replace" if replace.is_none() => {
                 replace = Some(value.parse::<bool>().map_err(|_| invalid())?)
+            }
+            "approve" if approve.is_none() && local_official => {
+                approve = Some(value.parse::<bool>().map_err(|_| invalid())?)
             }
             _ => return Err(invalid()),
         }
@@ -105,7 +122,11 @@ fn options(query: Option<&str>) -> Result<(String, bool), ImportError> {
         .ok_or_else(|| {
             ImportError::invalid("invalid_request", "Specify the name of a .zip file")
         })?;
-    Ok((stem.to_owned(), replace.unwrap_or(false)))
+    Ok(ImportOptions {
+        name: stem.to_owned(),
+        replace: replace.unwrap_or(false),
+        approve: approve.unwrap_or(false),
+    })
 }
 
 #[derive(Debug)]
@@ -141,6 +162,10 @@ impl ImportError {
         Self::unavailable("vosu is shutting down")
     }
 
+    pub(super) fn detail(&self) -> &str {
+        &self.2
+    }
+
     fn oversize(detail: impl Into<String>) -> Self {
         Self(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -153,6 +178,8 @@ impl ImportError {
 struct Imported {
     id: String,
     errors: Vec<String>,
+    /// An in-process plugin build was staged and runs from the next start.
+    restart_required: bool,
 }
 
 impl PackageImportRoutes for Imports {
@@ -163,10 +190,13 @@ impl PackageImportRoutes for Imports {
     ) -> ProviderFuture<'static, Response> {
         Box::pin(async move {
             let (status, payload) = match self.run(kind, request).await {
-                Ok(item) => (
-                    StatusCode::OK,
-                    json!({"id": item.id, "errors": item.errors}),
-                ),
+                Ok(item) => {
+                    let mut payload = json!({"id": item.id, "errors": item.errors});
+                    if item.restart_required {
+                        payload["restart_required"] = json!(true);
+                    }
+                    (StatusCode::OK, payload)
+                }
                 Err(ImportError(status, code, error)) => {
                     (status, json!({"code": code, "error": error}))
                 }
@@ -199,7 +229,10 @@ impl Imports {
         kind: PackageKind,
         request: Request<Body>,
     ) -> Result<Imported, ImportError> {
-        let (legacy_name, replace) = options(request.uri().query())?;
+        let options = options(
+            request.uri().query(),
+            self.plugins.local_official().enabled(),
+        )?;
         let limit =
             self.config.current().max_package_bytes().ok_or_else(|| {
                 ImportError::unavailable("The package size limit is not configured")
@@ -259,7 +292,7 @@ impl Imports {
             };
             let installer = Arc::clone(&self);
             let mut imported = tokio::task::spawn_blocking(move || {
-                let mut imported = installer.install(kind, file, &root, &legacy_name, replace, limit)?;
+                let mut imported = installer.install(kind, file, &root, &options, limit)?;
                 if kind == PackageKind::Overlay && !installer.shutdown.is_cancelled()
                     && let Err(error) = installer.overlay.discover_import(&imported.id)
                 {
@@ -295,10 +328,10 @@ impl Imports {
         kind: PackageKind,
         file: File,
         root: &Path,
-        legacy_name: &str,
-        replace: bool,
+        options: &ImportOptions,
         limit: u64,
     ) -> Result<Imported, ImportError> {
+        let (legacy_name, replace) = (options.name.as_str(), options.replace);
         self.ensure_running()?;
         let staged = streaming::extract_zip_staged(
             file,
@@ -340,9 +373,12 @@ impl Imports {
             let installed = catalog.installed().ok_or_else(|| {
                 ImportError::unavailable("vosu cannot verify catalog ownership while its installed records are unavailable")
             })?;
+            // A local official build replaces the catalog copy of its plugin
+            // until it is removed; the catalog record stays.
             if installed
                 .map_record(kind, &id.to_ascii_lowercase(), |_| ())
                 .is_some()
+                && !(kind == PackageKind::Plugin && self.plugins.local_official().covers(id))
             {
                 return Err(ImportError::conflict(
                     "catalog_managed",
@@ -398,7 +434,7 @@ impl Imports {
                 format!("A local folder already uses {id}"),
             ));
         }
-        let mut plugin = match manifest.as_ref() {
+        let plugin = match manifest.as_ref() {
             Some(package @ PackageManifest::Tool(tool)) => {
                 if package
                     .host_support(&self.version)
@@ -437,16 +473,32 @@ impl Imports {
             }
         };
         self.ensure_running()?;
-        let replaced_plugins = if let Some(plugin) = &mut plugin {
-            self.plugins.prepare_import(&destination, exists, plugin)?
-        } else {
-            if kind == PackageKind::Tool {
-                self.tools
-                    .prepare_import(id, &destination)
-                    .map_err(ImportError::io)?;
-            }
-            Vec::new()
-        };
+        if let Some(candidate) = plugin {
+            let replacement = self.plugins.replace_package(
+                id,
+                &source,
+                &destination,
+                exists,
+                candidate,
+                options.approve,
+            )?;
+            return Ok(Imported {
+                id: id.to_owned(),
+                errors: replacement.errors,
+                restart_required: replacement.restart_required,
+            });
+        }
+        if options.approve {
+            return Err(ImportError::invalid(
+                "invalid_request",
+                "approve=true applies only to plugin imports",
+            ));
+        }
+        if kind == PackageKind::Tool {
+            self.tools
+                .prepare_import(id, &destination)
+                .map_err(ImportError::io)?;
+        }
         self.ensure_running()?;
         if exists {
             streaming::replace_directory(&source, &destination).map_err(ImportError::io)?;
@@ -462,20 +514,10 @@ impl Imports {
                 }
             })?;
         }
-        let errors = if let Some(plugin) = plugin
-            && !self.shutdown.is_cancelled()
-        {
-            self.plugins
-                .register_import(id, destination, plugin, &replaced_plugins)
-                .err()
-                .into_iter()
-                .collect()
-        } else {
-            Vec::new()
-        };
         Ok(Imported {
             id: id.to_owned(),
-            errors,
+            errors: Vec::new(),
+            restart_required: false,
         })
     }
 }

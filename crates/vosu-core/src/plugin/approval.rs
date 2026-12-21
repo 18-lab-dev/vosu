@@ -245,6 +245,13 @@ struct Records {
     folders: Vec<FolderGrant>,
 }
 
+/// Approvals and folder grants one package directory lost to a replacement.
+#[derive(Debug, Default)]
+pub(crate) struct RevokedApprovals {
+    approvals: Vec<ApprovalRecord>,
+    folders: Vec<FolderGrant>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovalsFile {
@@ -452,14 +459,48 @@ impl ApprovalStore {
 
     /// A ZIP replaces the bytes at this exact directory, not an author
     /// rebuild. Remove all local grants for it, even for another or former id.
-    pub(crate) fn revoke_package_directory(&self, path: &Path) -> io::Result<()> {
+    pub(crate) fn revoke_package_directory(&self, path: &Path) -> io::Result<RevokedApprovals> {
+        let mut revoked = RevokedApprovals::default();
         self.update(|next| {
-            let before = next.approvals.len() + next.folders.len();
-            next.approvals.retain(|record| {
-                !matches!(&record.provenance, Provenance::Development { path: stored } if stored == path)
+            let (gone, kept) = std::mem::take(&mut next.approvals).into_iter().partition(|record| {
+                matches!(&record.provenance, Provenance::Development { path: stored } if stored == path)
             });
-            next.folders.retain(|grant| grant.path != path);
-            before != next.approvals.len() + next.folders.len()
+            next.approvals = kept;
+            revoked.approvals = gone;
+            let (gone, kept) = std::mem::take(&mut next.folders)
+                .into_iter()
+                .partition(|grant| grant.path == path);
+            next.folders = kept;
+            revoked.folders = gone;
+            !revoked.approvals.is_empty() || !revoked.folders.is_empty()
+        })?;
+        Ok(revoked)
+    }
+
+    /// Puts back what [`Self::revoke_package_directory`] removed, when the
+    /// package it guarded is restored after a failed replacement.
+    pub(crate) fn restore_revoked(&self, revoked: RevokedApprovals) -> io::Result<()> {
+        if revoked.approvals.is_empty() && revoked.folders.is_empty() {
+            return Ok(());
+        }
+        self.update(|next| {
+            // The failed replacement may have approved its own digests for
+            // the same identity; the restored records supersede them.
+            next.approvals.retain(|record| {
+                !revoked
+                    .approvals
+                    .iter()
+                    .any(|old| old.id == record.id && old.provenance == record.provenance)
+            });
+            next.folders.retain(|grant| {
+                !revoked
+                    .folders
+                    .iter()
+                    .any(|old| old.id == grant.id && old.path == grant.path)
+            });
+            next.approvals.extend(revoked.approvals);
+            next.folders.extend(revoked.folders);
+            true
         })
         .map(|_| ())
     }

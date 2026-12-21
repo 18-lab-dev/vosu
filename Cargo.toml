@@ -78,6 +78,9 @@ linux-process-events = ["vosu-sys/linux-process-events", "vosu-core/linux-proces
 test-harness = ["vosu-core/test-harness", "vosu-net/test-harness", "vosu-osu/test-harness", "vosu-osu-state/test-harness", "vosu-overlay-host/test-harness", "vosu-plugin-testkit", "vosu-plugin-testkit/test-harness"]
 # Diagnostic-only; never included in packaged release feature sets.
 read-plan-profile = ["vosu-plugin-internal/read-plan-profile"]
+# Local-only: run your own fixed builds of official plugins. Never included in
+# packaged release feature sets; see docs/plugins/authoring.md.
+local-official-builds = ["vosu-core/local-official-builds"]
 # Enables the separate allocation census in adapter_projection_bench only.
 bench-allocation-counts = []
 [dependencies]

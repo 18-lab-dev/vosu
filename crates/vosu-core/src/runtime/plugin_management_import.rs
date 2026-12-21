@@ -3,11 +3,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use vosu_plugin_api::manifest::{PluginManifest, files, settings::MAX_SETTINGS_SCHEMA_BYTES};
+use vosu_plugin_api::manifest::{
+    HostSupport, PackageManifest, PluginManifest, files, settings::MAX_SETTINGS_SCHEMA_BYTES,
+};
 
+use super::replace::Candidate;
 use super::{LoadedPlugin, PluginInstanceId, PluginManagement, Runtime, Trust};
+use crate::plugin::approval::RevokedApprovals;
 use crate::{
-    plugin::{HostError, load_development, process::control::StartupStage},
+    plugin::{HostError, process::control::StartupStage},
     runtime::{catalog::catalog_target, imports::ImportError},
 };
 
@@ -25,7 +29,10 @@ impl PluginManagement {
     pub(in crate::runtime) fn import_destination(&self, id: &str) -> Result<PathBuf, ImportError> {
         let root = self.import_root()?;
         if let Some(plugin) = self.find(id) {
-            if plugin.trust == Trust::User
+            // A local official build may also be an in-process one, staged
+            // for the next start.
+            if (plugin.trust == Trust::User
+                || (plugin.trust == Trust::Development && self.local_official.covers(id)))
                 && let Some(dir) = &plugin.directory
                 && dir.parent() == Some(root)
             {
@@ -39,12 +46,16 @@ impl PluginManagement {
         Ok(root.join(id))
     }
 
+    /// Validates an uploaded plugin package without mapping any library. A
+    /// process package is loaded for its swap; an in-process one, which
+    /// only a local official build may be, is staged for the next start.
     pub(in crate::runtime) fn validate_import(
         &self,
         root: &Path,
         manifest: &PluginManifest,
-    ) -> Result<LoadedPlugin, ImportError> {
-        if manifest.runtime != Runtime::Process {
+    ) -> Result<Candidate, ImportError> {
+        let local_official = self.local_official.covers(&manifest.id);
+        if manifest.runtime != Runtime::Process && !local_official {
             return Err(ImportError::manifest(
                 "manifest.toml: imported native plugins must use runtime = 'process'",
             ));
@@ -63,17 +74,36 @@ impl PluginManagement {
         snapshot
             .providers
             .retain(|provider| provider.id != manifest.id);
+        if manifest.runtime == Runtime::InProcess {
+            let package = PackageManifest::Plugin(manifest.clone());
+            let support = snapshot
+                .validate(&package, &self.version, "development", true)
+                .map_err(|error| ImportError::manifest(error.to_string()))?;
+            if support != HostSupport::Supported {
+                return Err(ImportError::manifest(
+                    "manifest.toml host range does not match this daemon",
+                ));
+            }
+            return Ok(Candidate::InProcess {
+                version: manifest.version.clone(),
+            });
+        }
         // Even a debug daemon must never load code from a dashboard upload.
-        load_development(&self.version, &snapshot, root, false)
+        crate::plugin::load_local(&self.version, &snapshot, root, false, self.local_official)
+            .map(|plugin| Candidate::Process(Box::new(plugin)))
             .map_err(|error| ImportError::manifest(error.to_string()))
     }
 
+    /// Rebases `plugin` onto `destination`, revokes the directory's local
+    /// approvals and stops every instance running from it. Returns those
+    /// instances and the revoked approvals, which a failed replacement puts
+    /// back.
     pub(in crate::runtime) fn prepare_import(
         &self,
         destination: &Path,
         exists: bool,
         plugin: &mut LoadedPlugin,
-    ) -> Result<Vec<PluginInstanceId>, ImportError> {
+    ) -> Result<(Vec<PluginInstanceId>, RevokedApprovals), ImportError> {
         let path = if exists {
             destination.canonicalize().map_err(ImportError::io)?
         } else {
@@ -114,45 +144,52 @@ impl PluginManagement {
         }
         // A prior digest or author folder grant must not implicitly approve a
         // newly uploaded archive, even after a crash between publish and load.
-        self.store
+        let revoked = self
+            .store
             .revoke_package_directory(&path)
             .map_err(ImportError::io)?;
+        let mut stopped = Vec::with_capacity(previous.len());
         for entry in &previous {
             if entry.current_package().is_none() {
                 continue;
             }
             // A live native library can hold the package open on Windows.
             match self.host.teardown_instance(entry.instance) {
-                Ok(()) | Err(HostError::DestroyTimedOut) => {}
-                Err(error) => return Err(ImportError::conflict("busy", error.to_string())),
+                Ok(()) | Err(HostError::DestroyTimedOut) => stopped.push(entry.instance),
+                Err(error) => {
+                    for instance in stopped {
+                        if let Err(error) = self.host.restart_process_instance(instance) {
+                            tracing::warn!(?instance, %error, "could not restart a plugin after a refused import");
+                        }
+                    }
+                    if let Err(error) = self.store.restore_revoked(revoked) {
+                        tracing::warn!(%error, "could not restore approvals after a refused import");
+                    }
+                    return Err(ImportError::conflict("busy", error.to_string()));
+                }
             }
         }
-        Ok(previous.iter().map(|entry| entry.instance).collect())
+        Ok((
+            previous.iter().map(|entry| entry.instance).collect(),
+            revoked,
+        ))
     }
 
+    /// Starts the published package of `id` at `directory`: under the
+    /// instance a same-id local plugin used, or as a new local instance.
+    /// The caller retires the instances the import replaced once it started
+    /// (or awaits approval), and restores them when it did not.
     pub(in crate::runtime) fn register_import(
         &self,
         id: &str,
         directory: PathBuf,
         plugin: LoadedPlugin,
-        replaced: &[PluginInstanceId],
     ) -> Result<(), String> {
         let previous = self.find(id);
         let instance = {
-            let mut roster = self.roster.write();
-            let next = PluginInstanceId::new(roster.0.last().map_or(1, |last| last.instance.0 + 1));
-            let retained = previous.as_ref().map(|entry| entry.instance);
-            roster.0.retain(|entry| {
-                !replaced.contains(&entry.instance) || Some(entry.instance) == retained
-            });
-            next
+            let roster = self.roster.read();
+            PluginInstanceId::new(roster.0.last().map_or(1, |last| last.instance.0 + 1))
         };
-        for retired in replaced
-            .iter()
-            .filter(|id| previous.as_ref().is_none_or(|entry| entry.instance != **id))
-        {
-            self.host.forget_stopped_process(*retired);
-        }
         let started = if let Some(previous) = previous {
             let generation = Self::generation(self.host.process_status(previous.instance).as_ref());
             let package = super::Package::of(&plugin);

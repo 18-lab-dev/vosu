@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::plugin::approval::{ApprovalGate, ApprovalStore, ApprovedLaunch};
+use crate::plugin::approval::{ApprovalGate, ApprovalStore};
 use crate::plugin::test_support::{LaunchBehavior, RecordingLauncher, write_development_package};
 use crate::plugin::{
     self, HostError, PluginHost, PluginInstanceId, ProcessEndpoint, ProcessLaunch, ProcessLauncher,
@@ -29,28 +29,9 @@ fn ids_are_one_percent_decoded_segment() {
     assert_eq!(decode_segment("%ff"), None, "ids are UTF-8");
 }
 
-struct Approved {
-    inner: Arc<RecordingLauncher>,
-    digests: Mutex<Vec<[u8; 32]>>,
-}
-
-/// Records each approved digest, then launches nothing real.
-struct ApprovedLauncher(Arc<Approved>);
-
-impl ApprovedLaunch for ApprovedLauncher {
-    fn launch_approved(
-        &self,
-        launch: ProcessLaunch<'_>,
-        library_sha256: [u8; 32],
-    ) -> Result<Arc<dyn ProcessEndpoint>, HostError> {
-        self.0
-            .digests
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(library_sha256);
-        self.0.inner.launch(launch)
-    }
-}
+#[path = "plugin_management_launcher.rs"]
+mod launcher;
+use launcher::{Approved, ApprovedLauncher};
 
 /// Owns what the daemon's shutdown would stop. The config store's reload
 /// worker is a blocking task that runs until `ConfigStore::shutdown` (or
@@ -95,6 +76,7 @@ async fn fixture() -> Fixture {
     let approved = Arc::new(Approved {
         inner: RecordingLauncher::new(LaunchBehavior::Ready),
         digests: Mutex::new(Vec::new()),
+        refuse: Mutex::new(None),
     });
     host.install_process_launcher(Arc::new(ApprovalGate::new(
         Arc::clone(&store),
@@ -993,3 +975,6 @@ mod reload;
 
 #[path = "plugin_management_import.rs"]
 mod imports;
+#[cfg(feature = "local-official-builds")]
+#[path = "plugin_management_replace.rs"]
+mod replace;

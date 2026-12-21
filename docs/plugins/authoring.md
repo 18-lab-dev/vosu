@@ -60,6 +60,16 @@ packages never have this option.
 
 For a packaged `runtime = "process"` build, choose **Import .zip** on **Plugins** or drop the archive there. Include `manifest.toml` and the built library for the host target; a source-only GitHub ZIP cannot load a native plugin. The import goes into `<data>/local-plugins/`, appears immediately, and requires fresh native-code approval even when replacing a copy with **Trust this folder** enabled.
 
+### Local builds of official plugins
+
+Official plugin ids start with `vosu.`, and only bundled plugins and the official catalog may use them. Any other package with such an id, in `<data>/local-plugins/`, from `--plugin` or from **Import .zip**, is refused on its own card with a message naming that rule. The rest of vosu, bundled plugins included, starts normally.
+
+To run your own fixed build of an official plugin, build vosu with the `local-official-builds` Cargo feature (`cargo build --release --locked --features local-official-builds`). Published release builds never include it. In such a build:
+
+- A local package with a `vosu.` id loads as a local official build. It gets the official namespace, and an in-process one loads from `<data>/local-plugins/` at startup. It takes the place of a catalog-installed copy of the same plugin; the catalog record stays, and deleting the local folder (then restarting vosu) brings the catalog version back.
+- **Replace with local build…** on an official plugin's card uploads a build ZIP. That action approves the exact uploaded build. A process plugin is replaced while vosu runs: vosu stops the running copy, starts the new build under the same plugin id with the same `<data>/plugins/<id>` data folder and settings, and puts the previous version back if the new build does not start. Tools that use the plugin see it again as soon as the new build runs.
+- vosu cannot unload in-process code safely, so an in-process build is only staged. The card shows the staged version until you restart vosu.
+
 ## State, resources and precision
 
 The [state schema](../v2/state-schema.md) describes the common `vosu.client`, `vosu.status`, `vosu.chart`, `vosu.play` and `vosu.skin` namespaces and the osu!-specific `vosu.osu` namespace. A game provider declares the common fields it fills through `covers` and the resource kinds it implements. Clients use the common layer first and handle absent namespaces and unknown values without substituting zero. A plugin attached as a `vosu.sessions` subscriber can publish plain values in its own namespace on those sessions, not in another provider's namespace, common fields or resource slots.

@@ -136,6 +136,9 @@ export function mountPlugins({
   ensureStyles();
   const state = {
     plugins: [], catalog: [], pending: new Set(), timer: 0, loaded: false, query: '', bundledOpen: false,
+    // A build with local official builds lets an official plugin be replaced
+    // by a local build ZIP while vosu runs.
+    localOfficial: false,
     // Keyed rows (dashboard-list.js syncRows), each row's drawer content and
     // the open details drawer.
     rows: new Map(), drawers: new Map(), details: null, lastPayload: '',
@@ -201,6 +204,54 @@ export function mountPlugins({
   });
 
   const api = (id, action) => `/api/plugins/${encodeURIComponent(id)}/${action}`;
+
+  // "Replace with local build…": uploads a ZIP of the owner's own build of an
+  // official plugin. A process plugin is swapped while vosu runs (its old
+  // version comes back if the new one does not start); an in-process one is
+  // staged and runs after a restart of vosu.
+  const replaceInput = el('input', { attrs: { type: 'file', accept: '.zip,application/zip', hidden: '' } });
+  section.append(replaceInput);
+  let replacing = null;
+  replaceInput.addEventListener('change', async () => {
+    const file = replaceInput.files[0];
+    replaceInput.value = '';
+    const target = replacing;
+    replacing = null;
+    if (!file || !target) return;
+    if (!/\.zip$/i.test(file.name)) {
+      notify('Choose one .zip file with the plugin build.', 'error', 5000);
+      return;
+    }
+    const inProcess = target.runtime === 'in-process';
+    const body = inProcess
+      ? `${target.name} runs in-process and cannot be unloaded safely. vosu stages ${file.name} and runs it after you restart vosu. Its data and settings are kept.`
+      : `vosu stops ${target.name}, starts ${file.name} with the same data and settings, and restores the current version if the new build does not start. You approve this exact build by replacing.`;
+    if (!await confirmAction(`Replace ${target.name} with a local build?`, body, 'Replace', { danger: true })) return;
+    const query = new URLSearchParams({ filename: file.name, replace: 'true', approve: 'true' });
+    try {
+      const item = await requestJson(`/api/plugins/import?${query}`, {
+        method: 'POST', body: file, headers: { 'Content-Type': 'application/zip' },
+      });
+      if (item.restart_required) notify(`Staged ${item.id}. Restart vosu to run the new build.`, 'success', 0);
+      else if (item.errors?.length) notify(`Replaced ${item.id}, but: ${item.errors.join('; ')}`, 'error', 0);
+      else notify(`Replaced ${item.id} with ${file.name}.`, 'success');
+    } catch (error) {
+      notify(`Could not replace ${target.name}: ${errorText(error)}`, 'error', 0);
+    } finally {
+      window.dispatchEvent(new CustomEvent('vosu:catalog-changed'));
+    }
+  });
+  function replaceItem(id, name, runtime) {
+    if (!state.localOfficial || !id?.startsWith('vosu.')) return null;
+    return {
+      label: 'Replace with local build…', describe: `Replace ${name} with a local build`,
+      attrs: { 'data-plugin-action': 'replace-local' },
+      run: () => { replacing = { id, name, runtime }; replaceInput.click(); },
+    };
+  }
+  const stagedText = (plugin) => (plugin?.restart_required
+    ? `Version ${plugin.staged_version} is staged. Restart vosu to run it: in-process plugins cannot be unloaded safely.`
+    : null);
 
   function button(label, describe, { primary = false, danger = false } = {}) {
     return el('button', {
@@ -439,6 +490,8 @@ export function mountPlugins({
         });
       }
     }
+    const replace = plugin.trust !== 'bundled' && replaceItem(plugin.id, name, plugin.runtime);
+    if (replace) verbs.push(replace);
     if (!result.primary && settings) result.primary = settings;
     else if (settings) verbs.unshift(settings);
     result.items = verbs;
@@ -528,7 +581,8 @@ export function mountPlugins({
     // sentence beats the host's raw "approval_required" detail, which (like
     // a stopped plugin's last failure) stays in Details.
     const attention = ATTENTION.has(stateKey);
-    const reasonText = !attention ? null : stateKey === 'approval_required' ? line || detail : detail || line;
+    const reasonText = (!attention ? null : stateKey === 'approval_required' ? line || detail : detail || line)
+      ?? stagedText(plugin);
     return assemble({
       key,
       plugin,
@@ -561,7 +615,7 @@ export function mountPlugins({
   // A catalog-installed plugin: what core recorded at install (exact
   // source, runtime, approval presence), the source's current trust, the
   // last operation's load outcome and the A6b.7 pending-restart marker.
-  function catalogRow({ record, source, load, pending }, process, key) {
+  function catalogRow({ record, source, load, pending }, process, key, replacedLocally = false) {
     const displayName = process?.name || record.name || record.id;
     const showRawId = displayName !== record.id;
     const runtime = process?.runtime ?? record.runtime;
@@ -587,6 +641,10 @@ export function mountPlugins({
     if (!process && runtime === 'process') {
       plan.items.push({ label: 'Logs', describe: `Logs for ${displayName}`, attrs: { 'data-plugin-action': 'logs' }, run: () => openPluginLogs(record.id, displayName) });
     }
+    if (!plan.items.some((item) => item.attrs?.['data-plugin-action'] === 'replace-local')) {
+      const replace = replaceItem(record.id, displayName, runtime);
+      if (replace) plan.items.push(replace);
+    }
     if (record.installed_for === 'dependency') {
       plan.items.push({ label: 'Keep', describe: `Keep ${displayName} even when nothing needs it`, run: () => promote({ target: record, name: displayName, ...context }) });
     }
@@ -594,6 +652,8 @@ export function mountPlugins({
     plan.items.push({ label: 'Uninstall…', describe: `Uninstall ${displayName}`, danger: true, run: () => uninstallFlow({ target: record, name: displayName, ...context }) });
     const detail = (process && failureDetail(process)) ?? (process?.state !== 'running' ? load?.detail : null);
     const line = process && stateLine(process);
+    const staged = stagedText(process)
+      ?? (replacedLocally ? 'A local build runs instead of this catalog version. Remove it from the local plugins folder and restart vosu to use this version again.' : null);
     return assemble({
       key,
       plugin: process,
@@ -606,7 +666,8 @@ export function mountPlugins({
       stateKey,
       shown,
       reason: pending ? el('p', { className: 'plugin-row__line plugin-row__pending plugin-row__reason', text: PENDING_RESTART_TEXT })
-        : detail && ATTENTION.has(stateKey) ? el('p', { className: 'tool-detail plugin-row__reason', text: detail, attrs: { title: detail } }) : null,
+        : detail && ATTENTION.has(stateKey) ? el('p', { className: 'tool-detail plugin-row__reason', text: detail, attrs: { title: detail } })
+          : staged ? el('p', { className: 'plugin-row__line plugin-row__pending plugin-row__reason', text: staged }) : null,
       details: [
         el('p', { className: 'plugin-row__meta', text: meta }),
         el('p', { className: 'plugin-row__line' }, 'From ', el('code', { text: record.source })),
@@ -682,6 +743,7 @@ export function mountPlugins({
     const ids = new Set(state.catalog.map(({ record }) => record.id));
     const external = state.plugins.filter((plugin) => plugin.trust !== 'bundled'
       && !(isCatalogView(plugin) && ids.has(plugin.id)));
+    const localIds = new Set(external.filter((plugin) => !isCatalogView(plugin)).map((plugin) => plugin.id));
     const builtIn = state.plugins.filter((plugin) => plugin.trust === 'bundled');
     setCount?.(external.length + state.catalog.length + builtIn.length);
     const entry = (key, view, build, name) => ({ key, name, state: view ? shownState(view) : null, signature: JSON.stringify(view), render: () => build(key) });
@@ -690,7 +752,8 @@ export function mountPlugins({
       ...state.catalog.map((item) => {
         const process = matches.get(item.record.id);
         const view = { ...item, process };
-        const built = entry(`catalog:${item.record.id}`, view, (key) => catalogRow(item, process, key), process?.name || item.record.name || item.record.id);
+        const replacedLocally = !process && localIds.has(item.record.id);
+        const built = entry(`catalog:${item.record.id}`, { ...view, replacedLocally }, (key) => catalogRow(item, process, key, replacedLocally), process?.name || item.record.name || item.record.id);
         built.state = item.pending ? 'pending_restart' : (process ? shownState(process) : item.load?.status);
         return built;
       }),
@@ -727,6 +790,7 @@ export function mountPlugins({
       const payload = await requestJson('/api/plugins');
       const firstLoad = !state.loaded;
       state.plugins = list(payload.plugins);
+      state.localOfficial = payload.local_official_builds === true;
       state.loaded = true;
       // Rows are keyed, so an unchanged poll touches nothing at all.
       const signature = JSON.stringify([state.plugins, state.catalog]);

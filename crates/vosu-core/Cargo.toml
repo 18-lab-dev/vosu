@@ -17,6 +17,10 @@ linux-process-events = ["vosu-sys/linux-process-events"]
 bench-harness = []
 # The catalog harness transport needs vosu-net's test network.
 test-harness = ["bench-harness", "vosu-net/test-harness", "vosu-sys/test-harness"]
+# Local-only: runs the owner's own builds of official `vosu.*` plugins from
+# local-plugins and dashboard imports, replacing catalog copies at runtime.
+# Published release builds never enable it.
+local-official-builds = []
 
 [lib]
 path = "src/lib.rs"

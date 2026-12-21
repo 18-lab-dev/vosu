@@ -147,6 +147,10 @@ impl PluginManagement {
         let mut views = Vec::with_capacity(roster.len());
         for plugin in &roster {
             let mut view = self.view(plugin, None);
+            if let Some(version) = view["id"].as_str().and_then(|id| self.staged_version(id)) {
+                view["restart_required"] = json!(true);
+                view["staged_version"] = json!(version);
+            }
             if let Some(id) = view["id"].as_str() {
                 let resolved = json!(dependencies.get(id).map(Vec::as_slice).unwrap_or_default());
                 let users = json!(reverse.get(id).map(Vec::as_slice).unwrap_or_default());

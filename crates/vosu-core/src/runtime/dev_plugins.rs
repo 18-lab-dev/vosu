@@ -55,6 +55,9 @@ const OFFICIAL_FIXTURE_ENV: &str = "VOSU_TEST_OFFICIAL_PLUGIN";
 pub(super) struct StartupPlugins {
     development: Vec<PathBuf>,
     official_fixtures: Vec<(PathBuf, plugin::ProviderRegistration)>,
+    /// On in a `local-official-builds` build: local `vosu.*` packages run as
+    /// local official builds.
+    local_official: plugin::LocalOfficialBuilds,
 }
 
 impl StartupPlugins {
@@ -81,7 +84,23 @@ impl StartupPlugins {
         Ok(Self {
             official_fixtures,
             development: plugin::development_roots(args)?,
+            #[cfg(feature = "local-official-builds")]
+            local_official: plugin::LocalOfficialBuilds::ENABLED,
+            #[cfg(not(feature = "local-official-builds"))]
+            local_official: plugin::LocalOfficialBuilds::default(),
         })
+    }
+}
+
+impl StartupPlugins {
+    /// Production startup's inputs in a `local-official-builds` build,
+    /// without command-line packages.
+    #[cfg(all(feature = "test-harness", feature = "local-official-builds"))]
+    pub(super) fn local_official_builds() -> Self {
+        Self {
+            local_official: plugin::LocalOfficialBuilds::ENABLED,
+            ..Self::default()
+        }
     }
 }
 
@@ -196,13 +215,16 @@ fn provider_registration(
 
 fn development_provider_registrations(
     development_dirs: &[PathBuf],
+    local: plugin::LocalOfficialBuilds,
 ) -> Vec<plugin::ProviderRegistration> {
     let mut providers = Vec::with_capacity(development_dirs.len());
     for directory in development_dirs {
         if let Ok(text) = std::fs::read_to_string(directory.join("manifest.toml"))
             && let Ok(PackageManifest::Plugin(manifest)) = PackageManifest::parse(&text)
         {
-            providers.push(provider_registration(&manifest, false));
+            let mut provider = provider_registration(&manifest, false);
+            provider.official = local.covers(&manifest.id);
+            providers.push(provider);
         }
     }
     providers
@@ -231,7 +253,10 @@ pub(super) fn load_bundled(
     roster: &mut Roster,
     dashboard: bool,
 ) -> std::io::Result<u64> {
-    let dev_providers = development_provider_registrations(development_dirs);
+    let dev_providers = development_provider_registrations(
+        development_dirs,
+        plugin::LocalOfficialBuilds::default(),
+    );
     load_bundled_with_manifests(
         bundle,
         host,
@@ -539,7 +564,8 @@ pub(super) fn load_development(
 
     let mut all_dirs = inputs.development.clone();
     all_dirs.extend(local_dirs.iter().cloned());
-    let dev_providers = development_provider_registrations(&all_dirs);
+    let local = inputs.local_official;
+    let dev_providers = development_provider_registrations(&all_dirs, local);
 
     for (index, (dir, kind)) in entries.into_iter().enumerate() {
         let instance = PluginInstanceId::new(id_offset + index as u64);
@@ -569,10 +595,14 @@ pub(super) fn load_development(
                 SourceKind::LocalDropIn => "local-plugins",
                 SourceKind::Cli | SourceKind::OfficialFixture => "--plugin",
             };
+            // A local official build replaces an official package, which may
+            // be in-process; only startup maps it, never an import or reload.
+            let allow_in_process = debug_build
+                || (matches!(kind, SourceKind::LocalDropIn) && local.covers_package(dir));
             (
                 label,
                 Trust::User,
-                plugin::load_development(&version, &snapshot, dir, debug_build),
+                plugin::load_local(&version, &snapshot, dir, allow_in_process, local),
             )
         };
         let loaded = match loaded {
@@ -626,8 +656,10 @@ pub(super) fn load_development(
 fn discover_dev_inputs(
     paths: &Paths,
     development: &[PathBuf],
+    local: plugin::LocalOfficialBuilds,
 ) -> (PathBuf, Vec<PathBuf>, Vec<plugin::ProviderRegistration>) {
     let local_root = local_plugins_dir(paths);
+    super::plugin_management::recover_replaced_packages(&local_root);
     let cli_canonical: Vec<PathBuf> = development
         .iter()
         .filter_map(|dir| std::fs::canonicalize(dir).ok())
@@ -642,7 +674,7 @@ fn discover_dev_inputs(
         .collect();
     let mut all_dev_dirs = development.to_vec();
     all_dev_dirs.extend(local_dirs.iter().cloned());
-    let dev_providers = development_provider_registrations(&all_dev_dirs);
+    let dev_providers = development_provider_registrations(&all_dev_dirs, local);
     (local_root, local_dirs, dev_providers)
 }
 
@@ -657,7 +689,9 @@ pub(super) fn load_all(
 ) -> std::io::Result<PluginManagement> {
     let pool = WorkerPool::new(PLUGIN_CONCURRENT_WORKERS, DEFAULT_QUEUE_CAPACITY);
     let mut roster = Roster::default();
-    let (local_root, local_dirs, dev_providers) = discover_dev_inputs(paths, &inputs.development);
+    let local_official = inputs.local_official;
+    let (local_root, local_dirs, dev_providers) =
+        discover_dev_inputs(paths, &inputs.development, local_official);
     let offset = load_bundled_with_manifests(
         bundle,
         host,
@@ -685,6 +719,7 @@ pub(super) fn load_all(
     );
     Ok(PluginManagement::new(Arc::clone(host), store, roster)
         .with_version(bundle.version())
+        .with_local_official(local_official)
         .with_local_pool(pool)
         .with_local_plugins_dir(local_root))
 }
@@ -708,8 +743,9 @@ pub(super) async fn load_all_with_manifests_async(
             _ => validate_bundled_ids(bundle, bundle.plugins)?,
         };
         let pool = WorkerPool::new(PLUGIN_CONCURRENT_WORKERS, DEFAULT_QUEUE_CAPACITY);
+        let local_official = inputs.local_official;
         let (local_root, local_dirs, dev_providers) =
-            discover_dev_inputs(&paths, &inputs.development);
+            discover_dev_inputs(&paths, &inputs.development, local_official);
         let static_providers = build_static_providers(&manifests, &dev_providers);
         let outcomes = load_bundled_in_order(
             bundle,
@@ -745,6 +781,7 @@ pub(super) async fn load_all_with_manifests_async(
         Ok((
             PluginManagement::new(host, store, roster)
                 .with_version(bundle.version())
+                .with_local_official(local_official)
                 .with_local_pool(pool)
                 .with_local_plugins_dir(local_root),
             manifests,
@@ -867,7 +904,10 @@ runtime = "in-process"
 "#,
         )
         .unwrap();
-        let providers = development_provider_registrations(std::slice::from_ref(&pkg));
+        let providers = development_provider_registrations(
+            std::slice::from_ref(&pkg),
+            plugin::LocalOfficialBuilds::default(),
+        );
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].id, "example.dev");
         assert!(!providers[0].builtin);

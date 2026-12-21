@@ -221,6 +221,23 @@ impl TestDaemon {
         )?))
     }
 
+    /// [`Self::load_all`] with production's local official builds switch on.
+    #[cfg(feature = "local-official-builds")]
+    pub fn load_all_with_local_official_builds(
+        &self,
+        dashboard: bool,
+    ) -> io::Result<Arc<dyn PluginManagementRoutes>> {
+        let owner = &self.runtime;
+        Ok(Arc::new(dev_plugins::load_all(
+            owner.bundle,
+            &owner.plugins,
+            dev_plugins::StartupPlugins::local_official_builds(),
+            &owner.paths,
+            &owner.logger,
+            dashboard,
+        )?))
+    }
+
     pub fn load_bundled(&self, entries: &[BundledPlugin<'_>]) -> io::Result<u64> {
         let owner = &self.runtime;
         let pool = WorkerPool::new(2, 65536);

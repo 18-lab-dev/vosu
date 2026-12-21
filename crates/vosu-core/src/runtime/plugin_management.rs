@@ -256,6 +256,10 @@ pub(super) struct PluginManagement {
     local_pool: Option<Arc<crate::plugin::WorkerPool>>,
     opener: Arc<dyn crate::server::overlay_folders::FolderOpener>,
     tools: std::sync::Weak<crate::tools::ToolRegistry>,
+    /// In-process builds staged by import, by id: their version, which runs
+    /// from the next start.
+    staged: parking_lot::Mutex<std::collections::BTreeMap<String, String>>,
+    local_official: crate::plugin::LocalOfficialBuilds,
 }
 
 /// A listing hash is scoped to this package and generation. Approval and
@@ -383,7 +387,18 @@ impl PluginManagement {
             local_pool: None,
             opener: Arc::new(crate::server::overlay_folders::SystemOpener),
             tools: std::sync::Weak::new(),
+            staged: parking_lot::Mutex::default(),
+            local_official: crate::plugin::LocalOfficialBuilds::default(),
         }
+    }
+
+    pub(super) fn with_local_official(mut self, local: crate::plugin::LocalOfficialBuilds) -> Self {
+        self.local_official = local;
+        self
+    }
+
+    pub(super) fn local_official(&self) -> crate::plugin::LocalOfficialBuilds {
+        self.local_official
     }
 
     pub(super) fn with_version(mut self, version: semver::Version) -> Self {
@@ -968,6 +983,11 @@ mod dev;
 mod lifecycle_actions;
 #[path = "plugin_management_import.rs"]
 mod package_import;
+#[path = "plugin_management_replace.rs"]
+mod replace;
+#[cfg(all(test, feature = "test-harness"))]
+use replace::Candidate;
+pub(super) use replace::recover_replaced_packages;
 
 #[cfg(all(test, feature = "test-harness"))]
 #[path = "tests/plugin_management.rs"]

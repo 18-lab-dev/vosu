@@ -22,7 +22,7 @@ async fn replace_folder_trusted_plugin(previous_id: &str) {
     let old = package(&destination, previous_id, b"trusted library");
     fixture
         .management
-        .register_import(previous_id, destination.clone(), old, &[])
+        .register_import(previous_id, destination.clone(), old)
         .unwrap();
     let instance = fixture.management.find(previous_id).unwrap().instance();
     let pending = fixture.plugin(previous_id).await;
@@ -42,17 +42,20 @@ async fn replace_folder_trusted_plugin(previous_id: &str) {
 
     let staged = tempfile::tempdir_in(local).unwrap();
     let source = staged.path().join("package");
-    let mut uploaded = package(&source, ZIP_ID, b"unreviewed library");
+    let uploaded = package(&source, ZIP_ID, b"unreviewed library");
     let dest = fixture.management.import_destination(ZIP_ID).unwrap();
-    let retired = fixture
+    let replacement = fixture
         .management
-        .prepare_import(&dest, true, &mut uploaded)
+        .replace_package(
+            ZIP_ID,
+            &source,
+            &dest,
+            true,
+            Candidate::Process(Box::new(uploaded)),
+            false,
+        )
         .unwrap();
-    vosu_net::streaming::replace_directory(&source, &dest).unwrap();
-    fixture
-        .management
-        .register_import(ZIP_ID, dest, uploaded, &retired)
-        .unwrap();
+    assert!(replacement.errors.is_empty(), "{replacement:?}");
     let imported = fixture.plugin(ZIP_ID).await;
     assert_eq!(imported["state"], "approval_required");
     assert_eq!(imported["folder_trust"], false);
