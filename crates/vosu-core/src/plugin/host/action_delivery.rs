@@ -11,7 +11,9 @@ use super::{
     PluginHost,
     actions::{MAX_RELAYS, failure},
 };
-use crate::actions::{ActionRegistry, InvocationSink, Principal, TerminalOutcome};
+use crate::actions::{
+    ActionRegistry, InvocationSink, Principal, TerminalOutcome, private::refuses_private_call,
+};
 use crate::plugin::{
     PluginInstanceId, dispatch::OwnedMessage, outbox::OutboxSlot, session::SessionHandle,
 };
@@ -123,9 +125,12 @@ impl PluginHost {
             terminal: Mutex::new(Some(slot)),
         });
         let outcome = (|| {
-            let action = self
-                .get(&call.action)
-                .ok_or(crate::actions::InvocationError::UnknownAction)?;
+            let principal = Principal::Plugin(caller);
+            let registered = self.get(&call.action);
+            if refuses_private_call(&principal, &call.action, registered.as_deref()) {
+                return Err(crate::actions::InvocationError::PermissionDenied);
+            }
+            let action = registered.ok_or(crate::actions::InvocationError::UnknownAction)?;
             let session = match call.session {
                 None => None,
                 Some(handle) => {
@@ -146,14 +151,8 @@ impl PluginHost {
                 .args
                 .deserialized()
                 .map_err(|_| crate::actions::InvocationError::InvalidArguments)?;
-            self.prepare_action(
-                Principal::Plugin(caller),
-                action,
-                session,
-                args,
-                self.action_policy(),
-            )?
-            .invoke(sink.clone())
+            self.prepare_action(principal, action, session, args, self.action_policy())?
+                .invoke(sink.clone())
         })();
         match outcome {
             Ok(id) => {

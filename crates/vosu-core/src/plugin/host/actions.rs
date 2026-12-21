@@ -14,6 +14,7 @@ use super::{InstanceSlot, OwnedMessage, PluginHost};
 use crate::actions::{
     ActionDescriptor, ActionRegistry, InvocationError, InvocationExecutor, InvocationId,
     InvocationPolicy, InvocationSink, JobFailure, Principal, PrivateAction, TerminalOutcome,
+    private::refuses_private_call,
 };
 use crate::plugin::{PluginInstanceId, registry::LoadedPlugin, session::SessionHandle};
 
@@ -211,6 +212,24 @@ impl PluginHost {
         }
     }
 
+    /// Moves a registered action to `id` as a backend's private one. Package
+    /// loading refuses the reserved namespace, so tests cannot get there by it.
+    #[cfg(test)]
+    pub(crate) fn make_action_private(
+        &self,
+        action: &str,
+        id: &str,
+        backend: PrivateAction,
+        cli: bool,
+    ) {
+        let mut state = self.action_state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut descriptor = (*state.descriptors.remove(action).unwrap()).clone();
+        descriptor.id = id.into();
+        descriptor.backend = Some(backend);
+        descriptor.cli = cli;
+        state.descriptors.insert(id.into(), Arc::new(descriptor));
+    }
+
     pub(crate) fn prepare_action(
         &self,
         principal: Principal,
@@ -219,6 +238,10 @@ impl PluginHost {
         arguments: Value,
         policy: InvocationPolicy,
     ) -> Result<crate::actions::PreparedInvocation, InvocationError> {
+        // First, so no other error tells an outsider about a private action.
+        if refuses_private_call(&principal, &action.id, Some(&action)) {
+            return Err(InvocationError::PermissionDenied);
+        }
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(InvocationError::Unavailable);
         }

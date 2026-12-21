@@ -9,6 +9,7 @@ use crate::{
     actions::{
         ActionRegistry, InvocationError, InvocationExecutor, JobFailure, JobRegistry, JobSink,
         Principal, TerminalOutcome,
+        private::{in_private_namespace, refuses_private_call},
     },
     api::ApiStateSource,
     state::StateValue,
@@ -52,13 +53,15 @@ impl ActionRoutes {
         }
     }
 
-    /// Read-only metadata for all currently registered actions (`GET /api/v1/actions`).
-    /// Never exposes internal paths, instance ids, or secrets.
+    /// Read-only metadata for the registered plugin actions (`GET /api/v1/actions`).
+    /// Never exposes internal paths, instance ids, secrets, or a tool's private
+    /// backend: this route needs no credential.
     pub(super) fn list(&self) -> Response {
         let actions: Vec<serde_json::Value> = self
             .registry
             .list()
             .into_iter()
+            .filter(|action| action.backend.is_none() && !in_private_namespace(&action.id))
             .map(|action| {
                 let session = match action.session {
                     ActionSessionMode::None => "none",
@@ -103,7 +106,13 @@ impl ActionRoutes {
             Ok(value) => value,
             Err(()) => return unknown_action(),
         };
-        let Some(action) = self.registry.get(&action) else {
+        let registered = self.registry.get(&action);
+        // Before the lookup, session and argument answers, which would tell an
+        // outsider what a private backend offers.
+        if refuses_private_call(&credentials.principal, &action, registered.as_deref()) {
+            return invocation_error(InvocationError::PermissionDenied);
+        }
+        let Some(action) = registered else {
             return unknown_action();
         };
         if matches!(

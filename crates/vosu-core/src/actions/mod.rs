@@ -9,6 +9,7 @@ pub mod artifacts;
 pub mod deadline;
 pub mod invocation;
 pub mod jobs;
+pub mod private;
 pub mod registry;
 pub mod waiters;
 

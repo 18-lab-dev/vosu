@@ -1,7 +1,10 @@
 //! Browser credentials terminate here; core sees only an exact launch principal.
 use std::sync::{Arc, Weak};
 
-use crate::actions::{ActionDescriptor, ActionRegistry, JobOwner, Principal, ToolAuthority};
+use crate::actions::{
+    ActionDescriptor, ActionRegistry, JobOwner, Principal, ToolAuthority,
+    private::{in_private_namespace, page_may_call},
+};
 
 use super::{
     Entry, ToolRegistry,
@@ -220,13 +223,17 @@ impl ToolRegistry {
         }) {
             return Err(Forbidden);
         }
-        if !manifest.requires.iter().chain(&manifest.optional).any(|r| {
-            r.id.strip_prefix("action:") == Some(action)
-                && r.satisfied_by_version(&r.id, &descriptor.version)
-        }) {
-            return Err(Forbidden);
-        }
-        Ok(())
+        // A page declares nothing to call its own backend, and nothing it
+        // declares lets it call another one.
+        let granted = if descriptor.backend.is_some() || in_private_namespace(action) {
+            page_may_call(&entry.identity, &descriptor)
+        } else {
+            manifest.requires.iter().chain(&manifest.optional).any(|r| {
+                r.id.strip_prefix("action:") == Some(action)
+                    && r.satisfied_by_version(&r.id, &descriptor.version)
+            })
+        };
+        granted.then_some(()).ok_or(Forbidden)
     }
 
     /// Revoking one tab never changes any other tab's owner.

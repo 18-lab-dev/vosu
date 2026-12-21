@@ -8,6 +8,9 @@ use axum::{
 use serde_json::{Value, json};
 use vosu_proptest::bounded;
 
+#[path = "action_authority/private.rs"]
+mod private;
+
 const ACTION: &str = "fixture.game.beatmap.import";
 const OPTIONAL: &str = "fixture.game.utility.inspect";
 const FIXTURE: &str = include_str!("../../../../../tests/fixtures/tools/action-web/manifest.toml");

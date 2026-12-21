@@ -19,6 +19,7 @@ mod frame_limits;
 mod grace;
 mod loss;
 mod pressure;
+mod private;
 mod reentrant;
 mod sessions;
 

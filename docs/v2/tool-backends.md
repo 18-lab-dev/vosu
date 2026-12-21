@@ -118,7 +118,9 @@ reach the old backend.
 **The owner check comes first.** It runs before the action lookup, the session
 check and argument validation. Everyone but the owner gets `permission_denied`
 for every `tool.` id, whether that action exists or not, so an error never
-reveals a name or an argument shape.
+reveals a name or an argument shape. `permission_denied` is the ABI and core
+error; API v1 answers 403 `forbidden`, as for every other refused action. The
+whole answer is the same for an existing and a missing action.
 
 `GET /api/v1/actions` is public and must not list backend actions. A backend is
 not a capability provider: it takes no part in dependency resolution, `used_by`
