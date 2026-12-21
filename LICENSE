@@ -305,9 +305,8 @@ determination. See `docs/provenance-audit.md`. The module layout is:
   `src/source_map.rs` records the original files for each fast module.
 - `rosu-pp-api/src`: an in-tree source fork of MIT `rosu-pp` 4.0.1,
   forward-ported to the pinned MIT osu! revision below. Catch conversion
-  retains osu!stable legacy slider approximation and timestamp/progress
-  semantics in `catch/object/juice_stream.rs`. The retained mania closest-hitresult
-  tests live in `mania/performance/hitresult_generator/closest/tests.rs`; this
+  mirrors objects after setting hyperdashes, as osu! does and rosu-pp does not.
+  The retained mania closest-hitresult tests live in `mania/performance/hitresult_generator/closest/tests.rs`; this
   module extraction preserves the upstream test bodies and algorithm unchanged.
   Local API maintenance in `mania/performance/gradual.rs` clamps performance
   skips to the final object while preserving strict difficulty-iterator bounds;
@@ -330,8 +329,8 @@ determination. See `docs/provenance-audit.md`. The module layout is:
   are compatibility behavior checked by black-box vectors.
 - `rosu-map-api/src`: an in-tree source fork of MIT `rosu-map` 0.2.1,
   with ppy-aligned circular-arc tolerance, degeneracy epsilon,
-  `Math.Acos` float-argument promotion, f64-promoted vector-length
-  calculation, and the legacy offset curve API used by catch conversion.
+  `Math.Acos` float-argument promotion, and f64-promoted vector-length
+  calculation.
 - `src/scoring.rs`: accuracy, score simulation, and total score.
 - `src/hit_windows.rs`: temporal hit windows; Catch's map windows report every judgement as zero, separately from spatial catcher width.
 - `src/score_multiplier.rs`: ruleset score-multiplier calculations.
@@ -437,7 +436,7 @@ The following paths are the relevant upstream files and types consulted for
 the corresponding production modules.
 
 | `rosu-map-api/src` | `src/section/hit_objects/slider/{curve.rs,path.rs}` and `src/util/pos.rs` | `osu.Framework/Utils/{PathApproximator,CircularArcProperties,Precision}.cs`; `osuTK.Vector2.Length` |
-| `rosu-pp-api/src/catch/object/juice_stream.rs` | `src/catch/object/juice_stream.rs`; `src/model/hit_object.rs` legacy curve wrapper | `osu.Game.Rulesets.Catch/Objects/JuiceStream.cs`; `osu.Game.Rulesets.Catch/Objects/SliderEventGenerator.cs` |
+| `rosu-pp-api/src/catch/object/juice_stream.rs` | `src/catch/object/juice_stream.rs` | `osu.Game.Rulesets.Catch/Objects/JuiceStream.cs`; `osu.Game/Rulesets/Objects/SliderEventGenerator.cs` |
 | `src/lib.rs`, `src/model.rs` | `src/lib.rs`; `src/any/{attributes.rs,score_state.rs}` | `osu.Game/Rulesets/Ruleset.cs`; `osu.Game/Scoring/ScoreInfo.cs` |
 | `src/data.rs`, `src/difficulty.rs` | `src/any/{attributes.rs,strains.rs}` and mode-specific `attributes.rs`, `strains.rs` | mode-specific difficulty attributes and calculators; `osu.Game/Rulesets/Difficulty/Skills/StrainSkill.cs` and `osu.Game.Rulesets.Osu/Difficulty/Skills/Flashlight.cs` for the osu! strain-graph projection |
 | `src/performance.rs` | `src/any/performance/mod.rs`; mode-specific performance attributes | mode-specific performance calculators; signed catch mapping: `osu.Game.Rulesets.Catch/Difficulty/CatchPerformanceCalculator.cs` and `osu.Game/Scoring/Legacy/ScoreInfoExtensions.cs` count accessors |

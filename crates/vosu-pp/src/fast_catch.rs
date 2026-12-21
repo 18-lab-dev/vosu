@@ -95,7 +95,7 @@ struct PalpableObject {
 impl PalpableObject {
     #[inline]
     const fn effective_x(&self) -> f32 {
-        self.x + self.x_offset
+        (self.x + self.x_offset).clamp(0.0, PLAYFIELD_WIDTH)
     }
 }
 
@@ -203,7 +203,7 @@ impl FastCatchGradual {
                 HitObjectKind::Slider(slider) => {
                     stream_ctx.stream_palpable.clear();
                     let (end_time, rng_ticks) =
-                        build_juice_stream(h.pos, h.start_time, slider, map, &mut stream_ctx);
+                        build_juice_stream(h.pos.x, h.start_time, slider, map, &mut stream_ctx);
                     if hr_offsets {
                         let final_pos =
                             h.pos.x + slider.control_points.last().map_or(0.0, |cp| cp.pos.x);
@@ -245,18 +245,18 @@ impl FastCatchGradual {
 
         let count_all = stream_ctx.count_all;
 
+        if !is_sorted {
+            palpable_objects.sort_by(|a, b| a.start_time.total_cmp(&b.start_time));
+        }
+
+        initialize_hyper_dash(cs, &mut palpable_objects);
+        // As in the fork: osu! mirrors after setting the hyperdashes.
         if horizontal_reflection {
             for h in &mut palpable_objects {
                 h.x = PLAYFIELD_WIDTH - h.x;
                 h.x_offset = -h.x_offset;
             }
         }
-
-        if !is_sorted {
-            palpable_objects.sort_by(|a, b| a.start_time.total_cmp(&b.start_time));
-        }
-
-        initialize_hyper_dash(cs, &mut palpable_objects);
         let diff_objects = create_diff_objects(clock_rate, cs, &palpable_objects);
 
         Self {
@@ -425,20 +425,6 @@ fn get_precision_adjusted_beat_len(slider_velocity_multiplier: f64, beat_len: f6
     beat_len * bpm_multiplier
 }
 
-fn legacy_path_progress(time: f64, start_time: f64, duration: f64, span_count: usize) -> f64 {
-    let span_progress = ((time - start_time) / duration).clamp(0.0, 1.0) * span_count as f64;
-    let span_idx = span_progress.floor() as usize;
-    if span_idx == span_count {
-        return (span_count % 2) as f64;
-    }
-    let progress = span_progress - span_idx as f64;
-    if span_idx.is_multiple_of(2) {
-        progress
-    } else {
-        1.0 - progress
-    }
-}
-
 struct JuiceStreamCtx {
     curve_bufs: CurveBuffers,
     ticks_buf: Vec<SliderEvent>,
@@ -448,7 +434,7 @@ struct JuiceStreamCtx {
 }
 
 fn build_juice_stream(
-    effective_pos: rosu_map::util::Pos,
+    x: f32,
     start_time: f64,
     slider: &rosu_pp::model::hit_object::Slider,
     map: &Beatmap,
@@ -461,11 +447,11 @@ fn build_juice_stream(
             point.slider_velocity
         });
 
-    let path = BorrowedCurve::new_legacy_with_offset(
+    let effective_x = x.clamp(0.0, PLAYFIELD_WIDTH);
+    let path = BorrowedCurve::new(
         GameMode::Catch,
         &slider.control_points,
         slider.expected_dist,
-        effective_pos,
         &mut ctx.curve_bufs,
     );
     let velocity = BASE_SCORING_DIST * map.slider_multiplier
@@ -481,8 +467,6 @@ fn build_juice_stream(
     let span_count = slider.span_count() as f64;
     let duration = span_count * path.dist() / velocity;
     let span_duration = duration / span_count;
-    let legacy_start_time = start_time.trunc();
-    let legacy_duration = (start_time + duration).trunc() - legacy_start_time;
 
     let events = SliderEventsIter::new(
         start_time,
@@ -507,7 +491,7 @@ fn build_juice_stream(
                     time_between_tiny /= 2.0;
                 }
                 let mut t = time_between_tiny;
-                while t < since_last_tick - 1.0 {
+                while t < since_last_tick {
                     tiny_droplets += 1;
                     t += time_between_tiny;
                 }
@@ -528,17 +512,10 @@ fn build_juice_stream(
             }
             SliderEventType::LastTick => continue,
         }
-        let nested_time = e.time.trunc();
-        let progress = legacy_path_progress(
-            nested_time,
-            legacy_start_time,
-            legacy_duration,
-            slider.span_count(),
-        );
         ctx.stream_palpable.push(PalpableObject {
-            x: path.position_at(progress).x,
+            x: effective_x + path.position_at(e.path_progress).x,
             x_offset: 0.0,
-            start_time: nested_time,
+            start_time: e.time,
             dist_to_hyper_dash: 0.0,
             hyper_dash: false,
         });

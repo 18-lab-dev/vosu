@@ -421,6 +421,21 @@ packages. They also showed that `reading.rs` gave a weight to the first note,
 which the start-of-map reduction scales to zero; osu!'s `HarmonicSkill.cs`
 leaves zeros out, and both engines now do.
 
+**Local catch conversion removed (2026-12-21).** Since the initial snapshot the
+fork converted juice streams as osu!stable does: whole-millisecond times,
+positions derived from those times, and stable's curve approximation. osu!'s
+`JuiceStream.cs` and rosu-pp use exact times and path positions, so catch stars
+differed on almost every map with sliders. The deviation reproduced the
+expected conversion files of osu!'s `CatchBeatmapConversionTest`, which were
+recorded from stable; osu! itself compares them with an allowance of 3 ms and
+3 pixels, and the replay test now does too. The fork is back to rosu-pp's
+conversion, and the stable curve in the rosu-map fork is gone. The optimized
+engine also keeps objects inside the playfield (`CatchHitObject.EffectiveX`),
+which the fork already did. Both engines now mirror after setting hyperdashes,
+as `CatchModMirror.cs` does; rosu-pp mirrors before, so keep that change when
+the fork is next updated. The values in `src/differential/catch.rs` were
+recorded from osu!'s 2026.702.1 packages.
+
 The pinned Rust forks are the direct oracle for the new implementations.
 [ADR 0027](decisions/0027-fast-calculator-reference-oracle.md) requires changes
 to both implementations in the same upstream forward-port. The in-process

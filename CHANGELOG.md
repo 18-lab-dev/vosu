@@ -144,6 +144,10 @@ All notable user-visible changes to vosu are documented here. Older sections are
   estimated from the map's own values.
 - osu!: pp for plays with misses now matches osu! to the last digit. It was off
   by up to 0.03% because a note without reading difficulty was counted.
+- osu!catch: stars, pp and strain graphs now match osu!'s own calculator. They
+  were slightly off on almost every map with sliders, and far too high on maps
+  with objects outside the playfield. A slider shorter than a millisecond no
+  longer stops the calculation.
 - osu!stable tournament client: the first search for multiplayer chat no
   longer holds back the other tournament values.
 

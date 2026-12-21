@@ -71,14 +71,7 @@ impl Curve {
         bufs: &mut CurveBuffers,
     ) -> Self {
         let mut optimized_len = 0.0;
-        calculate_path(
-            mode,
-            points,
-            bufs,
-            &mut optimized_len,
-            false,
-            Pos::default(),
-        );
+        calculate_path(mode, points, bufs, &mut optimized_len);
         calculate_length(bufs, expected_len, optimized_len);
 
         Self {
@@ -149,33 +142,7 @@ impl<'bufs> BorrowedCurve<'bufs> {
         bufs: &'bufs mut CurveBuffers,
     ) -> Self {
         let mut optimized_len = 0.0;
-        calculate_path(
-            mode,
-            points,
-            bufs,
-            &mut optimized_len,
-            false,
-            Pos::default(),
-        );
-        calculate_length(bufs, expected_len, optimized_len);
-
-        Self {
-            path: &bufs.path,
-            lengths: &bufs.lengths,
-        }
-    }
-
-    /// Creates a borrowed curve using osu!stable's approximation on translated
-    /// control points.
-    pub fn new_legacy_with_offset(
-        mode: GameMode,
-        points: &[PathControlPoint],
-        expected_len: Option<f64>,
-        offset: Pos,
-        bufs: &'bufs mut CurveBuffers,
-    ) -> Self {
-        let mut optimized_len = 0.0;
-        calculate_path(mode, points, bufs, &mut optimized_len, true, offset);
+        calculate_path(mode, points, bufs, &mut optimized_len);
         calculate_length(bufs, expected_len, optimized_len);
 
         Self {
@@ -285,8 +252,6 @@ fn calculate_path(
     points: &[PathControlPoint],
     bufs: &mut CurveBuffers,
     optimized_len: &mut f64,
-    legacy: bool,
-    offset: Pos,
 ) {
     if points.is_empty() {
         return;
@@ -303,7 +268,7 @@ fn calculate_path(
     *optimized_len = 0.0;
 
     vertices.clear();
-    vertices.extend(points.iter().map(|p| p.pos + offset));
+    vertices.extend(points.iter().map(|p| p.pos));
 
     let mut start = 0;
 
@@ -339,7 +304,6 @@ fn calculate_path(
                     segment_kind,
                     optimized_len,
                     bezier,
-                    legacy,
                 );
 
                 // * Skip the first vertex if it is the same as the last vertex from the previous segment
@@ -434,13 +398,12 @@ fn calculate_subpath(
     path_type: SplineType,
     optimized_len: &mut f64,
     bufs: &mut BezierBuffers,
-    legacy: bool,
 ) {
     match path_type {
         SplineType::Linear => approximate_linear(path, sub_points),
         SplineType::PerfectCurve => {
             if let [a, b, c] = sub_points {
-                if approximate_circular_arc(path, *a, *b, *c, legacy) {
+                if approximate_circular_arc(path, *a, *b, *c) {
                     return;
                 }
             }
@@ -526,29 +489,10 @@ fn approximate_linear(path: &mut Vec<Pos>, points: &[Pos]) {
     path.extend(points);
 }
 
-fn approximate_circular_arc(path: &mut Vec<Pos>, a: Pos, b: Pos, c: Pos, legacy: bool) -> bool {
+fn approximate_circular_arc(path: &mut Vec<Pos>, a: Pos, b: Pos, c: Pos) -> bool {
     let Some(pr) = circular_arc_properties(a, b, c) else {
         return false;
     };
-
-    if legacy {
-        let sub_points = (pr.theta_range * f64::from(pr.radius) * 0.125) as usize;
-        let divisor = sub_points as f64;
-        let directed_range = pr.direction * pr.theta_range;
-
-        path.extend((0..sub_points).map(|i| {
-            let fract = i as f64 / divisor;
-            let theta = pr.theta_start + fract * directed_range;
-            let (sin, cos) = theta.sin_cos();
-            pr.centre
-                + Pos {
-                    x: cos as f32,
-                    y: sin as f32,
-                } * pr.radius
-        }));
-        path.push(c);
-        return true;
-    }
 
     // * We select the amount of points for the approximation by requiring the discrete curvature
     // * to be smaller than the provided tolerance. The exact angle required to meet the tolerance

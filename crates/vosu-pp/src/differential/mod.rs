@@ -1,4 +1,5 @@
 mod bits;
+mod catch;
 mod osu;
 mod windows;
 

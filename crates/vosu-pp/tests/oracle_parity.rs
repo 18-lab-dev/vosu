@@ -753,9 +753,43 @@ fn committed_csharp_vectors_match_full_and_gradual_rust_outputs() {
     );
 }
 
+/// The expected catch objects were recorded from osu!stable, which rounds positions and times
+/// to integers along the way. osu!'s own `CatchBeatmapConversionTest` allows 3 for that on both,
+/// and requires the object order, count and hyperdashes to match.
+#[cfg(debug_assertions)]
+fn compare_catch_mappings(
+    actual: &Value,
+    expected: &Value,
+    path: &str,
+    mismatches: &mut Vec<String>,
+) {
+    const CONVERSION_LENIENCE: f64 = 3.0;
+    let mut snapped = actual.clone();
+    let mappings = snapped["Mappings"].as_array_mut().unwrap();
+    for (mapping, expected) in mappings
+        .iter_mut()
+        .zip(expected["Mappings"].as_array().unwrap())
+    {
+        let objects = mapping["Objects"].as_array_mut().unwrap();
+        for (object, expected) in objects
+            .iter_mut()
+            .zip(expected["Objects"].as_array().unwrap())
+        {
+            for field in ["StartTime", "Position"] {
+                let difference =
+                    object[field].as_f64().unwrap() - expected[field].as_f64().unwrap();
+                if difference.abs() <= CONVERSION_LENIENCE {
+                    object[field] = expected[field].clone();
+                }
+            }
+        }
+    }
+    compare_oracle(&snapped, expected, path, mismatches);
+}
+
 #[cfg(debug_assertions)]
 #[test]
-fn committed_target_taiko_and_catch_conversion_mappings_replay_exact_rust_pipeline() {
+fn committed_target_taiko_and_catch_conversion_mappings_replay_rust_pipeline() {
     let engine = LiveLazerEngine;
     let taiko_cases: &[(&str, &[u8], &str)] = &[
         (
@@ -862,12 +896,12 @@ fn committed_target_taiko_and_catch_conversion_mappings_replay_exact_rust_pipeli
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>()});
         let expected: Value = serde_json::from_str(expected).unwrap();
-        compare_oracle(&actual, &expected, &format!("/{name}"), &mut mismatches);
+        compare_catch_mappings(&actual, &expected, &format!("/{name}"), &mut mismatches);
     }
 
     assert!(
         mismatches.is_empty(),
-        "{} exact conversion mapping mismatch(es):\n{}",
+        "{} conversion mapping mismatch(es):\n{}",
         mismatches.len(),
         mismatches.join("\n")
     );

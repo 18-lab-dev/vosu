@@ -10,7 +10,7 @@ use crate::{
     catch::attributes::ObjectCountBuilder,
     model::{
         control_point::{DifficultyPoint, TimingPoint},
-        hit_object::{Pos, Slider},
+        hit_object::Slider,
     },
     util::get_precision_adjusted_beat_len,
 };
@@ -24,7 +24,7 @@ impl<'a> JuiceStream<'a> {
     pub const BASE_SCORING_DIST: f64 = 100.0;
 
     pub fn new(
-        effective_pos: Pos,
+        effective_x: f32,
         start_time: f64,
         slider: &'a Slider,
         map: &Beatmap,
@@ -44,7 +44,7 @@ impl<'a> JuiceStream<'a> {
                 point.slider_velocity
             });
 
-        let path = slider.borrowed_legacy_curve(GameMode::Catch, effective_pos, &mut bufs.curve);
+        let path = slider.borrowed_curve(GameMode::Catch, &mut bufs.curve);
         let velocity = JuiceStream::BASE_SCORING_DIST * slider_multiplier
             / get_precision_adjusted_beat_len(slider_velocity, beat_len);
         let scoring_dist = velocity * beat_len;
@@ -60,8 +60,6 @@ impl<'a> JuiceStream<'a> {
         let span_count = slider.span_count() as f64;
         let duration = span_count * path.dist() / velocity;
         let span_duration = duration / span_count;
-        let legacy_start_time = start_time.trunc();
-        let legacy_duration = (start_time + duration).trunc() - legacy_start_time;
         let events = SliderEventsIter::new(
             start_time,
             span_duration,
@@ -85,18 +83,13 @@ impl<'a> JuiceStream<'a> {
                         time_between_tiny /= 2.0;
                     }
                     let mut t = time_between_tiny;
-                    while t < since_last_tick - 1.0 {
+                    while t < since_last_tick {
                         tiny_droplets += 1;
-                        let nested_time = (t + last_event.time.trunc()).trunc();
-                        let progress = legacy_path_progress(
-                            nested_time,
-                            legacy_start_time,
-                            legacy_duration,
-                            slider.span_count(),
-                        );
+                        let progress = last_event.path_progress
+                            + t / since_last_tick * (e.path_progress - last_event.path_progress);
                         bufs.nested_objects.push(NestedJuiceStreamObject {
-                            pos: path.position_at(progress).x,
-                            start_time: nested_time,
+                            pos: effective_x + path.position_at(progress).x,
+                            start_time: t + last_event.time,
                             kind: NestedJuiceStreamObjectKind::TinyDroplet,
                         });
                         t += time_between_tiny;
@@ -117,16 +110,9 @@ impl<'a> JuiceStream<'a> {
                 }
                 SliderEventType::LastTick => continue,
             };
-            let nested_time = e.time.trunc();
-            let progress = legacy_path_progress(
-                nested_time,
-                legacy_start_time,
-                legacy_duration,
-                slider.span_count(),
-            );
             bufs.nested_objects.push(NestedJuiceStreamObject {
-                pos: path.position_at(progress).x,
-                start_time: nested_time,
+                pos: effective_x + path.position_at(e.path_progress).x,
+                start_time: e.time,
                 kind,
             });
         }
@@ -137,14 +123,10 @@ impl<'a> JuiceStream<'a> {
         }
     }
 }
-/// Calculates the prepared end time of a catch juice stream.
-///
-/// Catch conversion uses the path's legacy osu!stable approximation together
-/// with the active timing point and slider velocity. This is intentionally
-/// shared with gradual source-boundary processing instead of relying on the
-/// raw standard slider end time.
+
+/// The end time of a juice stream from its path length and the timing point and
+/// slider velocity active at its start, as osu!'s `JuiceStream.EndTime`.
 pub(crate) fn prepared_end_time(
-    effective_pos: Pos,
     start_time: f64,
     slider: &Slider,
     map: &Beatmap,
@@ -160,7 +142,7 @@ pub(crate) fn prepared_end_time(
             point.slider_velocity
         });
 
-    let path = slider.borrowed_legacy_curve(GameMode::Catch, effective_pos, bufs);
+    let path = slider.borrowed_curve(GameMode::Catch, bufs);
     let velocity = JuiceStream::BASE_SCORING_DIST * map.slider_multiplier
         / get_precision_adjusted_beat_len(slider_velocity, beat_len);
 
@@ -179,23 +161,6 @@ pub enum NestedJuiceStreamObjectKind {
     Fruit,
     Droplet,
     TinyDroplet,
-}
-
-fn legacy_path_progress(time: f64, start_time: f64, duration: f64, span_count: usize) -> f64 {
-    let span_progress = ((time - start_time) / duration).clamp(0.0, 1.0) * span_count as f64;
-    let span_idx = span_progress.floor() as usize;
-
-    if span_idx == span_count {
-        return (span_count % 2) as f64;
-    }
-
-    let progress = span_progress - span_idx as f64;
-
-    if span_idx % 2 == 0 {
-        progress
-    } else {
-        1.0 - progress
-    }
 }
 
 pub struct JuiceStreamBufs {
