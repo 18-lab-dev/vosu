@@ -44,6 +44,8 @@ mod state;
 mod support;
 #[path = "plugin_host_native/sync.rs"]
 mod sync;
+#[path = "plugin_host_native/tool_backend.rs"]
+mod tool_backend;
 #[cfg(windows)]
 #[path = "plugin_host_native/windows_job.rs"]
 mod windows_job;

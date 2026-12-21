@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use vosu_core::plugin::approval::{ApprovalGate, ApprovalStore};
 use vosu_core::plugin::process::launcher::ProcessHostLauncher;
-use vosu_core::plugin::{self, HostError, LoadedPlugin, PluginHost, PluginInstanceId};
+use vosu_core::plugin::{
+    self, HostError, LoadedPlugin, PluginHost, PluginInstanceId, ProcessLauncher,
+};
 use vosu_plugin_api::Message;
 use vosu_plugin_api::memory::{
     MemoryError, MemoryRegion, ProcessBitness, ProcessMemory, ReadRequest,
@@ -170,6 +173,20 @@ impl Host {
         root: &Path,
         configure: impl FnOnce(ProcessHostLauncher) -> ProcessHostLauncher,
     ) -> Self {
+        Self::with_process_launcher(root, |launcher| Arc::new(configure(launcher)))
+    }
+
+    /// A host whose every start passes the production approval gate.
+    pub fn gated(root: &Path, store: Arc<ApprovalStore>) -> Self {
+        Self::with_process_launcher(root, |launcher| {
+            Arc::new(ApprovalGate::new(store, launcher))
+        })
+    }
+
+    fn with_process_launcher(
+        root: &Path,
+        install: impl FnOnce(ProcessHostLauncher) -> Arc<dyn ProcessLauncher>,
+    ) -> Self {
         enter_host_owner();
         prime_executable();
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -195,8 +212,7 @@ impl Host {
             vosu::BUNDLE.plugin_host_identity,
         )
         .unwrap();
-        host.install_process_launcher(Arc::new(configure(launcher)))
-            .unwrap();
+        host.install_process_launcher(install(launcher)).unwrap();
         Self {
             host,
             runtime,
