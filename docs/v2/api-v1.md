@@ -628,10 +628,12 @@ checks a session ([A7 freeze](implementation-plan.md#a7-approved-contract-freeze
    dashboard provenance and `X-Vosu-CSRF`, and an optional body
    `{"theme":"dark"|"light"}` (default `dark`). It succeeds only for an
    enabled, trusted, non-legacy tool whose required capabilities resolve,
-   and returns `{"url":"<overlay origin>/tools/<id>/#vosu-launch=<code>&theme=<theme>"}`.
+   and returns `{"url":"<overlay origin>/tools/_host/v1/launch?tool=<id>&vosu-launch=<code>&theme=<theme>"}`.
    The code is 256 random bits, single-use, and expires 60 seconds after
    minting. At most 1,024 unexpired codes exist; at that bound launch fails
-   with 400 and mints nothing.
+   with 400 and mints nothing. Opening the URL spends its code for a fresh
+   one, which the [launch page](../tools/protocol.md#launch-and-session-exchange)
+   hands to the tool in the tab's `window.name`, never in a URL.
 2. **Exchange.** `POST /tools/_host/v1/session` on the overlay listener only,
    with body `{"tool","code"}` (1 MiB POST limit). The code is compared in
    constant time and consumed whether or not the rest succeeds. Responses:
@@ -640,11 +642,10 @@ checks a session ([A7 freeze](implementation-plan.md#a7-approved-contract-freeze
    reused or other-tool code, or a tool that is no longer launchable; 429
    when 1,024 live sessions exist. No cookie is set and no query parameter is
    read.
-3. **Holding.** The bridge clears the fragment with `history.replaceState`
-   before any asynchronous work, keeps the token only in page memory, and
-   sends it only as `X-Vosu-Tool-Session` on the routes in item 4, with
-   `credentials: "omit"` and `redirect: "error"`. A reload or bookmark has
-   no session.
+3. **Holding.** The bridge clears `window.name` before any asynchronous
+   work, keeps the token only in page memory, and sends it only as
+   `X-Vosu-Tool-Session` on the routes in item 4, with `credentials: "omit"`
+   and `redirect: "error"`. A reload or bookmark has no session.
 4. **Scope.** The header is authority only for `POST /api/v1/actions/{action}`,
    `POST /api/v1/sessions/{session}/actions/{action}`, `GET`/`DELETE
    /api/v1/jobs/{id}` and `GET`/`HEAD /api/v1/jobs/{id}/artifacts/{artifact}`,

@@ -64,3 +64,15 @@ page-memory-only sessions, the shared theme and design system, tool art and
 the read-only `_settings` view stay, each by exact method and path. Core, not
 the tool host, owns the launch codes, sessions and action authority. A
 session authorizes only API v1 action and job routes for its own jobs.
+
+**2026-12-21** (service workers). A tool's service worker outlived the tool:
+after a reinstall under the same id it answered the new tool's launch and
+could exchange its code. An overlay's worker could also read the code, because
+`clients.matchAll` lists every tab's URL, fragment included. Core now refuses
+service worker scripts whose scope could cover `/tools/` and retires those
+already registered. It keeps usable launch codes out of URLs by opening tools
+through a launch page that hands the code over in `window.name`. Overlay
+workers stay allowed: their scope is the overlay's own folder. Refusing with a
+404 was rejected because browsers keep the old worker, and `Clear-Site-Data`
+because it also deletes overlays' saved settings. See the
+[tool protocol](../tools/protocol.md#service-workers).

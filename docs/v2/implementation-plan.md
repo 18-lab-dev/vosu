@@ -2498,11 +2498,12 @@ owner's existing contract says so, otherwise 404. Every route not listed is
 | `/api/catalog/*` (H0's 20 method/path pairs) | D | `catalog_api` | Core, unchanged (M6b H0). |
 | `GET /api/tools`, `GET /api/tools/<id>` | D | `ToolHost::dashboard` | Core, `ToolView` 2.0. |
 | `POST /api/tools/<id>/{enable,disable,trust}` | D (management) | `ToolHost::dashboard` | Core; `enable` of a legacy package is 400 `needs-2.0-update`. |
-| `POST /api/tools/<id>/launch` `{"theme"}` | D (management) | `ToolHost::dashboard` | Core, unchanged response `{"url"}` (A7.2 limits). |
+| `POST /api/tools/<id>/launch` `{"theme"}` | D (management) | `ToolHost::dashboard` | Core, response `{"url"}` (A7.2 limits). Since 2026-12-21 the URL opens the launch page below. |
 | `GET`, `POST /api/tools/<id>/settings` | D (POST management) | `ToolHost::dashboard` | Core, `ToolSettings`. |
 | `POST /api/tools/<id>/{start,stop,restart,open-data,clear-cache}`, `GET /api/tools/<id>/logs`, `PUT /api/tools/<id>/autostart` | D | `ToolHost::dashboard` | **Deleted** (404). |
 | `GET /tools` on O | O 302 | core | Core 302 to D; 404 when off. |
 | `POST /tools/_host/v1/session` | O | `ToolHost::host_api` | Core (A7.2), O only; `OPTIONS` handles CORS preflight for the exact exchange. |
+| `GET /tools/_host/v1/launch` | O | none | Core, O only (added 2026-12-21): replaces the launch code, retires service workers covering the tool, then opens it ([tool protocol](../tools/protocol.md#launch-and-session-exchange)). |
 | `GET /tools/_host/v2/bridge.js`, `GET /tools/_host/v1/theme.css`, `GET /tools/_host/v1/design` | O | `ToolHost::overlay`/`host_api` | Tool host, O only. |
 | `GET`, `HEAD /tools/<id>/`, `/tools/<id>/<path>`, `/tools/<id>/_icon`, `/tools/<id>/_banner`; `GET /tools/<id>` 302 to `/tools/<id>/` | O | `ToolHost::overlay` | Tool host, O only, through `ToolHostView`; 503 when not servable, art in every state. |
 | `GET /tools/<id>/_settings` | O | `ToolHost::overlay` | Tool host, O only, password values omitted. |

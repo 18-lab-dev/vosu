@@ -568,7 +568,7 @@ fn approval_catalog_official_fixture_tool_launches_only_with_the_exact_opt_in() 
     assert_eq!(official["trusted"], true, "{official}");
     assert_eq!(official["status"], "running", "{official}");
     let launch = request(&daemon, Method::POST, &launch_path, Some(&json!({})), 200);
-    assert!(launch["url"].as_str().unwrap().contains("#vosu-launch="));
+    assert!(launch["url"].as_str().unwrap().contains("&vosu-launch="));
     daemon.kill();
 
     let daemon = fixture.daemon();

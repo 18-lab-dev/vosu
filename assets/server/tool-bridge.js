@@ -4,9 +4,11 @@
 // host prepends `const metadata = [{id, name, version}, ...]` and
 // `const dashboardUrl = "<origin>" | null` to these bytes.
 //
-// Authority: the dashboard opens a tool at
-// `/tools/<id>/#vosu-launch=<code>&theme=<dark|light>`. The bridge removes that
-// fragment synchronously, before any asynchronous work, then exchanges the
+// Authority: the dashboard opens a tool through vosu's launch page, which
+// leaves `vosu-launch=<code>&theme=<dark|light>` in this tab's `window.name`.
+// A URL would show the code to every service worker of this origin; the same
+// text as the page's fragment is still accepted. The bridge removes either
+// synchronously, before any asynchronous work, then exchanges the
 // single-use code for a launch session. The session lives only in this
 // module's memory: never in cookies, localStorage, sessionStorage, IndexedDB,
 // a URL or a query string, since every overlay later loaded in this tab shares
@@ -17,13 +19,15 @@
 const id = decodeURIComponent(location.pathname.split('/')[2] || '');
 const tool = metadata.find(tool => tool.id === id) || {id, name: id, version: ''};
 let session = null;
-const fragment = new URLSearchParams(location.hash.slice(1));
-const code = fragment.get('vosu-launch');
-if (code !== null) history.replaceState(null, '', location.pathname + location.search);
+const named = globalThis.name.startsWith('vosu-launch=');
+const launch = new URLSearchParams(named ? globalThis.name : location.hash.slice(1));
+if (named) globalThis.name = '';
+const code = launch.get('vosu-launch');
+if (!named && code !== null) history.replaceState(null, '', location.pathname + location.search);
 // The dashboard's colour mode when it opened this tab, else the system
 // preference. The bridge applies it as data-theme so the shared theme.css
 // renders in that mode; a tool may still switch it afterwards.
-const hint = fragment.get('theme');
+const hint = launch.get('theme');
 const colorScheme = hint === 'dark' || hint === 'light'
   ? hint : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 document.documentElement.dataset.theme = colorScheme;

@@ -111,8 +111,25 @@ impl Client {
         .await;
         let url = url::Url::parse(launch["url"].as_str().unwrap()).unwrap();
         assert_eq!(url.origin().ascii_serialization(), hosts.overlay);
+        // The launch page hands the tab a code to exchange and the tool's path.
         let page = http
-            .get(url.clone())
+            .get(url)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let code = page
+            .split("vosu-launch=")
+            .nth(1)
+            .and_then(|rest| rest.split('&').next())
+            .unwrap()
+            .to_owned();
+        let page = http
+            .get(format!("{}/tools/{ID}/", hosts.overlay))
             .send()
             .await
             .unwrap()
@@ -122,10 +139,6 @@ impl Client {
             .await
             .unwrap();
         assert!(page.contains("<title>M7 D17</title>"));
-        let code = url::form_urlencoded::parse(url.fragment().unwrap().as_bytes())
-            .find(|(key, _)| key == "vosu-launch")
-            .unwrap()
-            .1;
         let exchange = json_response(
             http.post(format!("{}/tools/_host/v1/session", hosts.overlay))
                 .header(header::ORIGIN, &hosts.overlay)

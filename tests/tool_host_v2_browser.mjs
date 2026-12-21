@@ -17,6 +17,7 @@ const browser = await chromium.launch({headless: true, executablePath: process.e
 const cases = [];
 const passed = (name) => { cases.push(name); console.log(name); };
 const failures = [];
+const launchCode = url => new URL(url).searchParams.get('vosu-launch');
 const diagnostics = [];
 try {
   const context = await browser.newContext();
@@ -58,7 +59,7 @@ try {
   await dashboard.locator('[data-tool-id="fixture-v2"] [data-tool-action="launch"]').click();
   const tool = await popupReady;
   const launch = await (await launchReady).json();
-  const code = new URLSearchParams(new URL(launch.url).hash.slice(1)).get('vosu-launch');
+  const code = launchCode(launch.url);
   assert.ok(code, 'dashboard must supply a single-use code');
   await tool.waitForFunction(() => document.documentElement.dataset.ready === 'true', {timeout: 15000});
   const exchange = traffic.find(response => response.url().endsWith('/tools/_host/v1/session'));
@@ -66,10 +67,15 @@ try {
   const token = (await exchange.json()).session;
   assert.ok(typeof token === 'string' && token.length >= 32, 'exchange returns a session');
   await tool.waitForFunction(() => document.querySelector('#subscription').textContent.includes('test.api.fixture'), null, {timeout: 15000});
-  assert.equal(new URL(tool.url()).hash, '', 'bridge consumes and removes the code');
+  const handed = exchange.request().postDataJSON().code;
+  assert.ok(handed && handed !== code, 'the launch page replaces the code its URL showed');
+  assert.equal(tool.url(), `${OVERLAY}/tools/fixture-v2/`, 'the tool URL never shows a code');
+  assert.equal(await tool.evaluate(() => window.name), '', 'bridge consumes and removes the code');
   assert.equal(await tool.evaluate(() => history.length), 1, 'no history entry keeps the code');
-  const replay = await context.request.post(`${OVERLAY}/tools/_host/v1/session`, {data: {tool: 'fixture-v2', code}, timeout: 10000});
-  assert.equal(replay.status(), 403, 'launch code must not be reusable');
+  for (const used of [code, handed]) {
+    const replay = await context.request.post(`${OVERLAY}/tools/_host/v1/session`, {data: {tool: 'fixture-v2', code: used}, timeout: 10000});
+    assert.equal(replay.status(), 403, 'launch code must not be reusable');
+  }
   await tool.locator('#invoke').click();
   await tool.waitForFunction(() => document.querySelector('#result').textContent.includes('browser-6187'), {timeout: 15000});
   assert.deepEqual(JSON.parse(await tool.locator('#result').textContent()), {sentinel: 'browser-6187'});
@@ -227,7 +233,8 @@ try {
   await bookmark.waitForFunction(() => document.documentElement.dataset.loaded === 'true', {timeout: 15000});
   assert.equal(await bookmark.locator('html').getAttribute('data-ready'), 'false');
   assert.match(await bookmark.locator('#launch').textContent(), /already used/);
-  assert.equal(new URL(bookmark.url()).hash, '', 'a refused code is still removed from the URL');
+  assert.equal(bookmark.url(), `${OVERLAY}/tools/fixture-v2/`);
+  assert.equal(await bookmark.evaluate(() => window.name), '', 'a refused code is still removed');
   await bookmark.locator('#invoke').click();
   await bookmark.waitForFunction(() => document.querySelector('#result').textContent.includes('already used'), {timeout: 15000});
   assert.equal(actionPosts(), posted, 'a read-only page sends no action request');
@@ -248,7 +255,7 @@ try {
       headers: {Origin: DASHBOARD, 'X-Vosu-CSRF': csrf}, data: {},
     });
     assert.equal(response.status(), 200);
-    const code = new URLSearchParams(new URL((await response.json()).url).hash.slice(1)).get('vosu-launch');
+    const code = launchCode((await response.json()).url);
     assert.ok(code);
     return code;
   }
@@ -300,7 +307,7 @@ try {
     const page = await opened;
     const url = (await (await launched).json()).url;
     await page.waitForFunction(() => document.documentElement.dataset.ready === 'true', {timeout: 15000});
-    return {page, code: new URLSearchParams(new URL(url).hash.slice(1)).get('vosu-launch')};
+    return {page, code: launchCode(url)};
   };
   const owner = await launchTool();
   const other = await launchTool();
@@ -413,19 +420,22 @@ try {
   assert.equal(ownerRead.status(), 401);
   passed('M7-T02/T03 another tab, a sessionless request and a revoked tab cannot read the artifact');
 
-  // Every request: same two origins only; the codes and tokens never in a URL,
-  // Referer or body; the session header only on action, job and artifact routes.
-  const codes = [code, owner.code, other.code, readerCode, wrongToolCode];
+  // Every request: same two origins only; the tokens and exchanged codes never
+  // in a URL, Referer or body; a launch URL's code only in that navigation;
+  // the session header only on action, job and artifact routes.
+  const minted = [code, owner.code, other.code, readerCode, wrongToolCode];
+  const exchangedCodes = requests.filter(r => new URL(r.url()).pathname === '/tools/_host/v1/session')
+    .map(r => r.postDataJSON().code);
+  assert.ok(exchangedCodes.length >= 4 && exchangedCodes.includes(handed));
+  const codes = [...new Set([...minted, ...exchangedCodes])];
   let authenticated = 0;
   for (const request of requests) {
     const url = new URL(request.url());
     assert.ok([OVERLAY, DASHBOARD].includes(url.origin), `unexpected destination ${url}`);
     const headers = await request.allHeaders();
-    // A launch navigation carries the code in its fragment, which no request
-    // sends; what reaches the wire must be free of both secrets.
-    const sent = request.url().split('#')[0];
+    const launching = url.pathname === '/tools/_host/v1/launch' && request.isNavigationRequest();
     for (const secret of [...exchanged, readerToken, ...codes]) {
-      assert.equal(sent.includes(secret), false, `secret in URL ${sent}`);
+      assert.equal(request.url().includes(secret) && !(launching && minted.includes(secret)), false, `secret in URL ${request.url()}`);
       assert.equal((headers.referer || '').includes(secret), false, `secret in Referer of ${url}`);
     }
     const body = request.postData() || '';

@@ -4,6 +4,8 @@
 pub trait ToolRegistryRoutes: Send + Sync {
     /// `POST /tools/_host/v1/session`.
     fn session(self: Arc<Self>, body: Bytes) -> ProviderFuture<'static, Response>;
+    /// `GET /tools/_host/v1/launch?<query>`.
+    fn launch_page(&self, query: &str) -> Response;
     /// `/api/tools...`: the 2.0 tool views, enable/disable/trust, launch and settings.
     fn dashboard(
         self: Arc<Self>,
@@ -143,6 +145,10 @@ impl ProductionRouteDelegate {
             },
             Endpoint::ToolSession => match &self.tools {
                 Some(tools) => Arc::clone(tools).session(body).await,
+                None => not_found(),
+            },
+            Endpoint::ToolLaunch => match &self.tools {
+                Some(tools) => tools.launch_page(request.uri().query().unwrap_or_default()),
                 None => not_found(),
             },
             // The bundled tool host's exact registrations; core adds nosniff

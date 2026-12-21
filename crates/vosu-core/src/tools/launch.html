@@ -1,0 +1,41 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="dark light"><title>Opening tool · vosu</title></head><body><p id="message"></p>
+<script id="launch" type="application/json">{launch}</script>
+<script nonce="{nonce}">
+const {path, launch} = JSON.parse(document.getElementById('launch').textContent);
+
+// A service worker left by an earlier package would answer the tool's address
+// itself. vosu answers its update with a worker that does nothing and removes
+// itself. Unregistering alone is not enough: a page that still uses the old
+// worker could register it again without asking vosu.
+async function retire(registration) {
+  const old = registration.active;
+  await registration.update();
+  const next = registration.installing ?? registration.waiting;
+  if (old && next) {
+    await new Promise((resolve, reject) => {
+      const check = () => { if (old.state === 'redundant') resolve(); };
+      old.addEventListener('statechange', check);
+      check();
+      setTimeout(reject, 5000);
+    });
+  }
+  await registration.unregister();
+}
+
+async function open() {
+  // Rejects where the browser blocks service workers for this site.
+  const registrations = await navigator.serviceWorker?.getRegistrations().catch(() => []) ?? [];
+  await Promise.all(registrations.filter(({scope}) => {
+    const {pathname} = new URL(scope);
+    return path.startsWith(pathname) || pathname.startsWith(path);
+  }).map(retire));
+  // Only this tab can read its name. Every service worker of this origin,
+  // overlays' included, can read a tab's URL.
+  window.name = launch;
+  location.replace(path);
+}
+open().catch(() => {
+  document.getElementById('message').textContent = 'Another vosu tab in this browser still runs a background script that can control this tool. '
+    + 'Close your other tool and overlay tabs, then open the tool from the dashboard again.';
+});
+</script></body></html>

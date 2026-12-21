@@ -576,16 +576,6 @@ export function mountTools({
     else window.clearTimeout(state.timer);
   });
 
-  function withTheme(url) {
-    const target = new URL(url);
-    const fragment = new URLSearchParams(target.hash.slice(1));
-    if (!fragment.has('theme')) {
-      fragment.set('theme', currentTheme());
-      target.hash = fragment.toString();
-    }
-    return target.href;
-  }
-
   async function launchTarget(view) {
     const { url } = await requestJson(api(view.id, '/launch'), {
       method: 'POST',
@@ -593,7 +583,7 @@ export function mountTools({
     });
     const absolute = absoluteHttpUrl(url);
     if (!absolute) throw new Error('vosu returned an invalid tool address');
-    return withTheme(absolute);
+    return absolute;
   }
 
   async function launchFromLink() {

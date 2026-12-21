@@ -39,9 +39,9 @@ import { vosu } from '/tools/_host/v2/bridge.js';
 try { await vosu.ready; } catch (error) { showReadOnly(error.message); }
 ```
 
-`vosu.canWrite` means this page holds a session, not that it can call every action. The dashboard's **Open** supplies a single-use launch code; the bridge strips it from the URL before asynchronous work, exchanges it, and keeps the session in module memory. A reload, a bookmark or a direct visit is read-only by design: disable action controls and point the user at **Open**. Handle revoked sessions and unavailable optional providers even when a tab still holds a token.
+`vosu.canWrite` means this page holds a session, not that it can call every action. The dashboard's **Open** supplies a single-use launch code; the bridge clears it from the tab before asynchronous work, exchanges it, and keeps the session in module memory. A reload, a bookmark or a direct visit is read-only by design: disable action controls and point the user at **Open**. Handle revoked sessions and unavailable optional providers even when a tab still holds a token.
 
-Reads never need the session. Use plain `fetch` for your own static files and API v1 reads; the bridge sends the session only on action, job and job-artifact requests it builds itself. Never copy anything into `localStorage`, `sessionStorage`, IndexedDB or cookies in a way that could grant authority, never open same-origin pages without `noopener`, and never frame overlays: overlays share the tool's origin and storage.
+Reads never need the session. Use plain `fetch` for your own static files and API v1 reads; the bridge sends the session only on action, job and job-artifact requests it builds itself. Never copy anything into `localStorage`, `sessionStorage`, IndexedDB or cookies in a way that could grant authority, never open same-origin pages without `noopener`, and never frame overlays: overlays share the tool's origin and storage. Web workers work as usual, but a [service worker](protocol.md#service-workers) cannot be registered: it would outlive the tool.
 
 ## Look and layout
 

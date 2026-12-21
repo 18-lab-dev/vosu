@@ -136,7 +136,7 @@ $('access').textContent = vosu.canWrite ? 'Session' : 'Read-only';
 $('run').disabled = !vosu.canWrite;
 ```
 
-**Open** gave this tab a single-use launch code in the URL fragment. The bridge stripped it before asynchronous work and exchanged it for a session that lives only in the page's memory. Now open <http://127.0.0.1:25850/tools/hello-web/> **directly** in another tab, or reload: the badge says **Read-only** and **Import** stays disabled. Read-only tabs still get state, settings and public resources. Reopen the tool from the dashboard for a fresh session; only resolved, declared actions are available. Never store anything that grants authority in `localStorage`, `sessionStorage`, IndexedDB or cookies, never open same-origin pages with an opener, and never frame overlays: overlays share this origin.
+**Open** gave this tab a single-use launch code. The bridge cleared it before asynchronous work and exchanged it for a session that lives only in the page's memory. Now open <http://127.0.0.1:25850/tools/hello-web/> **directly** in another tab, or reload: the badge says **Read-only** and **Import** stays disabled. Read-only tabs still get state, settings and public resources. Reopen the tool from the dashboard for a fresh session; only resolved, declared actions are available. Never store anything that grants authority in `localStorage`, `sessionStorage`, IndexedDB or cookies, never open same-origin pages with an opener, and never frame overlays: overlays share this origin.
 
 **Check:** the launched tab shows **Session**; the direct tab shows **Read-only**, and its address bar never contained a launch code.
 

@@ -172,8 +172,8 @@ async fn launch(tools: &Arc<vosu_core::tools::ToolRegistry>) -> String {
     assert_eq!(response.status(), StatusCode::OK);
     let body = value(response).await;
     let url = url::Url::parse(body["url"].as_str().unwrap()).unwrap();
-    let fragment = url.fragment().unwrap();
-    let code = url::form_urlencoded::parse(fragment.as_bytes())
+    let code = url
+        .query_pairs()
         .find(|(key, _)| key == "vosu-launch")
         .unwrap()
         .1

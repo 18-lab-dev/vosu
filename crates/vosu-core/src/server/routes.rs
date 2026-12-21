@@ -33,6 +33,7 @@ mod management;
 use management::{plugin_management_action, tool_management};
 mod responses;
 use responses::*;
+mod service_workers;
 
 pub const MAX_POST_BODY: usize = 1024 * 1024;
 /// A serialized origin is a scheme, a host name of at most 253 bytes and a port.
@@ -109,6 +110,8 @@ pub enum Endpoint {
     Plugins,
     /// `POST /tools/_host/v1/session`: core's launch-session exchange (A7.2).
     ToolSession,
+    /// `GET /tools/_host/v1/launch`: core's page that opens a launched tool.
+    ToolLaunch,
     /// `GET`/`HEAD /tools/...`: the bundled tool host's exact registrations.
     ToolHost,
     /// Core's exact `/api/tools` management routes (A7.2).
@@ -435,6 +438,9 @@ async fn dispatch_inner(
         };
     }
 
+    if !dashboard && let Some(response) = service_workers::retired(&request) {
+        return response;
+    }
     if let Some(endpoint @ Endpoint::Removed(_)) = endpoint {
         // A removed route answers exactly like an unknown one (A4.5, A7.5).
         // Only the overlay listener's tombstones are recorded; on the
@@ -585,6 +591,7 @@ async fn dispatch_inner(
                 endpoint,
                 Endpoint::CounterStatic
                     | Endpoint::ToolSession
+                    | Endpoint::ToolLaunch
                     | Endpoint::ToolHost
                     | Endpoint::WsCommands
                     | Endpoint::BackgroundImage
@@ -828,9 +835,10 @@ async fn dispatch_inner(
     } else {
         response
     };
-    if dashboard {
-        // Dashboard HTML contains the CSRF secret. Never expose it to overlay
-        // fetches via the overlay protocol's permissive read CORS policy.
+    if dashboard || endpoint == Endpoint::ToolLaunch {
+        // Dashboard HTML contains the CSRF secret and the launch page a code.
+        // Never expose them via the overlay protocol's permissive read CORS
+        // policy.
         response
     } else if session_exchange {
         tool_cors::exchange_response(response, exchange_origin.as_ref())
@@ -902,6 +910,7 @@ pub fn classify(method: &Method, path: &str) -> Option<Endpoint> {
         "/plugins" if get => Some(Plugins),
         "/plugins" => None,
         tool_cors::SESSION_PATH if post => Some(ToolSession),
+        "/tools/_host/v1/launch" if get => Some(ToolLaunch),
         // Every other `/tools/` method, upgrade and path is 404 (A7.2).
         _ if path.starts_with("/tools/") => file_read.then_some(ToolHost),
         "/api/counters/import" if post => Some(PackageImport(

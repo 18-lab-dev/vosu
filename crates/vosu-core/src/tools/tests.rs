@@ -347,7 +347,8 @@ async fn launch_codes_are_bound_single_use_and_expiring() {
         post(&host, "/api/tools/demo/launch", b"{\"theme\":\"light\"}").await
     ));
     let url = launch["url"].as_str().unwrap();
-    assert!(url.starts_with("http://127.0.0.1:25150/tools/demo/#vosu-launch="));
+    let page = "http://127.0.0.1:25150/tools/_host/v1/launch?tool=demo&vosu-launch=";
+    assert!(url.starts_with(page));
     assert!(url.ends_with("&theme=light"));
     let code = url
         .split("vosu-launch=")
@@ -987,3 +988,4 @@ async fn open_root_and_rescan_endpoints_create_folder_and_discover_new_tools() {
 }
 
 mod catalog_discovery;
+mod launch_page;

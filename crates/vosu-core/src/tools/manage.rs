@@ -172,31 +172,90 @@ impl ToolRegistry {
         if self.stopping.load(Ordering::Acquire) || !self.servable(entry) {
             return Err("tool is unavailable".into());
         }
-        let code = secret().map_err(|e| e.to_string())?;
-        {
-            let mut codes = self.codes.lock();
-            codes.retain(|_, c| c.expires > Instant::now());
-            if codes.len() >= MAX_CODES {
-                return Err("too many pending launches".into());
-            }
-            codes.insert(
-                code.clone(),
-                Code {
-                    tool: entry.id.clone(),
-                    expires: Instant::now() + CODE_LIFETIME,
-                },
-            );
-        }
+        let code = self.mint(&entry.id)?;
         let theme = serde_json::from_slice::<Value>(body)
             .ok()
             .and_then(|v| v.get("theme").and_then(Value::as_str).map(str::to_owned))
             .filter(|s| matches!(s.as_str(), "dark" | "light"))
             .unwrap_or_else(|| "dark".into());
         Ok(json!({"url": format!(
-            "{}/tools/{}/#vosu-launch={code}&theme={theme}",
+            "{}/tools/_host/v1/launch?tool={}&vosu-launch={code}&theme={theme}",
             self.overlay_url(),
             entry.id
         )}))
+    }
+
+    fn mint(&self, tool: &str) -> Result<String, String> {
+        let code = secret().map_err(|e| e.to_string())?;
+        let mut codes = self.codes.lock();
+        codes.retain(|_, c| c.expires > Instant::now());
+        if codes.len() >= MAX_CODES {
+            return Err("too many pending launches".into());
+        }
+        codes.insert(
+            code.clone(),
+            Code {
+                tool: tool.to_owned(),
+                expires: Instant::now() + CODE_LIFETIME,
+            },
+        );
+        Ok(code)
+    }
+
+    /// Consumes `code`, whether or not it is a live code of `tool`.
+    fn redeem(&self, tool: &str, code: &str) -> bool {
+        let mut codes = self.codes.lock();
+        let key = codes.keys().find(|key| equal(key, code)).cloned();
+        key.and_then(|key| codes.remove(&key))
+            .is_some_and(|code| code.tool == tool && code.expires > Instant::now())
+    }
+
+    /// `GET /tools/_host/v1/launch` (overlay listener): the page a launch URL
+    /// opens. It swaps the URL's code for a fresh one before the browser
+    /// shows that URL to other pages and service workers, then retires
+    /// workers that cover the tool and goes there. A code that is no longer
+    /// valid is passed on, for the bridge to report.
+    pub fn launch_page(&self, query: &str) -> Response {
+        let field = |name: &str| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find_map(|(key, value)| (key == name).then(|| value.into_owned()))
+                .unwrap_or_default()
+        };
+        let Ok(entry) = self.entry(&field("tool")) else {
+            return error(StatusCode::NOT_FOUND, "unknown tool");
+        };
+        let mut code = field("vosu-launch");
+        if self.redeem(&entry.id, &code) {
+            match self.mint(&entry.id) {
+                Ok(fresh) => code = fresh,
+                Err(message) => return error(StatusCode::SERVICE_UNAVAILABLE, message),
+            }
+        }
+        let Ok(nonce) = secret() else {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "random source failed");
+        };
+        let launch = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("vosu-launch", &code)
+            .append_pair("theme", &field("theme"))
+            .finish();
+        let data = json!({"path": format!("/tools/{}/", entry.id), "launch": launch});
+        let page = include_str!("launch.html")
+            .replace("{nonce}", &nonce)
+            .replace("{launch}", &data.to_string());
+        (
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8".to_owned()),
+                (header::CACHE_CONTROL, "no-store".to_owned()),
+                (header::REFERRER_POLICY, "no-referrer".to_owned()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    format!("default-src 'none'; script-src 'nonce-{nonce}'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+                ),
+            ],
+            page,
+        )
+            .into_response()
     }
 
     /// `POST /tools/_host/v1/session` `{"tool","code"}` (overlay listener):
@@ -211,12 +270,7 @@ impl ToolRegistry {
         ) else {
             return error(StatusCode::BAD_REQUEST, "tool and code required");
         };
-        let issued = {
-            let mut codes = self.codes.lock();
-            let key = codes.keys().find(|key| equal(key, code)).cloned();
-            key.and_then(|key| codes.remove(&key))
-        };
-        if !issued.is_some_and(|code| code.tool == tool && code.expires > Instant::now()) {
+        if !self.redeem(tool, code) {
             return error(StatusCode::FORBIDDEN, "invalid or expired launch code");
         }
         let Ok(entry) = self.entry(tool) else {
@@ -254,6 +308,9 @@ impl crate::server::service::ToolRegistryRoutes for ToolRegistry {
         body: Bytes,
     ) -> crate::server::routes::ProviderFuture<'static, Response> {
         Box::pin(async move { self.exchange_session(&body) })
+    }
+    fn launch_page(&self, query: &str) -> Response {
+        ToolRegistry::launch_page(self, query)
     }
     fn dashboard(
         self: Arc<Self>,

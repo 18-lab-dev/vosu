@@ -603,7 +603,10 @@ echoed nonzero sentinel. A separate `wait_progress` fixture script reports
 0.375, remains running until Abort, and acknowledges cancellation through the
 ABI. Browser assertions require actual POST/GET/DELETE responses and the
 cancelled job, not merely an AbortError in JavaScript. Missing Node, Playwright,
-Chromium, fixture library or grants fails the phase. Set `VOSU_CHROMIUM` only
+Chromium, fixture library or grants fails the phase. Before it,
+`tests/tool_service_workers_browser.mjs` runs twice over one browser profile:
+it registers service workers against a stand-in for an earlier vosu, then
+checks that they reach neither the daemon's tool nor its launch code. Set `VOSU_CHROMIUM` only
 to select an explicitly installed browser executable. Alpha fixtures compare
 all normal-root file names/bytes before and after import, then poison the old
 config and restart at the imported port without consulting it.
@@ -674,7 +677,8 @@ or native loopback broker, not an API key: missing credentials 401, insufficient
 capability 403, invalid arguments 400. DELETE requests cancellation rather than
 inventing a terminal state. Dashboard launch/exchange remains
 `POST /api/tools/{tool}/launch` (dashboard CSRF) and
-`POST /tools/_host/v1/session` (single-use code); the v2 client is
+`POST /tools/_host/v1/session` (single-use code), with the launch page
+`GET /tools/_host/v1/launch` between them; the v2 client is
 `GET /tools/_host/v2/bridge.js`. M7 removed the v1 bridge; see the
 [2.0 tool route inventory](../tools/protocol.md#20-transition-inventory-a72).
 
@@ -2364,7 +2368,7 @@ G03's notice action, live in `tests/dashboard_notices_browser.mjs`.
 | M7-T02 | T0 | Session scope: the header is ignored on reads; a non-owned job is 404; a missing session is 401; a missing capability is 403; an API key never gains action scope. |
 | M7-T03 | T0 | Disable, untrust, uninstall and package replacement each invalidate sessions (401) and request cancellation; no job transfers to a new tab; provider change re-resolves without pinning. |
 | M7-T04 | T0 | A legacy `tool.toml`-only package is listed `needs-2.0-update`, its enable is refused, its files are byte-identical afterwards, and no process starts. |
-| M7-T05 | T1 | Browser: reload and bookmark have no session; the fragment is cleared before async work; abort before, during and after POST; one socket; unsubscribe cancels reconnect; no storage writes; the token is absent from Referer, URL and storage. |
+| M7-T05 | T1 | Browser: reload and bookmark have no session; the launch code is cleared before async work; abort before, during and after POST; one socket; unsubscribe cancels reconnect; no storage writes; the token is absent from Referer, URL and storage. |
 | M7-T06 | T0, C0 | The vosux dotless form exits 2; plugin-action vosux keeps progress, cancel and session rules. |
 | M7-O01 | D0, I0 | Off via config, off via `VOSU_DASHBOARD=off` over `ENABLE_DASHBOARD = true`, and default on. |
 | M7-O02 | D0, I0 | `VOSU_DASHBOARD` set to `""`, `on`, `OFF` or `0` fails startup before any bind. |

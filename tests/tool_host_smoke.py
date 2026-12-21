@@ -10,6 +10,9 @@ the one bridge module in isolation. The required browser phase
 dashboard launch, the single-use session exchange and the API v1 bridge, plus
 the bridge's authority, reconnect and removed-route counterexamples and a
 protected job artifact download (B0) refused to another tab and a revoked tab.
+Before it, `tests/tool_service_workers_browser.mjs` registers service workers
+against a stand-in for an earlier vosu, then checks with the same browser
+profile that they cannot reach the daemon's tool or its launch code.
 """
 import argparse
 import hashlib
@@ -24,6 +27,20 @@ import tempfile
 from smoke_process import BINARY, DASHBOARD, NODE, ROOT, Daemon, api_plugin, check_ports, curl, target, wait_for
 
 NEEDS_UPDATE = 'needs-2.0-update'
+# Keeps every URL any tab of the origin shows, as `clients.matchAll` lists it.
+OVERLAY_WORKER = '''const urls = new Set();
+oninstall = () => skipWaiting();
+onactivate = event => event.waitUntil(clients.claim());
+onmessage = event => {
+  if (event.data === 'urls') return event.source.postMessage([...urls]);
+  event.source.postMessage('watching');
+  event.waitUntil((async () => {
+    for (const end = Date.now() + 20000; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 1))) {
+      for (const client of await clients.matchAll({includeUncontrolled: true})) urls.add(client.url);
+    }
+  })());
+};
+'''
 
 def receipts(directory):
     """SHA-256 of every file below `directory`, keyed by relative path."""
@@ -69,6 +86,13 @@ def main():
         manifest = reader / 'manifest.toml'
         manifest.write_text(manifest.read_text().split('[[requires]]')[0].replace("'fixture-v2'", "'fixture-reader'"))
         plugin = api_plugin(root)
+        overlay = root / 'static/worker-overlay'
+        overlay.mkdir(parents=True)
+        (overlay / 'index.html').write_text('<!doctype html><title>Overlay with a worker</title>')
+        (overlay / 'worker.js').write_text(OVERLAY_WORKER)
+        (root / 'static/loose-worker.js').write_text('oninstall = () => skipWaiting();\n')
+        workers = ('tool_service_workers_browser.mjs', playwright)
+        daemon.browser(*workers, 'register', root / 'profile', root / 'static')
         with target(root) as candidate:
             daemon.discover(candidate)
             command = ('--tool', str(tool), '--tool', str(v2_tool), '--tool', str(malformed),
@@ -150,6 +174,7 @@ def main():
                 plugin_view = next(p for p in json.loads(body)['plugins'] if p['id'] == 'test.api.fixture')
                 assert plugin_view['trust'] == 'development' and plugin_view['runtime'] == 'in-process', plugin_view
                 print('M7-X0 loaded development in-process plugin and identified API v1 state')
+                daemon.browser(*workers, 'verify', root / 'profile', root / 'static')
                 daemon.browser('tool_host_v2_browser.mjs', playwright)
         assert not (daemon.data / 'tool-data/fixture').exists(), 'legacy application data was created'
         assert receipts(tool) == legacy_receipts, 'legacy package files changed'

@@ -127,6 +127,7 @@ and no static fallthrough.
 | `GET /tools` | core | 302 to the dashboard Tools page; 404 when the dashboard is off |
 | `POST /tools/_host/v1/session` | core | The [session exchange](#launch-and-session-exchange) |
 | `OPTIONS /tools/_host/v1/session` | core | CORS preflight for the exact launch-session exchange |
+| `GET /tools/_host/v1/launch?tool=<id>&vosu-launch=<code>&theme=<dark\|light>` | core | The [launch page](#launch-and-session-exchange) a launch URL opens; 404 for an unknown tool |
 | `GET /tools/_host/v2/bridge.js` | tool host | The [bridge](#browser-bridge), `text/javascript; charset=utf-8` |
 | `GET /tools/_host/v1/theme.css` | tool host | `tokens.css` + `\n` + `system.css`, `text/css; charset=utf-8` ([design system](design.md)) |
 | `GET /tools/_host/v1/design` | tool host | `design.html`, every component in both modes, `text/html; charset=utf-8` |
@@ -138,6 +139,10 @@ and no static fallthrough.
 `/tools/<id>/api/<anything>` is 404 for every method, including WebSocket
 upgrades, even when the package contains an `api` directory. Unknown tool ids
 are 404. The `tools` overlay folder name is reserved.
+
+A browser's service worker script request (`Service-Worker: script`) for any
+path under `/tools/`, or for a file directly under `/`, never gets that file:
+see [service workers](#service-workers).
 
 These static, bridge and read routes remain available with the dashboard
 off, subject to tool eligibility. No new tab can obtain a launch code
@@ -225,11 +230,19 @@ tool's id. The exact rules are [API v1 "Tool launch sessions"](../v2/api-v1.md#t
 
 1. **Launch.** The dashboard's **Open** calls `POST /api/tools/<id>/launch`
    and opens the returned
-   `<overlay origin>/tools/<id>/#vosu-launch=<code>&theme=<dark|light>` in a
-   new tab without an opener. Only a servable tool launches. The code is 256
-   random bits, single-use and valid for 60 seconds; at most 1,024 unexpired
-   codes exist, beyond which launch fails with 400.
-2. **Exchange.** `POST /tools/_host/v1/session` on the overlay listener only,
+   `<overlay origin>/tools/_host/v1/launch?tool=<id>&vosu-launch=<code>&theme=<dark|light>`
+   in a new tab without an opener. Only a servable tool launches. The code is
+   256 random bits, single-use and valid for 60 seconds; at most 1,024
+   unexpired codes exist, beyond which launch fails with 400.
+2. **Launch page.** Serving that URL spends its code and puts a fresh one in
+   the page, so the code is useless by the time another page or a service
+   worker of this origin can read the tab's URL. The page removes
+   [service workers](#service-workers) that could control the tool, puts
+   `vosu-launch=<code>&theme=<dark|light>` in the tab's `window.name` and
+   replaces itself with `/tools/<id>/`. A spent or expired code is passed on
+   unchanged, and its exchange fails. The page is `no-store`, sends no
+   referrer and cannot be framed.
+3. **Exchange.** `POST /tools/_host/v1/session` on the overlay listener only,
    body `{"tool","code"}` (the 1 MiB POST limit applies). The code is compared
    in constant time and consumed whether or not the rest succeeds.
 
@@ -241,15 +254,15 @@ tool's id. The exact rules are [API v1 "Tool launch sessions"](../v2/api-v1.md#t
    | 429 | 1,024 live sessions already exist |
 
    No cookie is set and no query parameter is read.
-3. **Holding.** The bridge removes the fragment with `history.replaceState`
-   synchronously while the module evaluates, before any asynchronous work,
-   and keeps the token only in its module memory.
-4. **Scope.** The token is sent only as `X-Vosu-Tool-Session` on
+4. **Holding.** The bridge clears `window.name` synchronously while the
+   module evaluates, before any asynchronous work, and keeps the token only
+   in its module memory.
+5. **Scope.** The token is sent only as `X-Vosu-Tool-Session` on
    `POST /api/v1/actions/{action}`, `POST /api/v1/sessions/{session}/actions/{action}`
    and `GET`/`DELETE /api/v1/jobs/{id}` (and `GET`/`HEAD` of a job's
    artifacts). A launch session can access only the jobs it created. It
    does not grant authority on unrelated routes or change public read access.
-5. **Lifetime.** A session lasts until the tool is disabled, untrusted,
+6. **Lifetime.** A session lasts until the tool is disabled, untrusted,
    uninstalled or replaced, or vosu restarts. A reload, a bookmark or a
    replayed launch URL has no session and is read-only.
 
@@ -257,6 +270,32 @@ A tool UI must not copy the session into `localStorage`, `sessionStorage`,
 IndexedDB, cookies or a URL, must not open same-origin pages with an opener,
 and must not frame overlays: every overlay that later loads in the tab shares
 that origin and its storage.
+
+## Service workers
+
+A tool cannot use a service worker. A browser keeps one after the tool that
+registered it is removed, so it would answer for the next tool with the same
+id and could take its launch code. Dedicated, module, nested, shared and
+`blob:` web workers are unaffected.
+
+- **Registration.** vosu answers a service worker script request under
+  `/tools/`, or directly under `/` where the default scope covers every tool,
+  with its own script. `navigator.serviceWorker.register()` then rejects.
+- **Workers registered before this rule.** The same script reaches them as an
+  update. It replaces the old worker and unregisters itself. The launch page
+  requests that update and waits for it, so an old worker never answers a
+  launched tool. If an open tab keeps the old worker busy, the launch page
+  stops and asks the user to close other vosu tabs. One case is not covered:
+  an old worker whose scope is the whole origin sees the first launch before
+  it is replaced. Only a file placed directly in the overlay folder's root or
+  a 1.x tool's native service could register one, and opening any vosu
+  overlay or tool page replaces it.
+- **Overlays** may register one. Its scope is limited to the overlay's own
+  folder, so it cannot answer for a tool or an overlay in another folder. It
+  does outlive its overlay, and can answer for a later one in the same
+  folder. It can list the URL of every tab on the origin, which is why no
+  usable launch code is ever in a tab's URL. Don't put secrets in a tool's
+  URL.
 
 ## External development servers
 
@@ -275,7 +314,7 @@ are treated as empty. Use only development origins you control.
 Use the overlay listener's address (by default `http://127.0.0.1:24050`) as
 the base for API v1 and tool-host requests. Public state and settings stay
 read-only. To call actions directly from the dev server, exchange a normal,
-unused dashboard launch code there, then send the returned token only on the
+unused dashboard launch code (`vosu-launch` in the launch URL) there, then send the returned token only on the
 [session-scoped routes](#launch-and-session-exchange). Use `credentials: "omit"`
 and `redirect: "error"`; never persist the token. An allowlisted origin is not
 a session or capability grant and doesn't bypass `ALLOWED_IPS` peer checks.
@@ -348,7 +387,7 @@ interface JobHandle {
 type Status = "connecting" | "open" | "closed";
 
 declare const vosu: Readonly<{
-  ready: Promise<void>;           // exchanges the fragment code; rejects with Error
+  ready: Promise<void>;           // exchanges the launch code; rejects with Error
                                   // when the code is expired or reused
   tool: Readonly<{ id: string; name: string; version: string }>;
   dashboardUrl: string | null;    // dashboard origin (no trailing slash); null
@@ -372,10 +411,11 @@ export { vosu };
 
 Behavior frozen with the types:
 
-- **Launch.** A `vosu-launch` fragment is removed from the URL and history
-  entry before the module finishes evaluating, whether or not the exchange
-  later succeeds; `theme` goes with it. Without the fragment nothing is
-  exchanged and `ready` resolves at once. A refused code rejects `ready`, and
+- **Launch.** A `window.name` that starts with `vosu-launch=` is cleared
+  before the module finishes evaluating, whether or not the exchange later
+  succeeds; `theme` goes with it. The same text as the page's URL fragment is
+  accepted too, and removed from the URL and history entry. Without either
+  nothing is exchanged and `ready` resolves at once. A refused code rejects `ready`, and
   every later `start`/`invoke` rejects with that error before any request.
 - **Actions.** `actionId` must match `^[a-z0-9][a-z0-9._-]*$`, and a session
   target must be a nonempty string other than `.` and `..`; otherwise

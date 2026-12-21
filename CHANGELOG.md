@@ -10,6 +10,13 @@ All notable user-visible changes to vosu are documented here. Older sections are
   `Origin` is now limited to 1 KiB and `Referer` to 8 KiB.
 - Crafted JSON that nests past the depth limit is refused instead of crashing
   vosu. JSON `mods` for `/api/calculate/pp` are limited to 8 KiB.
+- A removed tool can no longer take over the next tool installed under the
+  same id. Tools can't register service workers, and workers registered
+  earlier are removed when you open a tool. Overlays keep theirs, but can't
+  read a tool's launch code from its address any more. Ordinary web workers
+  still work. The launch URL from `POST /api/tools/<id>/launch` now opens
+  `/tools/_host/v1/launch` and carries `vosu-launch` in its query instead of
+  the fragment. See [Service workers](docs/tools/protocol.md#service-workers).
 - Linux: granting memory-reading permission no longer needs a restart. When
   vosu is running, `vosu --setup` tells it to restart itself in place with
   the new permissions and prints the result; the dashboard's **Memory reading

@@ -61,6 +61,11 @@ pub fn reserve_core_routes(
         "POST",
         RoutePath::Exact("/tools/_host/v1/session".into()),
     );
+    reserve(
+        Overlay,
+        "GET",
+        RoutePath::Exact("/tools/_host/v1/launch".into()),
+    );
     if dashboard {
         reserve(Dashboard, "GET", RoutePath::Exact("/api/settings".into()));
         reserve(Dashboard, "GET", RoutePath::Exact("/api/tools".into()));

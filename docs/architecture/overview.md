@@ -315,7 +315,9 @@ lists the adapter, counter, plugin, tool and catalog routes.
   password-filtered `_settings`, `GET /tools/_host/v2/bridge.js`, theme
   and design assets. Core discovers SDK-validated v2 tool manifests, owns
   enabled/trust/settings state and pushes a redacted `ToolHostView`. Core
-  owns `POST /tools/_host/v1/session` and checks live action/job authority;
+  owns the launch page (`GET /tools/_host/v1/launch`) and
+  `POST /tools/_host/v1/session`, refuses service workers that could control a
+  tool (`server/routes/service_workers.rs`) and checks live action/job authority;
   the host never receives the session. The service, readiness protocol,
   proxy, path context, tool CLI and v1 bridge are gone. A `tool.toml`-only
   package is reported `needs-2.0-update` and never parsed, run or served.

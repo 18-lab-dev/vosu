@@ -39,7 +39,7 @@ async function client(handler, hash = '#vosu-launch=single-use-secret&theme=ligh
   const globals = {
     location: {pathname: '/tools/org.fixture.browser/', search: '', hash, origin: 'http://localhost:24050', protocol: 'http:'},
     history: {replaceState(...args) { replaced.push(args); events.push('replaceState'); }},
-    document,
+    document, name: '',
     matchMedia: () => ({matches: false}),
     URL, URLSearchParams, Headers, WebSocket: Socket,
     setTimeout, clearTimeout, queueMicrotask,
@@ -62,7 +62,7 @@ async function client(handler, hash = '#vosu-launch=single-use-secret&theme=ligh
   await module.link(() => { throw new Error('Unexpected import'); });
   await module.evaluate();
   if (!pendingLaunch) await module.namespace.vosu.ready;
-  return {vosu: module.namespace.vosu, requests, sockets, replaced, events, window};
+  return {vosu: module.namespace.vosu, requests, sockets, replaced, events, window, globals};
 }
 const options = {timeout: 3000};
 
@@ -286,6 +286,23 @@ test('the launch fragment is cleared before any asynchronous work', options, asy
   launch.resolve(reply({session: 'private-session-token'}));
   await c.vosu.ready;
   assert.equal(c.vosu.canWrite, true);
+});
+
+test('a launch handed over in window.name is cleared before any asynchronous work', options, async () => {
+  const launch = deferred();
+  const c = await client(() => { throw new Error('Unexpected request'); }, '#section', launch.promise,
+    {name: 'vosu-launch=handed-secret&theme=light'});
+  assert.equal(c.globals.name, '');
+  assert.deepEqual(c.replaced, [], "the tool's own fragment is kept");
+  assert.deepEqual(JSON.parse(c.requests[0].body), {tool: 'org.fixture.browser', code: 'handed-secret'});
+  assert.equal(c.vosu.colorScheme, 'light');
+  launch.resolve(reply({session: 'private-session-token'}));
+  await c.vosu.ready;
+  assert.equal(c.vosu.canWrite, true);
+  // Any other window name is the page's own and is left alone.
+  const named = await client(() => { throw new Error('Unexpected request'); }, '', undefined, {name: 'report'});
+  assert.equal(named.globals.name, 'report');
+  assert.equal(named.vosu.canWrite, false);
 });
 
 test('a bookmark or reload has no write authority and sends no action', options, async () => {
