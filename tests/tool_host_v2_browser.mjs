@@ -43,10 +43,13 @@ try {
     }
   });
   const traffic = [];
+  // Every session a page got, in order. Its body is read as it arrives:
+  // Playwright cannot return it once that page has navigated away.
+  const sessions = [];
   context.on('response', response => {
-    if (response.url().includes('/api/v1/') || response.url().endsWith('/tools/_host/v1/session')) {
-      traffic.push(response);
-    }
+    const exchange = response.url().endsWith('/tools/_host/v1/session');
+    if (response.url().includes('/api/v1/') || exchange) traffic.push(response);
+    if (exchange && response.status() === 200) sessions.push(response.json().then(body => body.session));
   });
   const dashboard = await context.newPage();
   await dashboard.goto(`${DASHBOARD}/tools`);
@@ -387,10 +390,7 @@ try {
     return {listed, bare: (await fetch(url, {credentials: 'omit'})).status};
   }, {job: made.job, url: artifactUrl});
   assert.deepEqual(foreign, {listed: 'unknown_job', bare: 401});
-  const exchanged = [];
-  for (const response of traffic.filter(r => r.url().endsWith('/tools/_host/v1/session') && r.status() === 200)) {
-    exchanged.push((await response.json()).session);
-  }
+  const exchanged = await Promise.all(sessions);
   assert.equal(exchanged.length, 3, 'the first launch, the owner and the other tab');
   const otherRead = await context.request.get(artifactUrl, {headers: {'X-Vosu-Tool-Session': exchanged[2]}, timeout: 10000});
   assert.equal(otherRead.status(), 404);
