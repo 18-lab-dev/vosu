@@ -19,6 +19,8 @@ pub struct Candidate<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct Installed<'a> {
     pub manifest: &'a PackageManifest,
+    /// The only source this package may be updated from.
+    pub source: &'a SourceIdentity,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct Request<'a> {

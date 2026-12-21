@@ -2,7 +2,9 @@
 //! executor install each graph from verified packages; the core uninstall
 //! facade removes it through the same installed store, operation gate and
 //! journal. Expected closures are written out independently.
-use super::install::{Handoff, Memory, OFFICIAL, Package, TARGET, package, prerequisites, source};
+use super::install::{
+    Handoff, Memory, OFFICIAL, Package, TARGET, package, package_providing, prerequisites, source,
+};
 use serde_json::json;
 use std::{
     path::PathBuf,
@@ -158,7 +160,10 @@ impl Fixture {
             .collect();
         let installed: Vec<_> = manifests
             .iter()
-            .map(|manifest| Installed { manifest })
+            .map(|manifest| Installed {
+                manifest,
+                source: &self.official.identity,
+            })
             .collect();
         let builtins = BuiltinProviders::from_registry(
             &vosu_core::state::schema::SchemaRegistry::with_core().unwrap(),
@@ -353,6 +358,51 @@ async fn autoremove_refuses_a_needed_provider_and_keeps_a_promoted_one() {
         fixture.installed(),
         [("acme.base".to_owned(), InstalledFor::Requested)]
     );
+}
+
+#[tokio::test]
+async fn updating_either_half_of_a_breaking_pair_installs_both_and_keeps_their_origins() {
+    for request in ["acme.app", "acme.base"] {
+        let fixture = Fixture::new();
+        let release = |version: &str, range: &str| {
+            let mut base =
+                package_providing("acme.base", version, version, "in-process", json!([]));
+            let mut app = package(
+                "acme.app",
+                version,
+                "in-process",
+                json!([{"id":"field:acme.base","version":range}]),
+            );
+            base.publish(&fixture.memory, None);
+            app.publish(&fixture.memory, None);
+            [app, base]
+        };
+        let [app, base] = release("1.0.0", "^1");
+        fixture.install(&[&app, &base], "acme.app").await;
+        let [app, base] = release("2.0.0", "^2");
+        assert_eq!(
+            fixture.install(&[&app, &base], request).await,
+            ["acme.base", "acme.app"]
+        );
+        let records = InstalledStore::open(fixture.layout.clone())
+            .unwrap()
+            .snapshot()
+            .records;
+        assert!(records.iter().all(|record| record.version == "2.0.0"));
+        // Asking for the provider itself promotes it, as it always has.
+        let base = if request == "acme.base" {
+            InstalledFor::Requested
+        } else {
+            InstalledFor::Dependency
+        };
+        assert_eq!(
+            fixture.installed(),
+            [
+                ("acme.base".to_owned(), base),
+                ("acme.app".to_owned(), InstalledFor::Requested)
+            ]
+        );
+    }
 }
 
 #[tokio::test]

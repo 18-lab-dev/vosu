@@ -100,14 +100,19 @@ async function outcome(requestJson, job, adds) {
   return box;
 }
 
+const ADD_REASONS = { requested: 'Requested', dependency: 'Dependency', update: 'Updated too' };
+
 function addRow(add, approvals) {
   const row = node('li', undefined, 'catalog-plan__add');
   row.dataset.planAdd = add.id;
   const head = node('p', undefined, 'catalog-plan__head');
-  head.append(...packageHeading(add), ` ${add.kind} v${add.version}`);
-  const reason = node('span', add.reason === 'requested' ? 'Requested' : 'Dependency', 'badge');
+  head.append(...packageHeading(add), ` ${add.kind} ${add.installed_version ? `v${add.installed_version} → ` : ''}v${add.version}`);
+  const reason = node('span', ADD_REASONS[add.reason] ?? add.reason, 'badge');
   head.append(' ', reason);
   row.append(head);
+  if (add.reason === 'update') {
+    row.append(node('p', `The installed v${add.installed_version} does not work with this change.`, 'field-help'));
+  }
   const source = node('p', undefined, 'catalog-plan__source');
   source.append('From ', node('code', add.source));
   if (add.fixture && !add.native) source.append(' (official fixture)');

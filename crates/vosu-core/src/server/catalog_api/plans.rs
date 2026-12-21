@@ -190,6 +190,7 @@ fn resolve<T>(
         .filter(|node| node.record.matches_fixture_source())
         .map(|node| Installed {
             manifest: &node.manifest,
+            source: &node.record.source,
         })
         .collect();
     let facts = inner.runtime().host_facts();

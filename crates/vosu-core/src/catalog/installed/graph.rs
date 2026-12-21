@@ -72,6 +72,7 @@ impl InstalledGraph {
             .iter()
             .map(|&i| Installed {
                 manifest: &self.nodes[i].manifest,
+                source: &self.nodes[i].record.source,
             })
             .collect();
         // No catalog candidates participate, so the host version, target and

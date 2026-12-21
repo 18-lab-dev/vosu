@@ -120,8 +120,10 @@ root = "ui"
 "#,
     )
     .unwrap();
+    let source = SourceIdentity::parse("acme/catalog").unwrap().identity;
     let installed = [Installed {
         manifest: &consumer,
+        source: &source,
     }];
     let snapshot = Snapshot {
         candidates: &[],

@@ -37,6 +37,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
   GitHub-style enclosing folders are accepted; local conflicts offer replacement.
   Catalog-managed packages are protected. Imported tools and plugins need
   fresh trust or approval, even when replacing a trusted local copy.
+- Updating a tool or its provider plugin after a breaking change now updates
+  both in one reviewed plan. Before, each update was refused because of the
+  other's installed version, and only uninstalling helped.
 - Stable upgrades can review official 1.x replacements from the migration
   banner. Check the catalogs, then review and confirm the usual install plan.
   Supported legacy data and settings transfer before the new plugin starts;

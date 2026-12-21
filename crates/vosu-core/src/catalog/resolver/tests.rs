@@ -187,7 +187,10 @@ fn installed_version_is_pinned_and_kept_tool_requirements_are_roots() {
         candidate(PackageKind::Tool, &root, &src, 0),
         candidate(PackageKind::Plugin, &new, &src, 0),
     ];
-    let installed = [Installed { manifest: &old }, Installed { manifest: &kept }];
+    let installed = [&old, &kept].map(|manifest| Installed {
+        manifest,
+        source: &src,
+    });
     let result = solve(&candidates, &installed, &BuiltinProviders::default());
     assert!(result.adds.is_empty());
     assert!(!result.errors.is_empty());
@@ -392,6 +395,7 @@ fn installed_optional_provider_is_used_without_catalog_add() {
         &candidates,
         &[Installed {
             manifest: &installed,
+            source: &src,
         }],
         &BuiltinProviders::default(),
     );
@@ -507,7 +511,10 @@ version = "^7"
     let candidates = [candidate(PackageKind::Tool, &root, &src, 0)];
     let result = solve(
         &candidates,
-        &[Installed { manifest: &overlay }],
+        &[Installed {
+            manifest: &overlay,
+            source: &src,
+        }],
         &BuiltinProviders::default(),
     );
     assert!(result.adds.is_empty());

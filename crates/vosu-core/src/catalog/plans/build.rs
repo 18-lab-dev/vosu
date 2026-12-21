@@ -36,6 +36,9 @@ pub struct Prerequisites {
 pub enum Reason {
     Requested,
     Dependency,
+    /// An installed package updated because another change in the plan does
+    /// not work with its installed version.
+    Update,
 }
 
 /// Exact public review envelope. Null trust/runtime on web-only adds are retained.
@@ -46,6 +49,9 @@ pub struct PlanAdd {
     pub kind: PackageKind,
     pub source: SourceIdentity,
     pub version: String,
+    /// The installed version this add replaces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
     pub reason: Reason,
     pub native: bool,
     pub trust: Option<TrustTier>,
@@ -140,7 +146,7 @@ pub fn build(
     policy: &CurrentPolicy<'_>,
     prerequisites: Prerequisites,
 ) -> PinnedPlan {
-    let resolution = resolver::resolve(snapshot, requests);
+    let (resolution, updates) = resolver::resolve_with_updates(snapshot, requests);
     let mut errors: Vec<_> = resolution.errors.iter().map(ToString::to_string).collect();
     if prerequisites.application != snapshot.application.to_string()
         || prerequisites.target != snapshot.target
@@ -188,6 +194,8 @@ pub fn build(
             .any(|r| r.kind == candidate.kind && r.id == entry.id && r.source == candidate.source)
         {
             Reason::Requested
+        } else if updates.contains(&i) {
+            Reason::Update
         } else {
             Reason::Dependency
         };
@@ -203,6 +211,14 @@ pub fn build(
             kind: candidate.kind,
             source: candidate.source.clone(),
             version: entry.version.clone(),
+            installed_version: snapshot
+                .installed
+                .iter()
+                .find(|installed| {
+                    installed.manifest.kind() == candidate.kind
+                        && installed.manifest.fields().id == entry.id
+                })
+                .map(|installed| installed.manifest.fields().version.to_owned()),
             reason,
             native,
             trust: requirement.map(|r| r.trust),

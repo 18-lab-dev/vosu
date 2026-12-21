@@ -15,6 +15,8 @@ mod confirm;
 mod registry;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod update_tests;
 
 pub use build::{PinnedAdd, PinnedPlan, PlanAdd, PlanView, Prerequisites, Reason, build};
 pub use confirm::{CatalogExecutor, CatalogOperation, ConfirmedPlan};

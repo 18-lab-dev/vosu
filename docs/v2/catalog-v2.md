@@ -1169,8 +1169,10 @@ its manifest example above resolves to the built-in osu! plugin and adds
 nothing to the plan.)
 
 `reason` is `"requested"` for the item the user asked for, `"dependency"` for
-everything the resolver added; a requirement satisfied by a built-in provider
-never produces an add at all. `native` is `true` only for `kind: "plugin"`
+everything the resolver added, and `"update"` for an installed package that
+has to change with it (below); a requirement satisfied by a built-in provider
+never produces an add at all. An add that replaces an installed version also
+carries `"installed_version"`. `native` is `true` only for `kind: "plugin"`
 entries (tools and overlays never run native code in 2.0). `trust` mirrors
 ADR 0019's eligibility (`"official"`, `"trusted"` for a user-trusted source,
 or `"user"` otherwise; `null` for non-plugin entries, which carry no runtime
@@ -1198,6 +1200,18 @@ adds. On Linux, `needs_approval` is true for an opted-in add even from an
 official or trusted source. The plan pins the opt-in with the exact package
 hash and runtime; an approval does not authorize a different declaration.
 Windows keeps its existing approval rules and job object.
+
+**Updates that belong together.** Installed versions stay pinned, so a
+breaking provider release would leave neither the provider nor its consumers
+updatable alone. When a plan does not resolve because of an installed version,
+the planner adds the update that satisfies the failed requirement: the
+installed provider's, otherwise the requiring package's own. It repeats until
+the plan resolves. An added update must be a newer version that this host can
+install, from the exact source that package was installed from. It is reviewed
+and approved like every other add, and it keeps its requested or dependency
+origin. If no such set of updates resolves, the plan has the original error
+and no adds. A compatible provider update is never added, because nothing
+needs it.
 
 A plugin add whose `runtime` is `"in-process"` while its `trust` would be
 `"user"` is never silently downgraded to `"process"` or merely

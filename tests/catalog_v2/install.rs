@@ -104,12 +104,21 @@ fn host() -> String {
     format!("={}", vosu::BUNDLE.version)
 }
 pub(crate) fn package(id: &str, version: &str, runtime: &str, requires: Value) -> Package {
+    package_providing(id, version, "1.0.0", runtime, requires)
+}
+pub(crate) fn package_providing(
+    id: &str,
+    version: &str,
+    provides: &str,
+    runtime: &str,
+    requires: Value,
+) -> Package {
     let library = format!("lib/{id}.so");
     let manifest = json!({"manifest_version":1,"kind":"plugin","id":id,"name":id,"version":version,
         "host":host(),"abi_version":1,"runtime":runtime,"targets":{TARGET:{"library":library}},
-        "provides":[{"id":format!("field:{id}"),"version":"1.0.0","schema":"schema.json"}],
+        "provides":[{"id":format!("field:{id}"),"version":provides,"schema":"schema.json"}],
         "requires":requires});
-    let schema = json!({"title":id,"version":"1.0.0","type":"object","properties":{
+    let schema = json!({"title":id,"version":provides,"type":"object","properties":{
         "combo":{"x-sampling-lane":{"lane":"regular","activity":"gameplay"}}}});
     Package {
         files: vec![
@@ -121,7 +130,7 @@ pub(crate) fn package(id: &str, version: &str, runtime: &str, requires: Value) -
             (library, b"fixture".to_vec()),
         ],
         entry: json!({"id":id,"name":id,"version":version,"host":host(),"runtime":runtime,
-            "provides":[{"id":format!("field:{id}"),"version":"1.0.0","schema_version":"1.0.0",
+            "provides":[{"id":format!("field:{id}"),"version":provides,"schema_version":provides,
                 "lanes":[{"pointer":"/combo","lane":"regular","activity":"gameplay"}]}],
             "requires":manifest["requires"].clone(),"packages":{}}),
     }
