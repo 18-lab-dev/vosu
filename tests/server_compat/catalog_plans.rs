@@ -138,6 +138,76 @@ async fn install_plans_review_native_runtime_and_approval_then_confirm_once() {
 }
 
 #[tokio::test]
+async fn optional_providers_are_offered_and_only_a_named_one_joins_a_new_plan() {
+    let fixture = Fixture::start().await;
+    fixture.sources(&[(USER, true)]).await;
+    let mut tool = fixture.packages.tool("skill-tracker");
+    tool["optional"] = json!([{"id":"game:extra-fixture","version":"*"}]);
+    let mut extra = fixture.packages.plugin("acme.extra", "process");
+    extra["provides"] = json!([{"id":"game:extra-fixture","version":"*"}]);
+    extra["matcher"] = json!({"process_names":["extra-fixture"]});
+    let other = fixture.packages.plugin("acme.other", "process");
+    fixture
+        .network
+        .catalogs
+        .lock()
+        .unwrap()
+        .insert(USER.into(), catalog(vec![tool], vec![extra, other]));
+    fixture
+        .json(Method::POST, "/api/catalog/refresh", Value::Null)
+        .await;
+    let mut request = json!({"kind":"tool","id":"skill-tracker","source":USER});
+    let plan = fixture
+        .json(Method::POST, "/api/catalog/install", request.clone())
+        .await;
+    let ids = |plan: &Value| -> Vec<String> {
+        plan["adds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|add| format!("{} {}", add["id"].as_str().unwrap(), add["reason"].as_str().unwrap()))
+            .collect()
+    };
+    assert_eq!(ids(&plan), ["skill-tracker requested"]);
+    assert_eq!(
+        plan["optional"],
+        json!([{"id":"acme.extra","name":"acme.extra","description":null,"source":USER,
+            "version":"1.0.0","used_by":["skill-tracker"],"capabilities":["game:extra-fixture"]}]),
+        "{plan}"
+    );
+    // Choosing it is a new plan with its own native-code approval.
+    request["optional"] = json!([{"id":"acme.extra","source":USER}]);
+    let chosen = fixture
+        .json(Method::POST, "/api/catalog/install", request.clone())
+        .await;
+    assert_ne!(chosen["plan_id"], plan["plan_id"]);
+    assert_eq!(
+        ids(&chosen),
+        ["acme.extra optional", "skill-tracker requested"]
+    );
+    assert_eq!(chosen["adds"][0]["needs_approval"], true);
+    assert_eq!(chosen.get("optional"), None);
+    let (status, body) = fixture
+        .dashboard(
+            Method::POST,
+            &format!("/api/catalog/plans/{}/confirm", chosen["plan_id"].as_str().unwrap()),
+            json!({"approve":[]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    request["optional"] = json!([{"id":"acme.other","source":USER}]);
+    let refused = fixture
+        .json(Method::POST, "/api/catalog/install", request)
+        .await;
+    assert_eq!(refused["adds"], json!([]));
+    assert_eq!(
+        refused["errors"],
+        json!(["acme.other is not an optional extra of this plan"])
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn uninstall_preview_start_and_promote_share_the_operation_gate() {
     let fixture = Fixture::start().await;
     fixture.sources(&[(OFFICIAL, true), (USER, true)]).await;

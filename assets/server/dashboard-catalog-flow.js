@@ -100,7 +100,7 @@ async function outcome(requestJson, job, adds) {
   return box;
 }
 
-const ADD_REASONS = { requested: 'Requested', dependency: 'Dependency', update: 'Updated too' };
+const ADD_REASONS = { requested: 'Requested', dependency: 'Dependency', update: 'Updated too', optional: 'Optional' };
 
 function addRow(add, approvals) {
   const row = node('li', undefined, 'catalog-plan__add');
@@ -146,71 +146,140 @@ function addRow(add, approvals) {
   return row;
 }
 
+// One optional provider: unchecked until the user chooses it.
+function optionalRow(offer, checked, toggle) {
+  const row = node('li', undefined, 'catalog-plan__option');
+  const choice = node('label', undefined, 'catalog-plan__approve');
+  const check = node('input'); check.type = 'checkbox';
+  check.checked = checked;
+  check.dataset.optional = offer.id;
+  check.addEventListener('change', () => toggle(offer, check));
+  const text = node('span');
+  text.append('Also install ', ...packageHeading(offer), ` v${offer.version}`);
+  choice.append(check, text);
+  row.append(choice);
+  if (offer.description) row.append(node('p', offer.description, 'field-help'));
+  const source = node('p', undefined, 'catalog-plan__source');
+  source.append(`Native plugin that ${offer.used_by.join(', ')} can use. From `, node('code', offer.source));
+  row.append(source);
+  return row;
+}
+
+const offerKey = (offer) => JSON.stringify([offer.source, offer.id]);
+
 // Reviews one plan and confirms it once. Resolves with the finished job, or
-// null when the user closed the review without confirming.
-export function reviewPlan({ plan, title, requestJson, notify, errorText }) {
+// null when the user closed the review without confirming. `replan(optional)`
+// requests the same installation with the chosen optional providers; the
+// dialog then reviews that new plan, so approvals start over.
+export function reviewPlan({ plan: firstPlan, title, replan, requestJson, notify, errorText }) {
   return new Promise((resolve) => {
     let result = null;
     const { dialog, body } = createActionDialog(title, { dismiss: 'explicit' });
     dialog.classList.add('catalog-dialog', 'catalog-plan');
-    dialog.dataset.planId = plan.plan_id;
-    const adds = plan.adds ?? [];
-    const errors = plan.errors ?? [];
-    const approvals = [];
-    if (errors.length) {
-      const failure = node('div', undefined, 'catalog-failures catalog-plan__errors');
-      failure.setAttribute('role', 'alert');
-      failure.append(node('p', 'This plan cannot be installed:'));
-      const list = node('ul');
-      for (const error of errors) list.append(node('li', error));
-      failure.append(list);
-      body.append(failure);
-    } else {
-      const native = adds.filter((add) => add.native).length;
-      body.append(node('p', `${adds.length} ${adds.length === 1 ? 'package' : 'packages'} will be installed`
-        + `${native ? `, ${native} with native code` : ''}. Dependencies install first; nothing is installed unless all of them are.`));
-      const list = node('ol', undefined, 'catalog-plan__adds');
-      list.append(...adds.map((add) => addRow(add, approvals)));
-      body.append(list);
-    }
-    const progress = node('p', '', 'field-help catalog-plan__progress');
-    progress.setAttribute('role', 'status');
-    const cancel = button(errors.length ? 'Close' : 'Cancel', () => dialog.close());
-    const confirm = button(adds.length === 1 ? 'Install' : `Install ${adds.length} packages`, run, {
-      className: 'button button-primary', disabled: Boolean(errors.length) || !adds.length || approvals.length > 0,
-    });
-    const sync = () => { confirm.disabled = Boolean(errors.length) || !adds.length || approvals.some((check) => !check.checked); };
-    for (const check of approvals) check.addEventListener('change', sync);
-    body.append(progress, actions(cancel, confirm));
     dialog.addEventListener('close', () => resolve(result), { once: true });
-    (approvals[0] ?? cancel).focus();
-
-    async function run() {
-      confirm.disabled = true; cancel.disabled = true;
-      for (const check of approvals) check.disabled = true;
-      progress.textContent = 'Starting…';
-      try {
-        const response = await requestJson(`/api/catalog/plans/${encodeURIComponent(plan.plan_id)}/confirm`, {
-          method: 'POST',
-          body: JSON.stringify({ approve: approvals.map((check) => check.dataset.approve) }),
-        });
-        const job = await pollJob(requestJson, response.job_id, (state) => { progress.textContent = `${state.phase}${state.tool ? ` ${state.tool}` : ''}…`; });
-        result = job;
-        progress.textContent = '';
-        body.insertBefore(await outcome(requestJson, job, adds), progress);
-        if (job.status === 'completed') notify('Catalog installation finished.', 'success');
-      } catch (error) {
-        progress.textContent = '';
-        const failure = node('p', `Not installed: ${errorText(error)}`, 'catalog-failures');
-        failure.setAttribute('role', 'alert');
-        body.insertBefore(failure, progress);
-      } finally {
-        confirm.remove();
-        cancel.disabled = false; cancel.textContent = 'Close'; cancel.focus();
-        changed();
-      }
-    }
+    const review = (plan, chosen, failure) => {
+      body.replaceChildren();
+      renderReview({
+        plan, chosen, failure, dialog, body, requestJson, notify, errorText,
+        replan: replan && (async (next) => {
+          const optional = [...next.values()].map((offer) => ({ id: offer.id, source: offer.source }));
+          let changedPlan;
+          let problem;
+          try {
+            changedPlan = await replan(optional);
+            if (changedPlan.errors?.length) problem = changedPlan.errors.join('; ');
+          } catch (error) { problem = errorText(error); }
+          if (!dialog.open) return;
+          if (problem) review(plan, chosen, `The selection was not changed: ${problem}`);
+          else review(changedPlan, next);
+        }),
+        finished: (job) => { result = job; },
+      });
+    };
+    review(firstPlan, new Map());
   });
+}
+
+function renderReview({ plan, chosen, failure: notice, replan, dialog, body, requestJson, notify, errorText, finished }) {
+  dialog.dataset.planId = plan.plan_id;
+  const adds = plan.adds ?? [];
+  const errors = plan.errors ?? [];
+  const approvals = [];
+  if (errors.length) {
+    const failure = node('div', undefined, 'catalog-failures catalog-plan__errors');
+    failure.setAttribute('role', 'alert');
+    failure.append(node('p', 'This plan cannot be installed:'));
+    const list = node('ul');
+    for (const error of errors) list.append(node('li', error));
+    failure.append(list);
+    body.append(failure);
+  } else {
+    const native = adds.filter((add) => add.native).length;
+    body.append(node('p', `${adds.length} ${adds.length === 1 ? 'package' : 'packages'} will be installed`
+      + `${native ? `, ${native} with native code` : ''}. Dependencies install first; nothing is installed unless all of them are.`));
+    const list = node('ol', undefined, 'catalog-plan__adds');
+    list.append(...adds.map((add) => addRow(add, approvals)));
+    body.append(list);
+    const offers = new Map([...chosen, ...(plan.optional ?? []).map((offer) => [offerKey(offer), offer])]);
+    if (replan && offers.size) {
+      const options = node('fieldset', undefined, 'catalog-plan__options');
+      options.append(node('legend', 'Optional extras'));
+      const optionList = node('ul');
+      const toggle = (offer, check) => {
+        const next = new Map(chosen);
+        if (check.checked) next.set(offerKey(offer), offer);
+        else {
+          next.delete(offerKey(offer));
+          // An extra only this one could use goes with it.
+          for (const [key, other] of next) if (other.used_by.every((id) => id === offer.id)) next.delete(key);
+        }
+        for (const control of body.querySelectorAll('button, input')) control.disabled = true;
+        progress.textContent = 'Updating the plan…';
+        replan(next).then(() => body.querySelector(`[data-optional="${CSS.escape(offer.id)}"]`)?.focus());
+      };
+      // Sorted, so a row keeps its place when it is chosen.
+      const sorted = [...offers].sort(([a], [b]) => (a < b ? -1 : 1));
+      optionList.append(...sorted.map(([key, offer]) => optionalRow(offer, chosen.has(key), toggle)));
+      options.append(optionList);
+      body.append(options);
+    }
+  }
+  const progress = node('p', notice ?? '', 'field-help catalog-plan__progress');
+  progress.setAttribute('role', 'status');
+  const cancel = button(errors.length ? 'Close' : 'Cancel', () => dialog.close());
+  const confirm = button(adds.length === 1 ? 'Install' : `Install ${adds.length} packages`, run, {
+    className: 'button button-primary', disabled: Boolean(errors.length) || !adds.length || approvals.length > 0,
+  });
+  const sync = () => { confirm.disabled = Boolean(errors.length) || !adds.length || approvals.some((check) => !check.checked); };
+  for (const check of approvals) check.addEventListener('change', sync);
+  body.append(progress, actions(cancel, confirm));
+  (approvals[0] ?? cancel).focus();
+
+  async function run() {
+    confirm.disabled = true; cancel.disabled = true;
+    for (const check of body.querySelectorAll('input')) check.disabled = true;
+    progress.textContent = 'Starting…';
+    try {
+      const response = await requestJson(`/api/catalog/plans/${encodeURIComponent(plan.plan_id)}/confirm`, {
+        method: 'POST',
+        body: JSON.stringify({ approve: approvals.map((check) => check.dataset.approve) }),
+      });
+      const job = await pollJob(requestJson, response.job_id, (state) => { progress.textContent = `${state.phase}${state.tool ? ` ${state.tool}` : ''}…`; });
+      finished(job);
+      progress.textContent = '';
+      body.insertBefore(await outcome(requestJson, job, adds), progress);
+      if (job.status === 'completed') notify('Catalog installation finished.', 'success');
+    } catch (error) {
+      progress.textContent = '';
+      const failure = node('p', `Not installed: ${errorText(error)}`, 'catalog-failures');
+      failure.setAttribute('role', 'alert');
+      body.insertBefore(failure, progress);
+    } finally {
+      confirm.remove();
+      cancel.disabled = false; cancel.textContent = 'Close'; cancel.focus();
+      changed();
+    }
+  }
 }
 
 // `POST /api/catalog/install` then the review above. This is the one
@@ -223,11 +292,14 @@ export function reviewPlan({ plan, title, requestJson, notify, errorText }) {
 // backend's error plan, shown but never confirmable. It never confirms,
 // approves or downloads by itself; every plan goes through `reviewPlan`.
 export async function installFlow({ entry, requestJson, notify, errorText }) {
-  const plan = await requestJson('/api/catalog/install', {
-    method: 'POST', body: JSON.stringify({ kind: entry.kind, id: entry.id, source: entry.source }),
-  });
-  return reviewPlan({ plan, title: `Install ${entry.name || entry.id}?`, requestJson, notify, errorText });
+  const replan = planRequest(requestJson, { kind: entry.kind, id: entry.id, source: entry.source });
+  return reviewPlan({ plan: await replan(), title: `Install ${entry.name || entry.id}?`, replan, requestJson, notify, errorText });
 }
+
+// Requests a plan for `target`, optionally with chosen optional providers.
+export const planRequest = (requestJson, target) => (optional = []) => requestJson('/api/catalog/install', {
+  method: 'POST', body: JSON.stringify({ ...target, ...(optional.length ? { optional } : {}) }),
+});
 
 function dependentsList(error) {
   const dependents = Array.isArray(error?.detail?.dependents) ? error.detail.dependents : [];

@@ -39,6 +39,9 @@ pub enum Reason {
     /// An installed package updated because another change in the plan does
     /// not work with its installed version.
     Update,
+    /// An optional provider the user chose for this plan. It is recorded as a
+    /// dependency, so it leaves again with the last package that uses it.
+    Optional,
 }
 
 /// Exact public review envelope. Null trust/runtime on web-only adds are retained.
@@ -63,10 +66,25 @@ pub struct PlanAdd {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub linux_user_namespaces: bool,
 }
+/// An optional provider this plan does not install. Choosing it means asking
+/// for a new plan that names it, which then reviews it as an ordinary add.
+#[derive(Debug, Clone, Serialize)]
+pub struct OptionalOffer {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub source: SourceIdentity,
+    pub version: String,
+    /// Ids of the adds that can use it.
+    pub used_by: Vec<String>,
+    pub capabilities: Vec<String>,
+}
 #[derive(Debug, Clone, Serialize)]
 pub struct PlanView {
     pub plan_id: String,
     pub adds: Vec<PlanAdd>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub optional: Vec<OptionalOffer>,
     pub errors: Vec<String>,
 }
 /// Dependency-first immutable executor input. The full validated entry is pinned,
@@ -146,8 +164,64 @@ pub fn build(
     policy: &CurrentPolicy<'_>,
     prerequisites: Prerequisites,
 ) -> PinnedPlan {
-    let (resolution, updates) = resolver::resolve_with_updates(snapshot, requests);
+    build_with_optional(snapshot, requests, &[], policy, prerequisites)
+}
+
+/// `build` plus the optional providers the user chose from an earlier plan's
+/// `optional` offers. Any other package there is an error, so the list cannot
+/// add something the requested packages do not use.
+pub fn build_with_optional(
+    snapshot: &Snapshot<'_>,
+    requests: &[Request<'_>],
+    chosen: &[Request<'_>],
+    policy: &CurrentPolicy<'_>,
+    prerequisites: Prerequisites,
+) -> PinnedPlan {
+    let requested = |r: &Request<'_>, i: usize| {
+        let candidate = &snapshot.candidates[i];
+        r.kind == candidate.kind && r.id == candidate.entry.id && r.source == candidate.source
+    };
+    let (resolution, updates) =
+        resolver::resolve_with_updates(snapshot, &[requests, chosen].concat());
     let mut errors: Vec<_> = resolution.errors.iter().map(ToString::to_string).collect();
+    if errors.is_empty() {
+        for choice in chosen {
+            let used = resolution.edges.iter().any(|edge| {
+                edge.optional
+                    && matches!(edge.consumer, Node::Catalog(_))
+                    && matches!(edge.provider, Some(Node::Catalog(i)) if requested(choice, i))
+            });
+            let installed = snapshot.installed.iter().any(|installed| {
+                installed.manifest.kind() == choice.kind
+                    && installed.manifest.fields().id == choice.id
+            });
+            if !used || installed {
+                errors.push(format!(
+                    "{} is not an optional extra of this plan",
+                    choice.id
+                ));
+            }
+        }
+    }
+    let mut optional: Vec<_> = resolver::optional_providers(snapshot, &resolution)
+        .into_iter()
+        .map(|offer| {
+            let candidate = &snapshot.candidates[offer.provider];
+            OptionalOffer {
+                id: candidate.entry.id.clone(),
+                name: candidate.entry.name.clone(),
+                description: candidate.entry.description.clone(),
+                source: candidate.source.clone(),
+                version: candidate.entry.version.clone(),
+                used_by: offer
+                    .consumers
+                    .iter()
+                    .map(|&i| snapshot.candidates[i].entry.id.clone())
+                    .collect(),
+                capabilities: offer.capabilities,
+            }
+        })
+        .collect();
     if prerequisites.application != snapshot.application.to_string()
         || prerequisites.target != snapshot.target
         || prerequisites.max_package_bytes != snapshot.max_package_bytes
@@ -189,11 +263,10 @@ pub fn build(
                 continue;
             }
         };
-        let reason = if requests
-            .iter()
-            .any(|r| r.kind == candidate.kind && r.id == entry.id && r.source == candidate.source)
-        {
+        let reason = if requests.iter().any(|r| requested(r, i)) {
             Reason::Requested
+        } else if chosen.iter().any(|r| requested(r, i)) {
+            Reason::Optional
         } else if updates.contains(&i) {
             Reason::Update
         } else {
@@ -245,17 +318,19 @@ pub fn build(
     if adds.is_empty() && errors.is_empty() {
         errors.push("plan has no adds".into());
     }
-    if serde_json::to_vec(&views).is_ok_and(|v| v.len() > 4 * 1024 * 1024) {
+    if serde_json::to_vec(&(&views, &optional)).is_ok_and(|v| v.len() > 4 * 1024 * 1024) {
         errors.push("plan review exceeds size limit".into());
     }
     if !errors.is_empty() {
         adds.clear();
         views.clear();
+        optional.clear();
     }
     let mut plan = PinnedPlan {
         view: PlanView {
             plan_id: String::new(),
             adds: views,
+            optional,
             errors,
         },
         prerequisites,

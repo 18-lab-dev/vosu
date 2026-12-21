@@ -230,6 +230,63 @@ try {
   await details.waitFor({ state: 'hidden', timeout: 5000 });
   passed('plans: approval + D8 review, one confirmation, load reports (process, loaded), error plan, uninstall preview');
 
+  // 6b. A tool with a provider and an optional extra. The catalog that also
+  // lists an entry for a newer vosu stays usable and names that entry.
+  const newer = page.locator('.catalog-newer-host');
+  await newer.locator('summary').click();
+  check((await newer.locator('[data-newer-host="future-tool"]').textContent()).includes('Future tool v2.0.0 needs vosu >=99.0.0'),
+    `newer-host note is incomplete: ${await newer.textContent()}`);
+  check(await page.locator('[data-catalog-entry="future-tool"]').count() === 0, 'an entry for a newer vosu is offered as a card');
+  const pair = page.locator('.tools-catalog [data-catalog-entry="pair-tool"]');
+  dialog = await planDialog(page, pair.getByRole('button', { name: `Install Pair tool from ${first}` }), null);
+  const extra = dialog.locator('[data-optional="acme.extra"]');
+  check(!await extra.isChecked(), 'an optional provider is on by default');
+  check(await dialog.locator('[data-plan-add="acme.extra"]').count() === 0, 'an unchosen optional provider is in the plan');
+  await extra.check();
+  await dialog.locator('[data-plan-add="acme.extra"]').waitFor();
+  check(await extra.isChecked(), 'the chosen extra is not shown as chosen');
+  await extra.uncheck();
+  await dialog.locator('[data-plan-add="acme.extra"]').waitFor({ state: 'detached' });
+  await extra.check();
+  await dialog.locator('[data-plan-add="acme.extra"]').waitFor();
+  await dialog.screenshot({ path: `${evidence}/plan-optional.png` });
+  for (const approval of await dialog.locator('[data-approve]').all()) await approval.check();
+  await confirmPlan(page, dialog, 'Ready', null);
+  const pairCard = page.locator('#tools-root .tool-card[data-tool-id="pair-tool"]');
+  await pairCard.waitFor({ timeout: 15000 });
+
+  // 6c. Uninstalling names each package's data; only the chosen one goes.
+  await pairCard.getByRole('button', { name: 'Details for Pair tool', exact: true }).click();
+  await page.locator('dialog.tool-details[data-tool-id="pair-tool"]')
+    .getByRole('button', { name: 'Uninstall Pair tool', exact: true }).click({ timeout: 15000 });
+  dialog = page.locator('dialog.catalog-uninstall[open]');
+  for (const id of ['pair-tool', 'acme.pair', 'acme.extra']) await dialog.locator(`[data-removal="${id}"]`).waitFor();
+  for (const id of ['acme.pair', 'acme.extra']) {
+    check(!await dialog.locator(`[data-remove-data="${id}"]`).isChecked(), `${id}: deleting data is preselected`);
+    check(/plugins[/\\]acme\.\w+ · 2\.0 kB/.test(await dialog.locator(`[data-removal="${id}"] .catalog-data__paths`).textContent()),
+      `${id}: the data folder or its size is not named`);
+  }
+  await dialog.getByRole('button', { name: 'Uninstall, keep data', exact: true }).waitFor();
+  await dialog.locator('[data-remove-data="acme.pair"]').check();
+  await dialog.screenshot({ path: `${evidence}/uninstall-data.png` });
+  await dialog.getByRole('button', { name: 'Uninstall and delete selected data', exact: true }).click();
+  await pairCard.waitFor({ state: 'detached', timeout: 20000 });
+  await dialog.waitFor({ state: 'detached', timeout: 20000 });
+
+  // 6d. What stayed is listed on /plugins and can be deleted there.
+  await page.goto(`${DASHBOARD}/plugins`);
+  const leftover = page.locator('#catalog-leftover');
+  await leftover.waitFor({ timeout: 15000 });
+  await leftover.locator('summary').click();
+  check(await leftover.locator('[data-leftover]').count() === 1, 'leftover data is not exactly the kept data');
+  await leftover.screenshot({ path: `${evidence}/leftover-data.png` });
+  await leftover.getByRole('button', { name: 'Delete the data of acme.extra', exact: true }).click();
+  dialog = page.locator('dialog.catalog-leftover[open]');
+  check(/plugins[/\\]acme\.extra/.test(await dialog.textContent()), 'the confirmation does not name the folder');
+  await dialog.getByRole('button', { name: 'Delete data', exact: true }).click();
+  await leftover.waitFor({ state: 'hidden', timeout: 15000 });
+  passed('pairs: newer-host note, optional extra off by default, per-package data choice, leftover data');
+
   // 7. Game offer for the running matched process on /plugins: review only.
   await page.goto(`${DASHBOARD}/plugins`);
   const offer = page.locator('.catalog-offers [data-offer="acme.game"]');

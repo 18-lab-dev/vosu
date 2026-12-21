@@ -12,13 +12,18 @@
 //! Catalog polling is deliberately separate from API-v1 action jobs.
 mod build;
 mod confirm;
+#[cfg(test)]
+mod optional_tests;
 mod registry;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod update_tests;
 
-pub use build::{PinnedAdd, PinnedPlan, PlanAdd, PlanView, Prerequisites, Reason, build};
+pub use build::{
+    OptionalOffer, PinnedAdd, PinnedPlan, PlanAdd, PlanView, Prerequisites, Reason, build,
+    build_with_optional,
+};
 pub use confirm::{CatalogExecutor, CatalogOperation, ConfirmedPlan};
 pub use registry::{
     CatalogJob, ConfirmResponse, MAX_PENDING_PLANS, PLAN_TTL, PlanError, PlanRegistry,

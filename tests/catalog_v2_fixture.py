@@ -62,18 +62,20 @@ class Catalog:
         (self.root / f'{name}.zip').write_bytes(data)
         return {'url': f'{self.base}/{name}.zip', 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
 
-    def tool(self, tool_id, name, version='1.0.0', **extra):
+    def tool(self, tool_id, name, version='1.0.0', requires=(), optional=(), **extra):
         description = extra.pop('description', 'A catalog v2 tool fixture.')
         text = manifest({'manifest_version': 1, 'kind': 'tool', 'id': tool_id, 'name': name, 'version': version,
                          'host': self.host_range, 'description': description, 'author': '18-LAB',
-                         **extra.pop('manifest', {})}, tables=[('ui', {'root': 'web'})])
+                         **extra.pop('manifest', {})}, tables=[('ui', {'root': 'web'})],
+                        arrays=[('requires', list(requires)), ('optional', list(optional))])
         package = self.package(f'{tool_id}-{version}', {
             'manifest.toml': text,
             'web/index.html': f'<!doctype html><title>{name}</title><p>{name} {version}</p>',
             **extra.pop('files', {}),
         })
         return {'id': tool_id, 'name': name, 'version': version, 'host': self.host_range,
-                'description': description, 'author': '18-LAB', 'packages': {'any': package}, **extra}
+                'description': description, 'author': '18-LAB', 'requires': list(requires),
+                'optional': list(optional), 'packages': {'any': package}, **extra}
 
     def overlay(self, overlay_id, name, version='1.0.0', **extra):
         description = extra.pop('description', 'A catalog v2 overlay fixture.')

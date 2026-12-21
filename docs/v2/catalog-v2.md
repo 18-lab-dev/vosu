@@ -1045,7 +1045,7 @@ errors are fixed redacted diagnostics `{"error"}`.
 | `POST /api/catalog/sources/<source>/private-network` `{"allowed"}` | Dedicated exact-host private flag |
 | `POST /api/catalog/refresh` | One explicit S0/F0 fetch and SDK-validated publication; resolves normal-root migration intents |
 | `GET /api/catalog/entries` | Every validated candidate (alternatives included) with support, size and installed state |
-| `POST /api/catalog/install` `{"kind","id","source"}` or `{"migration_intent"}` | A registered, reviewable plan (`409` when sources changed, were never fetched, or the named intent is no longer actionable) |
+| `POST /api/catalog/install` `{"kind","id","source"}` or `{"migration_intent"}`, each with an optional `"optional":[{"id","source"}]` | A registered, reviewable plan (`409` when sources changed, were never fetched, or the named intent is no longer actionable) |
 | `POST /api/catalog/plans/<plan_id>/confirm` `{"approve":[…]}` | `{"job_id"}`; P0 status codes |
 | `GET /api/catalog/jobs/<job_id>` | The catalog `{id,status,phase,tool,error}` envelope |
 | `GET /api/catalog/installed` | Installed records (kind, id, version, exact source, `installed_for`, runtime, approval presence) |
@@ -1202,8 +1202,9 @@ its manifest example above resolves to the built-in osu! plugin and adds
 nothing to the plan.)
 
 `reason` is `"requested"` for the item the user asked for, `"dependency"` for
-everything the resolver added, and `"update"` for an installed package that
-has to change with it (below); a requirement satisfied by a built-in provider
+everything the resolver added, `"update"` for an installed package that has to
+change with it, and `"optional"` for an optional provider the user chose (both
+below); a requirement satisfied by a built-in provider
 never produces an add at all. An add that replaces an installed version also
 carries `"installed_version"`. `native` is `true` only for `kind: "plugin"`
 entries (tools and overlays never run native code in 2.0). `trust` mirrors
@@ -1245,6 +1246,19 @@ and approved like every other add, and it keeps its requested or dependency
 origin. If no such set of updates resolves, the plan has the original error
 and no adds. A compatible provider update is never added, because nothing
 needs it.
+
+**Optional providers.** An optional requirement never installs anything, so
+the plan names what the user could add. `optional` lists each uninstalled
+plugin that would satisfy an unmet optional requirement of the plan's adds:
+`{"id","name","description","source","version","used_by","capabilities"}`,
+chosen by the normal provider order among installable plugins. The field is
+absent when there is nothing to offer. Every offer is off by default. Choosing
+one repeats the install request (or `migration_intent` request) with
+`"optional": [{"id","source"}]`, which creates a new plan: the plugin and
+whatever it requires are then ordinary adds with their own review and
+approval, and its `reason` is `"optional"`. Naming a package that is installed
+or that no add can use is a plan error. The plugin is recorded as
+`"dependency"`, so it is removed again with the last package that uses it.
 
 A plugin add whose `runtime` is `"in-process"` while its `trust` would be
 `"user"` is never silently downgraded to `"process"` or merely

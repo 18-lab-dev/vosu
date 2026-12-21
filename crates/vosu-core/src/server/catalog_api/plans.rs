@@ -24,17 +24,28 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use vosu_plugin_api::manifest::PackageKind;
 
+/// One optional provider the user chose from a reviewed plan's offers.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OptionalChoice {
+    id: String,
+    source: SourceIdentity,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InstallBody {
     kind: InstalledKind,
     id: String,
     source: SourceIdentity,
+    #[serde(default)]
+    optional: Vec<OptionalChoice>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MigrationBody {
     migration_intent: String,
+    #[serde(default)]
+    optional: Vec<OptionalChoice>,
 }
 
 #[derive(Deserialize)]
@@ -218,11 +229,17 @@ pub(super) async fn install(inner: &Arc<Inner>, body: &[u8]) -> ApiResult {
     let view = tokio::task::spawn_blocking(move || {
         let inputs = gather(&inner)?;
         let runtime = inner.runtime();
-        let (kind, id, source, plugin, migration_id) = match request {
-            PlanBody::Install(InstallBody { kind, id, source }) => {
-                (PackageKind::from(kind), id, source, None, None)
-            }
-            PlanBody::Migration(MigrationBody { migration_intent }) => {
+        let (kind, id, source, plugin, migration_id, optional) = match request {
+            PlanBody::Install(InstallBody {
+                kind,
+                id,
+                source,
+                optional,
+            }) => (PackageKind::from(kind), id, source, None, None, optional),
+            PlanBody::Migration(MigrationBody {
+                migration_intent,
+                optional,
+            }) => {
                 let intent = runtime
                     .migration_request(&migration_intent)
                     .map_err(|error| ApiError::new(StatusCode::CONFLICT, error.to_string()))?;
@@ -232,6 +249,7 @@ pub(super) async fn install(inner: &Arc<Inner>, body: &[u8]) -> ApiResult {
                     intent.source,
                     intent.plugin,
                     Some(intent.intent_id),
+                    optional,
                 )
             }
         };
@@ -249,8 +267,22 @@ pub(super) async fn install(inner: &Arc<Inner>, body: &[u8]) -> ApiResult {
                 source: &source,
             });
         }
+        let chosen: Vec<_> = optional
+            .iter()
+            .map(|choice| Request {
+                kind: PackageKind::Plugin,
+                id: &choice.id,
+                source: &choice.source,
+            })
+            .collect();
         let mut plan = resolve(&inner, &inputs, |snapshot, policy| {
-            plans::build(snapshot, &requests, policy, inputs.prerequisites.clone())
+            plans::build_with_optional(
+                snapshot,
+                &requests,
+                &chosen,
+                policy,
+                inputs.prerequisites.clone(),
+            )
         });
         if let Some(id) = migration_id {
             plan = plan.for_migration(id);

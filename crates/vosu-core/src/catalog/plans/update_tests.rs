@@ -17,41 +17,49 @@ use vosu_plugin_api::{
 
 const TARGET: &str = "x86_64-unknown-linux-gnu";
 
+type Requires = &'static [(&'static str, &'static str)];
+
 /// One release: a plugin provides `field:<id>` at its own version.
 #[derive(Clone, Copy)]
-struct Package {
-    kind: PackageKind,
-    id: &'static str,
-    version: &'static str,
-    requires: &'static [(&'static str, &'static str)],
-    source: &'static str,
-    host: &'static str,
+pub(super) struct Package {
+    pub(super) kind: PackageKind,
+    pub(super) id: &'static str,
+    pub(super) version: &'static str,
+    pub(super) requires: Requires,
+    pub(super) optional: Requires,
+    pub(super) source: &'static str,
+    pub(super) host: &'static str,
+    pub(super) size: u64,
 }
-const fn package(
+pub(super) const fn package(
     kind: PackageKind,
     id: &'static str,
     version: &'static str,
-    requires: &'static [(&'static str, &'static str)],
+    requires: Requires,
 ) -> Package {
     Package {
         kind,
         id,
         version,
         requires,
+        optional: &[],
         source: "acme/catalog",
         host: "^2",
+        size: 9,
     }
 }
 impl Package {
     fn entry(self) -> CatalogEntry {
-        let requires: Vec<Value> = self
-            .requires
-            .iter()
-            .map(|(id, version)| json!({"id": id, "version": version}))
-            .collect();
+        let list = |requires: Requires| -> Vec<Value> {
+            requires
+                .iter()
+                .map(|(id, version)| json!({"id": id, "version": version}))
+                .collect()
+        };
         let mut entry = json!({"id": self.id, "name": self.id, "version": self.version,
-            "host": self.host, "requires": requires});
-        let zip = json!({"url": "https://example.org/p.zip", "sha256": "ab".repeat(32), "size": 9});
+            "host": self.host, "requires": list(self.requires), "optional": list(self.optional)});
+        let zip = json!({"url": "https://example.org/p.zip", "sha256": "ab".repeat(32),
+            "size": self.size});
         let array = if self.kind == Plugin {
             entry["runtime"] = json!("process");
             entry["provides"] = json!([{"id": format!("field:{}", self.id),
@@ -96,13 +104,22 @@ impl Package {
     }
 }
 
-fn identity(source: &str) -> SourceIdentity {
+pub(super) fn identity(source: &str) -> SourceIdentity {
     SourceIdentity::parse(source).unwrap().identity
 }
 
 /// The plan for requesting `request` with `installed` present and `offered`
 /// in the catalogs.
 fn plan(installed: &[Package], offered: &[Package], request: Package) -> PlanView {
+    plan_with(installed, offered, request, &[])
+}
+
+pub(super) fn plan_with(
+    installed: &[Package],
+    offered: &[Package],
+    request: Package,
+    chosen: &[Package],
+) -> PlanView {
     let entries: Vec<_> = offered
         .iter()
         .map(|p| (p.kind, p.entry(), identity(p.source)))
@@ -127,7 +144,16 @@ fn plan(installed: &[Package], offered: &[Package], request: Package) -> PlanVie
         .iter()
         .map(|(manifest, source)| Installed { manifest, source })
         .collect();
-    build(
+    let chosen: Vec<_> = chosen.iter().map(|p| (p, identity(p.source))).collect();
+    let chosen: Vec<_> = chosen
+        .iter()
+        .map(|(package, source)| Request {
+            kind: package.kind,
+            id: package.id,
+            source,
+        })
+        .collect();
+    build_with_optional(
         &Snapshot {
             candidates: &candidates,
             installed: &installed,
@@ -141,6 +167,7 @@ fn plan(installed: &[Package], offered: &[Package], request: Package) -> PlanVie
             id: request.id,
             source: &identity(request.source),
         }],
+        &chosen,
         &CurrentPolicy {
             generation: SourceGeneration(1),
             sources: &[],
@@ -163,8 +190,8 @@ fn plan(installed: &[Package], offered: &[Package], request: Package) -> PlanVie
 }
 
 /// `(id, installed version, new version, reason)` in install order.
-type Row<'a> = (&'a str, Option<&'a str>, &'a str, Reason);
-fn rows(view: &PlanView) -> Vec<Row<'_>> {
+pub(super) type Row<'a> = (&'a str, Option<&'a str>, &'a str, Reason);
+pub(super) fn rows(view: &PlanView) -> Vec<Row<'_>> {
     assert_eq!(view.errors, Vec::<String>::new());
     view.adds
         .iter()

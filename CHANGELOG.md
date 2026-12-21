@@ -49,6 +49,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
   version does not know. The dashboard names them and what they need, and the
   rest of the catalog keeps working. Before, one such entry made the whole
   catalog invalid.
+- Install plans offer optional plugins that the selected package can use, such
+  as Lazer library for Skin studio. They are off by default and are never
+  installed unless you select them.
 - Stable upgrades can review official 1.x replacements from the migration
   banner. Check the catalogs, then review and confirm the usual install plan.
   Supported legacy data and settings transfer before the new plugin starts;

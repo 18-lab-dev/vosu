@@ -189,6 +189,20 @@
   font-size: var(--step--1);
 }
 
+.catalog-plan__options {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: var(--hair) solid var(--rule);
+}
+
+.catalog-plan__options ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .catalog-newer-host {
   color: var(--muted);
   font-size: var(--step--1);

@@ -9,8 +9,10 @@ The HTTP phase proves the route contracts; the required browser phase
 (tests/tool_catalog_browser.mjs) drives the dashboard in Chromium: the
 exact trust warning before every grant, write-only credentials, the private
 network toggle, plan review with approval and D8 disclosure, one
-confirmation, job outcome and load reports, uninstall preview, the game
-offer and the pending-restart banner. Only test ports 25150/25151 are used.
+confirmation, job outcome and load reports, uninstall preview, an optional
+extra, an entry for a newer vosu, per-package data removal and leftover data,
+the game offer and the pending-restart banner. Only test ports 25150/25151
+are used.
 """
 import argparse
 from contextlib import ExitStack
@@ -24,6 +26,9 @@ from smoke_process import BINARY, Daemon, artifact, curl, package_server, target
 from catalog_v2_fixture import Catalog, api, dashboard_headers, facts, manifest, set_sources
 
 GAME_PROCESS = 'vosufixgame'
+# What `pair-tool` needs from `acme.pair` and can use from `acme.extra`.
+PAIR = [{'id': 'game:vosu-pair-fixture', 'version': '*'}]
+EXTRA = [{'id': 'game:vosu-extra-fixture', 'version': '*'}]
 USERNAME = 'sentinel-user-4f81'
 PASSWORD = 'sentinel-pass-c2d9'
 # D1: a plugin `password` setting, written through the dashboard only.
@@ -80,7 +85,8 @@ def main():
         catalog = Catalog(packages, port, host_range, triple)
         first, second = catalog.source('first'), catalog.source('second')
         catalog.publish('first',
-                        tools=[catalog.tool('catalog-tool', 'Catalog tool fixture')],
+                        tools=[catalog.tool('catalog-tool', 'Catalog tool fixture'),
+                               catalog.tool('pair-tool', 'Pair tool', requires=PAIR, optional=EXTRA)],
                         overlays=[catalog.overlay('catalog-overlay', 'Catalog overlay fixture')],
                         plugins=[
                             catalog.plugin('acme.paths', 'process', process_library,
@@ -91,8 +97,19 @@ def main():
                             catalog.plugin('acme.game', 'process', process_library,
                                            provides=[{'id': f'game:{GAME_PROCESS}', 'version': '*'}],
                                            matcher={'process_names': [GAME_PROCESS, GAME_PROCESS + '.exe']}),
+                            *(catalog.plugin(plugin_id, 'process', process_library, provides=provides,
+                                             matcher={'process_names': [f'{plugin_id}-never-runs']})
+                              for plugin_id, provides in [('acme.pair', PAIR), ('acme.extra', EXTRA)]),
                         ])
-        catalog.publish('second', tools=[catalog.tool('second-tool', 'Second source tool')])
+        # In a format this vosu does not know, for a vosu that does not exist yet.
+        catalog.publish('second', tools=[
+            catalog.tool('second-tool', 'Second source tool'),
+            {'id': 'future-tool', 'name': 'Future tool', 'version': '2.0.0', 'host': '>=99.0.0', 'backend': {'future': True}},
+        ])
+        # Data the two providers would have stored while they ran.
+        for plugin_id in ['acme.pair', 'acme.extra']:
+            (daemon.data / 'plugins' / plugin_id).mkdir(parents=True)
+            (daemon.data / 'plugins' / plugin_id / 'cache.bin').write_bytes(bytes(2000))
         official = root / 'official'
         (official / 'lib').mkdir(parents=True)
         shutil.copy2(process_library, official / 'lib' / process_library.name)
@@ -146,7 +163,9 @@ def main():
                 view = api('refresh', headers, 'POST')
                 assert [s['status'] for s in view['sources']] == ['ok', 'ok'], view
                 entries = api('entries', headers)['entries']
-                assert {e['id'] for e in entries} == {'catalog-tool', 'catalog-overlay', 'acme.paths', 'acme.echo', 'acme.game', 'second-tool'}
+                assert {e['id'] for e in entries} == {'catalog-tool', 'catalog-overlay', 'acme.paths', 'acme.echo', 'acme.game', 'second-tool',
+                                                      'pair-tool', 'acme.pair', 'acme.extra'}
+                assert [entry['id'] for entry in view['sources'][1]['newer_host']] == ['future-tool'], view
                 evidence.append('Two static v2 sources fetched through S0 validation; list replacement cannot smuggle trust; '
                                 'CSRF, listener and removed 1.x install route refused')
                 # The D8 disclosure on the real daemon, where vosu.osu is bundled.
@@ -178,6 +197,7 @@ def main():
                 installed = api('installed', headers)['packages']
                 assert {(p['id'], p['installed_for']) for p in installed} == {('acme.paths', 'requested'), ('acme.echo', 'requested'), ('catalog-overlay', 'requested')}, installed
                 assert daemon.data.exists()
+                assert not any((daemon.data / 'plugins' / plugin_id).exists() for plugin_id in ['acme.pair', 'acme.extra'])
                 status = api('status', headers)
                 assert 'acme.echo' in status['pending_restart'], status
                 # D1: reviewing the game offer downloaded nothing (its review was cancelled).

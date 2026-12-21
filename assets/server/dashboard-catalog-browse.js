@@ -4,7 +4,7 @@
 // through a reviewed plan (dashboard-catalog-flow.js); nothing here installs
 // directly.
 import { button, cardBanner, cardIcon, catalogArt, image, newerHostNote, node, sourceFailures } from './dashboard-catalog.js';
-import { deleteLeftoverData, installFlow, promote, reviewPlan, storedPaths, uninstallFlow } from './dashboard-catalog-flow.js';
+import { deleteLeftoverData, installFlow, planRequest, promote, reviewPlan, storedPaths, uninstallFlow } from './dashboard-catalog-flow.js';
 
 const KIND_LABELS = { tool: 'Tool', plugin: 'Plugin', overlay: 'Overlay' };
 
@@ -224,7 +224,8 @@ export function mountCatalogBrowser({
         control.disabled = true;
         try {
           const plan = await requestJson(`/api/catalog/offers/${encodeURIComponent(entry.offer_id)}/accept`, { method: 'POST' });
-          await reviewPlan({ plan, title: `Add support for ${entry.name}?`, ...context });
+          const replan = planRequest(requestJson, { kind: 'plugin', id: entry.id, source: entry.source });
+          await reviewPlan({ plan, title: `Add support for ${entry.name}?`, replan, ...context });
         } catch (error) { notify(errorText(error), 'error'); }
         finally { control.disabled = false; }
       }, { className: 'button button-primary', describe: `Review adding support for ${entry.name}` });

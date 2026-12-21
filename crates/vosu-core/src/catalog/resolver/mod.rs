@@ -18,6 +18,7 @@ pub use companions::resolve_with_updates;
 pub(crate) use dependencies::add_usage;
 pub use dependencies::{DependencyIndex, DependencySource};
 pub use diagnostics::{Failure, RequirementSite};
+pub use optional::{OptionalProvider, optional_providers};
 pub use solve::{Edge, Node, Resolution, resolve};
 
 pub const MAX_CANDIDATES: usize = 4096;

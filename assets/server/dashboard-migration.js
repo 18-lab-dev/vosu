@@ -4,7 +4,7 @@
 // intent installs only through the ordinary plan review (`reviewPlan`), so
 // approvals and confirmation stay the user's; the banner never confirms,
 // approves or retries anything by itself (docs/v2/catalog-v2.md A8.2).
-import { reviewPlan } from './dashboard-catalog-flow.js';
+import { planRequest, reviewPlan } from './dashboard-catalog-flow.js';
 
 // Completed rows are history, not something to act on, so they are not shown.
 const SHOWN = new Set(['pending', 'resolved', 'conflict', 'collision', 'unmanaged', 'retryable_error', 'installing']);
@@ -126,11 +126,9 @@ export function mountMigrationBanner({ element, requestJson, notify, setBusy, fo
     busy.add(intent.id);
     setBusy?.(control, true, 'Preparing…');
     try {
-      const plan = await requestJson('/api/catalog/install', {
-        method: 'POST', body: JSON.stringify({ migration_intent: intent.id }),
-      });
+      const replan = planRequest(requestJson, { migration_intent: intent.id });
       await reviewPlan({
-        plan, title: `Replace ${intent.legacyId} with ${intent.targetId}?`, requestJson, notify, errorText: formatError,
+        plan: await replan(), title: `Replace ${intent.legacyId} with ${intent.targetId}?`, replan, requestJson, notify, errorText: formatError,
       });
     } catch (error) {
       notify?.(`Could not prepare ${intent.targetId}: ${formatError(error)}`, 'error', 5000);
