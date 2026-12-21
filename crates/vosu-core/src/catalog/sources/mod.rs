@@ -1,9 +1,11 @@
 //! Exact source models, settings and shared contextual validation.
 mod context;
 mod detect;
+mod newer_host;
 mod parse;
 mod snapshot;
 pub use detect::{DetectedSource, DetectionError, MAX_PROBE_BYTES};
+pub use newer_host::NewerHostEntry;
 pub use snapshot::{
     CandidateSnapshot, FetchedCatalog, MAX_SNAPSHOT_CANDIDATES, SnapshotError, SourceCandidate,
     SourceFailure, SourceFetchTicket, SourceSnapshot,

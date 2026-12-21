@@ -3,7 +3,7 @@
 // catalog web packages with uninstall and keep (promote). Every install goes
 // through a reviewed plan (dashboard-catalog-flow.js); nothing here installs
 // directly.
-import { button, cardBanner, cardIcon, catalogArt, image, node, sourceFailures } from './dashboard-catalog.js';
+import { button, cardBanner, cardIcon, catalogArt, image, newerHostNote, node, sourceFailures } from './dashboard-catalog.js';
 import { deleteLeftoverData, installFlow, promote, reviewPlan, storedPaths, uninstallFlow } from './dashboard-catalog-flow.js';
 
 const KIND_LABELS = { tool: 'Tool', plugin: 'Plugin', overlay: 'Overlay' };
@@ -259,7 +259,7 @@ export function mountCatalogBrowser({
     try {
       const payload = await fetchEntries(requestJson, force);
       entries = payload.entries;
-      status.replaceChildren(...[sourceFailures(payload.sources, () => load(true))].filter(Boolean));
+      status.replaceChildren(...[sourceFailures(payload.sources, () => load(true)), newerHostNote(payload.sources, kind)].filter(Boolean));
       render();
     } catch (error) {
       const failure = node('p', `Couldn't load the catalog: ${errorText(error)}. ${installedLabel} still work. `, 'catalog-failures');
@@ -379,7 +379,7 @@ export function mountCatalogOverlays({ root, requestJson, notify, errorText, set
       const overlays = payload.entries.filter((entry) => entry.kind === 'overlay');
       overlays.sort((a, b) => Number(b.official) - Number(a.official));
       cards = overlays.map(card);
-      syncStatus(sourceFailures(payload.sources, () => load(true)));
+      syncStatus(sourceFailures(payload.sources, () => load(true)), newerHostNote(payload.sources, 'overlay'));
       setCount?.(overlays.filter((overlay) => !overlay.installed).length);
       place();
     } catch (error) {

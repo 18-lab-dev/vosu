@@ -45,6 +45,10 @@ All notable user-visible changes to vosu are documented here. Older sections are
   data" silently left its plugin's data behind. **Plugins** also lists data
   that already removed plugins left, so you can delete it. Nothing is deleted
   unless you select it.
+- A catalog can list packages that need a newer vosu, even in a format this
+  version does not know. The dashboard names them and what they need, and the
+  rest of the catalog keeps working. Before, one such entry made the whole
+  catalog invalid.
 - Stable upgrades can review official 1.x replacements from the migration
   banner. Check the catalogs, then review and confirm the usual install plan.
   Supported legacy data and settings transfer before the new plugin starts;

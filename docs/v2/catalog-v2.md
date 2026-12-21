@@ -870,7 +870,8 @@ game, not any real supported or planned integration.
 - `host` is a `semver::VersionReq` string checked against the running vosu
   version; an entry whose `host` the running version does not satisfy is
   listed as unsupported (installable-never, same surfacing as 1.x `supported`)
-  rather than hidden.
+  rather than hidden. An entry that needs a *newer* vosu is read only in part:
+  see "Entries for a newer host" below.
 - Plugin entries keep the string `runtime`. The optional boolean
   `linux_user_namespaces` mirrors `runtime.linux.user_namespaces` (default
   false); only a `process` plugin entry can carry it. The SDK rejects a
@@ -965,6 +966,35 @@ game, not any real supported or planned integration.
   `version`; any mismatch fails the install before anything is extracted
   into place.
 
+### Entries for a newer host
+
+A later vosu may add entry fields that this one does not know, and unknown
+fields are errors. So a host reads only `id`, `name`, `version` and `host` of
+an entry that needs a newer vosu, and lists it with a note instead of
+rejecting the catalog.
+
+- An entry needs a newer host when its `host` range excludes the running
+  version **and** has a lower bound above it, in semver precedence. On
+  `2.0.0-alpha.2`, both `>=2.0.0-alpha.3` and `>=2.0.0` need a newer host;
+  `<2.0.0` does not.
+- Such an entry is never a candidate, a registered namespace, a `replaces`
+  claim or a game offer. The dashboard cannot install it.
+- Every other entry, and the document itself, is validated as strictly as
+  before. An entry that is malformed, or that this version is too new for, is
+  still checked in full, and one error still rejects the catalog. That
+  includes digest, URL, target and namespace errors.
+- The four fields must be present and valid. The id must be unique in its
+  array, must not be named by another entry's `replaces`, and must be one its
+  source may own: a `vosu.` plugin id needs an official source.
+- Publishers get no exception. `vosu-package-check` and `Catalog::parse`
+  validate every entry in full.
+
+To add a field that older hosts do not know, set the entry's `host` lower
+bound to the first vosu version that knows it. An older host then offers no
+version of that package, because an id can appear only once per array.
+`GET /api/catalog/sources` returns these entries as each source's
+`newer_host`.
+
 ## API placement
 
 Every `/api/catalog/*` route this spec defines — install, plan confirmation,
@@ -1008,7 +1038,7 @@ errors are fixed redacted diagnostics `{"error"}`.
 | Method and path | Result |
 | --- | --- |
 | `GET /api/catalog/status` | Disabled stores, `pending_restart`, `restart_required`, the last operation's `load_reports` |
-| `GET /api/catalog/sources` | Exact sources with `enabled`, `order`, `official`, `trusted`, `private_network`, `has_credential`, `form`, fetch `status`/`message` |
+| `GET /api/catalog/sources` | Exact sources with `enabled`, `order`, `official`, `trusted`, `private_network`, `has_credential`, `form`, fetch `status`/`message`, and `newer_host` entries |
 | `POST /api/catalog/sources` `{"sources":[{"source","enabled"}]}` | Replace the ordered list (A6b.4); plus the T0 revocation report |
 | `GET`/`POST`/`DELETE /api/catalog/sources/<source>/credential` | `{"has_credential","available"}` / `204` / `204` |
 | `POST /api/catalog/sources/<source>/trust` `{"trusted"}` | Dedicated trust flag; revocation report |

@@ -17,7 +17,8 @@
 //! | InvalidCatalog | SDK catalog validation failed |
 //! | Limit | Catalog/snapshot limit exceeded |
 use super::{
-    SourceCatalog, SourceGeneration, SourceIdentity, SourceRecord, SourceStore, validate_catalogs,
+    NewerHostEntry, SourceCatalog, SourceGeneration, SourceIdentity, SourceRecord, SourceStore,
+    newer_host::parse_catalog, validate_catalogs,
 };
 use semver::Version;
 use std::{collections::HashMap, sync::Arc};
@@ -88,6 +89,7 @@ impl SourceFetchTicket {
 pub struct SourceSnapshot {
     record: SourceRecord,
     catalog: Result<Catalog, SourceFailure>,
+    newer_host: Vec<NewerHostEntry>,
     support: Vec<EntrySupport>,
     rejected_replace_claim: Option<(PackageKind, String)>,
 }
@@ -97,6 +99,11 @@ impl SourceSnapshot {
     }
     pub fn catalog(&self) -> Result<&Catalog, SourceFailure> {
         self.catalog.as_ref().map_err(|e| *e)
+    }
+    /// Listed entries that need a newer vosu; never candidates. Empty for a
+    /// failed source.
+    pub fn newer_host(&self) -> &[NewerHostEntry] {
+        &self.newer_host
     }
     pub(crate) fn rejected_replace_claim(&self) -> Option<(PackageKind, &str)> {
         self.rejected_replace_claim
@@ -193,11 +200,13 @@ impl SourceStore {
                     return SourceSnapshot {
                         record,
                         catalog: Err(SourceFailure::Disabled),
+                        newer_host: Vec::new(),
                         support: Vec::new(),
                         rejected_replace_claim: None,
                     };
                 }
                 let mut rejected_replace_claim = None;
+                let mut newer_host = Vec::new();
                 let catalog = results
                     .remove(&record.identity)
                     .unwrap_or(Err(SourceFailure::Unavailable))
@@ -207,7 +216,8 @@ impl SourceStore {
                         }
                         let text = std::str::from_utf8(&bytes)
                             .map_err(|_| SourceFailure::InvalidCatalog)?;
-                        let catalog = Catalog::parse(text).map_err(|error| {
+                        let (catalog, newer) = parse_catalog(text, &record.identity, application)
+                            .map_err(|error| {
                             if record.identity.is_allowlisted() && error.rule == "catalog.replaces"
                             {
                                 rejected_replace_claim =
@@ -215,15 +225,17 @@ impl SourceStore {
                             }
                             SourceFailure::InvalidCatalog
                         })?;
-                        count += catalog.entries().count();
+                        count += catalog.entries().count() + newer.len();
                         if count > MAX_SNAPSHOT_CANDIDATES {
                             return Err(SourceFailure::Limit);
                         }
+                        newer_host = newer;
                         Ok(catalog)
                     });
                 SourceSnapshot {
                     record,
                     catalog,
+                    newer_host,
                     support: Vec::new(),
                     rejected_replace_claim,
                 }
@@ -247,6 +259,7 @@ impl SourceStore {
         for source in &mut sources {
             if failures.contains(&source.record.identity) {
                 source.catalog = Err(SourceFailure::InvalidCatalog);
+                source.newer_host.clear();
             } else if let Ok(catalog) = &source.catalog {
                 source.support = catalog
                     .entries()

@@ -395,7 +395,7 @@ fn snapshot_keeps_unsupported_candidates_but_redacts_invalid_documents() {
         .unwrap();
     let bytes = String::from_utf8(catalog("1.0.0"))
         .unwrap()
-        .replace("\"host\":\"^2\"", "\"host\":\"^9\"")
+        .replace("\"host\":\"^2\"", "\"host\":\"^1\"")
         .into_bytes();
     let snapshot = complete(
         &store,
@@ -419,6 +419,53 @@ fn snapshot_keeps_unsupported_candidates_but_redacts_invalid_documents() {
         SourceFailure::InvalidCatalog
     );
     assert_eq!(SourceFailure::InvalidCatalog.to_string(), "invalid catalog");
+}
+
+#[test]
+fn snapshot_lists_newer_host_entries_only_while_their_catalog_is_valid() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SourceStore::open(root.path(), Arc::new(Lifecycle)).unwrap();
+    store
+        .replace(&[input("a/b", true), input("c/d", true)])
+        .unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&catalog("1.0.0")).unwrap();
+    let mut future = value["tools"][0].clone();
+    future["id"] = "future-tool".into();
+    future["host"] = "^9".into();
+    future["new_field"] = true.into();
+    value["tools"].as_array_mut().unwrap().push(future);
+    let text = value.to_string();
+    // The second source also has a readable plugin with a reserved id.
+    let mut reserved = value["tools"][0].clone();
+    reserved["id"] = "vosu.mine".into();
+    reserved["runtime"] = "process".into();
+    reserved["packages"] =
+        serde_json::json!({"x86_64-unknown-linux-gnu": reserved["packages"]["any"]});
+    value["plugins"] = serde_json::json!([reserved]);
+    let refused = value.to_string();
+    let snapshot = complete(
+        &store,
+        store.begin_fetch().unwrap(),
+        [("a/b", text), ("c/d", refused)]
+            .map(|(source, text)| FetchedCatalog {
+                source: id(source),
+                result: Ok(text.into_bytes()),
+            })
+            .into(),
+    )
+    .unwrap();
+    assert_eq!(snapshot.candidates().count(), 1);
+    let listed: Vec<_> = snapshot.sources()[0]
+        .newer_host()
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(listed, ["future-tool"]);
+    assert_eq!(
+        snapshot.sources()[1].catalog().unwrap_err(),
+        SourceFailure::InvalidCatalog
+    );
+    assert!(snapshot.sources()[1].newer_host().is_empty());
 }
 
 #[tokio::test]

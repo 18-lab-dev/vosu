@@ -203,6 +203,26 @@ export function sourcePath(source, action) {
   return `/api/catalog/sources/${encodeURIComponent(source)}/${action}`;
 }
 
+// Entries the sources list for a newer vosu than this one, optionally of one
+// kind. This vosu cannot install them or say more about them.
+export function newerHostNote(sources, kind = null) {
+  const entries = sources.flatMap((source) => (source.newer_host ?? [])
+    .filter((entry) => !kind || entry.kind === kind)
+    .map((entry) => ({ ...entry, source: source.source })));
+  if (!entries.length) return null;
+  const box = node('details', undefined, 'catalog-newer-host');
+  box.append(node('summary', `${entries.length} catalog ${entries.length === 1 ? 'item needs' : 'items need'} a newer vosu`));
+  const list = node('ul');
+  for (const entry of entries) {
+    const item = node('li');
+    item.dataset.newerHost = entry.id;
+    item.append(node('strong', entry.name), ` v${entry.version} needs vosu `, node('code', entry.host), ' · from ', node('code', entry.source));
+    list.append(item);
+  }
+  box.append(list);
+  return box;
+}
+
 // "Couldn't fetch N catalog sources · Retry", with each source's fixed,
 // redacted reason in a disclosure instead of one long run-on line.
 export function sourceFailures(sources, retry) {

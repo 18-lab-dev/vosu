@@ -54,13 +54,14 @@ fn view(inner: &Inner) -> Result<Value, ApiError> {
         .iter()
         .map(|record| {
             let presence = fetch.credential_presence(record.identity.as_str());
-            let fetched = snapshot.as_ref().and_then(|snapshot| {
+            let source = snapshot.as_ref().and_then(|snapshot| {
                 snapshot
                     .sources()
                     .iter()
                     .find(|source| source.source().identity == record.identity)
-                    .map(|source| source.catalog().map(|catalog| catalog.entries().count()))
             });
+            let fetched =
+                source.map(|source| source.catalog().map(|catalog| catalog.entries().count()));
             let (status, message, entries) = match fetched {
                 _ if !record.enabled => ("disabled", None, 0),
                 Some(Ok(entries)) => ("ok", None, entries),
@@ -85,6 +86,9 @@ fn view(inner: &Inner) -> Result<Value, ApiError> {
                 "status": status,
                 "message": message,
                 "entries": entries,
+                "newer_host": source
+                    .filter(|_| record.enabled)
+                    .map_or(&[][..], |source| source.newer_host()),
             });
             super::mark_fixture(view, fixture)
         })

@@ -16,7 +16,11 @@ const FORMS = {
 function stateLine(source) {
   if (!source.enabled) return 'Disabled; settings are kept.';
   if (source.status === 'failed') return `Couldn't fetch: ${source.message}`;
-  if (source.status === 'ok') return `${source.entries} ${source.entries === 1 ? 'entry' : 'entries'} fetched`;
+  if (source.status === 'ok') {
+    const newer = (source.newer_host ?? []).map((entry) => entry.name);
+    return `${source.entries} ${source.entries === 1 ? 'entry' : 'entries'} fetched`
+      + (newer.length ? `; needs a newer vosu: ${newer.join(', ')}` : '');
+  }
   return 'Not fetched yet';
 }
 
