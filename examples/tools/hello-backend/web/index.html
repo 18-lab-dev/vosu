@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hello backend · vosu</title>
+<link rel="stylesheet" href="/tools/_host/v1/theme.css">
+<body class="v-app">
+<header class="v-bar"><span class="v-bar__title">Hello backend</span></header>
+<main class="v-main">
+  <form class="v-panel" id="greet">
+    <div class="v-panel__body v-stack">
+      <label class="v-field"><span>Your name</span>
+        <input class="v-input" id="name" required maxlength="64" autocomplete="off">
+      </label>
+      <button class="v-btn v-btn--primary" id="run" type="submit" disabled>Say hello</button>
+      <output id="answer"></output>
+    </div>
+  </form>
+</main>
+<script type="module">
+import { vosu } from '/tools/_host/v2/bridge.js';
+
+const $ = id => document.getElementById(id);
+
+// Only a tab opened from the dashboard may call the backend.
+try {
+  await vosu.ready;
+  if (!vosu.canWrite) $('answer').textContent = 'Open this tool from the dashboard to use it.';
+} catch (error) {
+  $('answer').textContent = error.message;
+}
+$('run').disabled = !vosu.canWrite;
+
+$('greet').addEventListener('submit', async event => {
+  event.preventDefault();
+  $('run').disabled = true;
+  try {
+    // `session: null` because the action does not need a running game.
+    $('answer').textContent = await vosu.invoke(
+      'tool.hello-backend.greet', { name: $('name').value }, { session: null });
+  } catch (error) {
+    $('answer').textContent = error.message;
+  } finally {
+    $('run').disabled = false;
+  }
+});
+</script>
+</body>
+</html>

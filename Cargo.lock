@@ -3428,6 +3428,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vosu-hello-backend"
+version = "0.1.0"
+dependencies = [
+ "vosu-plugin-api",
+]
+
+[[package]]
 name = "vosu-hello-plugin"
 version = "0.1.0"
 dependencies = [

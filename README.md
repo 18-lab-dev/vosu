@@ -372,7 +372,8 @@ Catalogs may provide tools, overlays and plugins. The overlay **Available** page
 Building an extension? Start with [Create a tool](docs/tools/create-a-tool.md),
 the [plugin authoring guide](docs/plugins/authoring.md), or the
 [overlay authoring guide](docs/overlays/authoring.md). The
-[Hello web example](examples/tools/hello-web/) needs no frontend build.
+[Hello web example](examples/tools/hello-web/) needs no frontend build, and
+[Hello backend](examples/tools/hello-backend/) adds native code to a tool.
 
 From a terminal, invoke a plugin action with `vosux <dotted-plugin-id> <action> [json-args]`
 (or `vosu x`); omitted arguments mean `{}`. Required and optional session actions
