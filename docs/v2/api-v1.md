@@ -265,6 +265,7 @@ Every API v1 error response is a JSON body:
 | 416 | `invalid_range` | malformed, multiple or unsatisfiable resource/tree-member byte range; includes `Content-Range: bytes */<size>` |
 | 413 | `payload_too_large` | job creation/poll/cancel body over the POST body limit, or a job-creation body within that limit whose CBOR re-encoding would exceed the plugin ABI's 1 MiB frame cap (`docs/v2/plugin-abi.md` §6.8) |
 | 429 | `too_many_jobs` / `too_many_downloads` | creating a job while 1024 jobs are still running; an artifact download beyond the lease bounds of [Job artifacts](#job-artifacts-af12) |
+| 431 | `invalid_request` | an `Origin` over 1 KiB or a `Referer` over 8 KiB |
 | 500 | `serialization_failed` | internal encode failure |
 | 502 | `provider_failed` | resource/tree provider failure, malformed reply, invalid indexed-member proof, or source open/read failure |
 | 504 | `provider_timed_out` | resource/tree resolution, listing, lookup or stream-read deadline elapsed |
@@ -797,8 +798,9 @@ which rejects every overlay-origin route including this one
 ([ADR 0016](../decisions/0016-separate-dashboard-origin.md)). Peer policy
 (`ALLOWED_IPS`), CORS (no `Authorization` in allowed headers, no cross-origin
 credentialed reads), and request limits (1 MiB POST bodies, 1 MiB WebSocket
-frames/messages) are the same settings 1.x already enforces for the overlay
-listener; API v1 adds no new listener-level knob beyond
+frames/messages, 1 KiB `Origin`, 8 KiB `Referer`) are the same ones the
+overlay listener enforces for every route. The peer decision comes before
+either header is read; API v1 adds no new listener-level knob beyond
 `API_V1_SUBSCRIPTION_DEBOUNCE` above.
 
 M7 (A7.1) keeps this placement. The dashboard's browser code reads

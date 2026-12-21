@@ -3,6 +3,8 @@ use serde_json::Value;
 use vosu_proptest::bounded;
 #[path = "api_v1_tests.rs"]
 mod api_v1;
+#[path = "header_limit_tests.rs"]
+mod header_limits;
 #[path = "tools_tests.rs"]
 mod tools;
 

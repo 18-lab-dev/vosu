@@ -877,7 +877,7 @@ save coalescing remain in force. Renaming/deleting a pinned profile requires
 reloading the instance with a valid override; existing socket identities do not change.
 See [ADR 0014](docs/decisions/0014-overlay-settings-profiles.md).
 
-POST bodies are capped at 1 MiB. Generated reports escape machine, configuration, counter, and log data before inserting it into HTML.
+POST bodies are capped at 1 MiB, `Origin` at 1 KiB and `Referer` at 8 KiB; a longer header gets `431` once the peer has passed `ALLOWED_IPS`. Generated reports escape machine, configuration, counter, and log data before inserting it into HTML.
 
 Management POSTs require the existing trusted-peer policy, exact **dashboard-origin** browser provenance, and the per-start `X-Vosu-CSRF` token injected only into dashboard pages. `Origin` is authoritative; only when absent may a same-origin `Referer` authorize the action. Missing, opaque (`null`), malformed, or duplicate provenance is not mutation intent. Forwarded headers are not trusted. Rejected mutations return 403. The overlay listener rejects management mutations even from same-origin overlay scripts; scoped API-key settings/profile writes and overlay command-socket settings writes remain available.
 

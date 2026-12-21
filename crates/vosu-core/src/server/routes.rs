@@ -35,6 +35,10 @@ mod responses;
 use responses::*;
 
 pub const MAX_POST_BODY: usize = 1024 * 1024;
+/// A serialized origin is a scheme, a host name of at most 253 bytes and a port.
+pub const MAX_ORIGIN_BYTES: usize = 1024;
+/// A page URL. Browsers send only the origin of a page whose URL is over 4 KiB.
+pub const MAX_REFERER_BYTES: usize = 8 * 1024;
 /// Core replaces the first occurrence in a dashboard page shell with the
 /// page-context script (A7.1, `docs/v2/plugin-abi.md` §7.5).
 pub const PAGE_CONTEXT_MARKER: &str = "<!--vosu-context-->";
@@ -347,7 +351,7 @@ async fn dispatch_inner(
     let dev_origin = (api_v1 || session_exchange || tool_surface)
         .then(|| tool_cors::development_origin(listener, &request))
         .flatten();
-    if !admission::allowed(
+    match admission::admit(
         providers,
         &request,
         peer,
@@ -356,25 +360,36 @@ async fn dispatch_inner(
         local_ip,
         dev_origin.is_some(),
     ) {
-        if session_exchange || tool_surface {
-            return tool_cors::exchange_response(
-                (StatusCode::FORBIDDEN, "Not Found").into_response(),
-                None,
+        Ok(()) => {}
+        Err(admission::Refusal::HeaderTooLong) => {
+            let response = admission::header_too_long(api_v1);
+            return if session_exchange || tool_surface {
+                tool_cors::exchange_response(response, None)
+            } else {
+                cors(response)
+            };
+        }
+        Err(admission::Refusal::Forbidden) => {
+            if session_exchange || tool_surface {
+                return tool_cors::exchange_response(
+                    (StatusCode::FORBIDDEN, "Not Found").into_response(),
+                    None,
+                );
+            }
+            if api_v1 {
+                return cors(super::api_v1::error::error(
+                    StatusCode::FORBIDDEN,
+                    "forbidden",
+                    "Peer or Origin forbidden",
+                ));
+            }
+            return cors(
+                Response::builder()
+                    .status(StatusCode::FORBIDDEN)
+                    .body(Body::from("Not Found"))
+                    .unwrap(),
             );
         }
-        if api_v1 {
-            return cors(super::api_v1::error::error(
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                "Peer or Origin forbidden",
-            ));
-        }
-        return cors(
-            Response::builder()
-                .status(StatusCode::FORBIDDEN)
-                .body(Body::from("Not Found"))
-                .unwrap(),
-        );
     }
     let exchange_origin = if session_exchange && !dashboard {
         match tool_cors::exchange_origin(listener, &request, local_ip, dev_origin.as_ref()) {
