@@ -217,3 +217,44 @@ fn live_ruleset(mode: BeatmapRuleset) -> vosu_pp::Ruleset {
         BeatmapRuleset::Mania => vosu_pp::Ruleset::Mania,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::beatmap::ScoringMode;
+    use crate::progressive::{LiveProgressiveBeatmap, ProgressiveBeatmap as _};
+
+    /// osu!'s stars from its 2026.702.1 packages, on both paths a live map takes.
+    #[test]
+    fn live_maps_apply_hard_rock_and_easy_once() {
+        let content =
+            include_str!("../../../tools/oracle/inputs/osu-97e94bab/osu-diffcalc-test.osu");
+        for (acronym, stars, circle_size) in [
+            ("HR", 6.981_870_372_803_871, 5.2),
+            ("EZ", 6.094_886_541_611_604, 2.0),
+        ] {
+            let mods = [AppliedMod {
+                acronym: acronym.into(),
+                settings_json: None,
+            }];
+            let output = LiveBeatmapEngine
+                .calculate(EngineRequest {
+                    content,
+                    original_mode: BeatmapRuleset::Osu,
+                    effective_mode: BeatmapRuleset::Osu,
+                    mods: &mods,
+                    clock_rate: 1.0,
+                    scoring_mode: ScoringMode::Stable,
+                })
+                .unwrap();
+            assert!((output.difficulty.stars - stars).abs() < 1e-9, "{acronym}");
+            let shown = output.converted_difficulty.circle_size;
+            assert!((shown - circle_size).abs() < 1e-6, "{acronym}: {shown}");
+            let live = LiveProgressiveBeatmap::from_prepared(output.live_prepared.unwrap());
+            assert!(
+                (live.full_difficulty().stars - stars).abs() < 1e-9,
+                "{acronym}"
+            );
+        }
+    }
+}

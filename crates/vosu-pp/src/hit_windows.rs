@@ -138,7 +138,7 @@ fn map_windows(map: &ParsedBeatmap, speed: bool) -> Result<HitWindows, Error> {
     }
 
     let mut builder = map.state.playable.attributes();
-    builder.od(map.state.playable.od, true);
+    builder.od(map.state.values.od, true);
     let od = f64::from(builder.build().od());
     let rate = if mode == Ruleset::Mania && speed {
         clock_rate(map)
@@ -249,7 +249,7 @@ pub fn catch_spatial_window_for_map(map: &ParsedBeatmap) -> Option<CatchSpatialW
         return None;
     }
     let mut builder = map.state.playable.attributes();
-    builder.cs(map.state.playable.cs, true);
+    builder.cs(map.state.values.cs, true);
     let cs = builder.build().cs();
     let scale = ((1.0 - 0.7 * (f64::from(cs) - 5.0) / 5.0) as f32) / 2.0_f32;
     let half_width = 106.75_f32 * (scale * 2.0_f32).abs() * 0.8_f32 / 2.0_f32;

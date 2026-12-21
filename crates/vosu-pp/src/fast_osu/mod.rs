@@ -10,7 +10,6 @@ use rosu_map::section::{events::BreakPeriod, general::GameMode};
 use rosu_mods::{GameMod, GameModIntermode, GameModsLegacy};
 use rosu_pp::{
     Beatmap, Difficulty, GameMods,
-    model::beatmap::BeatmapAttributes,
     osu::{OsuDifficultyAttributes, OsuStrains},
 };
 
@@ -20,8 +19,7 @@ use objects::{
 use skills::{OsuSkillModFlags, OsuSkills};
 
 struct FastLegacyScoreSim {
-    hp_od_cs_modded: f64,
-    hp_od_cs_nomod: f64,
+    hp_od_cs: f64,
     breaks: Vec<BreakPeriod>,
     break_idx: usize,
     elapsed_curr_break: Option<i32>,
@@ -33,13 +31,13 @@ struct FastLegacyScoreSim {
 }
 
 impl FastLegacyScoreSim {
-    fn new(map: &Beatmap, map_attrs: &BeatmapAttributes) -> Self {
-        let nomod = map.attributes().build();
+    fn new(map: &Beatmap) -> Self {
+        // osu! applies no mods here.
+        let map_attrs = map.attributes().build();
         Self {
-            hp_od_cs_modded: f64::from(map_attrs.hp())
+            hp_od_cs: f64::from(map_attrs.hp())
                 + f64::from(map_attrs.od())
                 + f64::from(map_attrs.cs()),
-            hp_od_cs_nomod: f64::from(nomod.hp()) + f64::from(nomod.od()) + f64::from(nomod.cs()),
             breaks: map.breaks.clone(),
             break_idx: 0,
             elapsed_curr_break: None,
@@ -94,7 +92,7 @@ impl FastLegacyScoreSim {
     }
 
     #[inline]
-    fn score_multiplier(&self, obj_start_time: f64, nomod: bool) -> f64 {
+    fn score_multiplier(&self, obj_start_time: f64) -> f64 {
         let start_time = self
             .start_time
             .unwrap_or_else(|| round_time(obj_start_time));
@@ -106,17 +104,12 @@ impl FastLegacyScoreSim {
         } else {
             16.0
         };
-        let base = if nomod {
-            self.hp_od_cs_nomod
-        } else {
-            self.hp_od_cs_modded
-        };
-        f64::from(((base + object_to_drain_ratio) / 38.0 * 5.0).round_ties_even() as i32)
+        f64::from(((self.hp_od_cs + object_to_drain_ratio) / 38.0 * 5.0).round_ties_even() as i32)
     }
 
     #[inline]
     fn current_combo_score(&self, obj_start_time: f64) -> f64 {
-        let mult = self.score_multiplier(obj_start_time, true);
+        let mult = self.score_multiplier(obj_start_time);
         let combo_score = self.running_factor_sum * mult;
         i64::from(combo_score as i32) as f64
     }
@@ -239,7 +232,7 @@ impl OsuGradual {
             great_hit_window,
             map.hit_objects.len(),
         );
-        let score_sim = FastLegacyScoreSim::new(map, &map_attrs);
+        let score_sim = FastLegacyScoreSim::new(map);
 
         Self {
             idx: 0,
@@ -300,7 +293,7 @@ impl OsuGradual {
             self.attrs.maximum_legacy_combo_score =
                 self.score_sim.current_combo_score(last_meta.start_time);
             self.attrs.legacy_score_base_multiplier =
-                self.score_sim.score_multiplier(last_meta.start_time, false);
+                self.score_sim.score_multiplier(last_meta.start_time);
             self.attrs.nested_score_per_object = self.nested_score.calculate();
         }
 

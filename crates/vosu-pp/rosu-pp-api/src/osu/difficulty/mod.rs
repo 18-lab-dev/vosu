@@ -68,13 +68,7 @@ fn calculate_difficulty(difficulty: &Difficulty, map: &Beatmap) -> OsuDifficulty
     let score_attrs = simulator.simulate();
     attrs.maximum_legacy_combo_score = score_attrs.combo_score as f64;
 
-    let map_attrs = map.attributes().difficulty(difficulty).build();
-
-    attrs.legacy_score_base_multiplier = f64::from(OsuLegacyScoreSimulator::score_multiplier(
-        map,
-        &map_attrs,
-        passed_objects,
-    ));
+    attrs.legacy_score_base_multiplier = simulator.score_multiplier;
 
     let slider_nested_score_per_object =
         NestedScorePerObject::calculate(&osu_objects, passed_objects);

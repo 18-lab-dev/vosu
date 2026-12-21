@@ -91,7 +91,6 @@ ApproachRate:5
         .apply_mods(&mut osu, std::slice::from_ref(&difficulty_adjust))
         .unwrap();
 
-    assert_eq!(osu.debug_playable_map().od, 11.0);
     assert_eq!(
         hit_windows_for_map(&osu).unwrap(),
         HitWindows {
@@ -107,7 +106,6 @@ ApproachRate:5
     engine
         .apply_mods(&mut taiko, std::slice::from_ref(&difficulty_adjust))
         .unwrap();
-    assert_eq!(taiko.debug_playable_map().od, 11.0);
     assert_eq!(
         hit_windows_for_map(&taiko).unwrap(),
         HitWindows {
@@ -122,7 +120,6 @@ ApproachRate:5
     engine
         .apply_mods(&mut mania, std::slice::from_ref(&difficulty_adjust))
         .unwrap();
-    assert_eq!(mania.debug_playable_map().od, 11.0);
     assert_eq!(
         hit_windows_for_map(&mania).unwrap(),
         HitWindows {

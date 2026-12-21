@@ -60,7 +60,7 @@ pub(crate) fn difficulty_builder(
     map: &ParsedMapView<'_>,
     config: &DifficultyConfig,
 ) -> Result<(rosu_pp::Difficulty, Arc<Beatmap>), Error> {
-    let (mods, playable) = if config.mods.is_empty() {
+    let (mods, playable, values) = if config.mods.is_empty() {
         let mods = if matches!(map.game_mods, GameMods::Lazer(_)) {
             // Applied mods are already validated. Keep the canonical lazer variant.
             map.game_mods.clone()
@@ -71,7 +71,7 @@ pub(crate) fn difficulty_builder(
                 .filter(|game_mod| !crate::beatmap::is_consumed_mod(map.mode, &game_mod.acronym));
             GameMods::from(decode_mods(map.mode, typed_input)?)
         };
-        (mods, Arc::clone(map.playable))
+        (mods, Arc::clone(map.playable), map.values)
     } else {
         let resolved_config = crate::beatmap::resolve_random_seeds(&config.mods);
         let typed_input = map
@@ -80,8 +80,10 @@ pub(crate) fn difficulty_builder(
             .chain(&resolved_config)
             .filter(|game_mod| !crate::beatmap::is_consumed_mod(map.mode, &game_mod.acronym));
         let mods = GameMods::from(decode_mods(map.mode, typed_input)?);
-        let playable = crate::beatmap::apply_mods_to_map(map.playable, map.mode, &resolved_config);
-        (mods, playable)
+        let values = map.values.with_mods(map.mode, &resolved_config);
+        let playable =
+            crate::beatmap::apply_mods_to_map(map.playable, map.mode, values.cs, &resolved_config);
+        (mods, playable, values)
     };
     const MIN_CLOCK_RATE: f64 = 0.01;
     const MAX_CLOCK_RATE: f64 = 100.0;
@@ -95,10 +97,7 @@ pub(crate) fn difficulty_builder(
     let mut difficulty = rosu_pp::Difficulty::new()
         .mods(mods)
         .lazer(config.lazer.unwrap_or(true))
-        .ar(playable.ar, false)
-        .cs(playable.cs, false)
-        .hp(playable.hp, false)
-        .od(playable.od, false);
+        .adjusted_attributes(values.ar, values.cs, values.hp, values.od);
     if let Some(value) = config.clock_rate {
         difficulty = difficulty.clock_rate(value);
     }
@@ -127,6 +126,7 @@ pub(crate) fn difficulty_builder(
 pub(crate) struct ParsedMapView<'a> {
     pub mode: Ruleset,
     pub playable: &'a Arc<Beatmap>,
+    pub values: crate::beatmap::ModdedValues,
     pub mods: &'a [StructuredMod],
     pub game_mods: &'a GameMods,
 }

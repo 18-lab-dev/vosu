@@ -31,6 +31,11 @@ every map, compare that result with the fork's own one-pass
 `Difficulty::calculate`, which does not use source stepping, as well as single
 steps at every prefix.
 
+These tests give both engines the same input, so they cannot notice a wrong
+input. What the facade passes in, such as values changed by mods, is held to
+osu!'s own calculators in `crates/vosu-pp/tests/mod_vectors.rs` and to the fork
+applying the mods on its own.
+
 CI and the local gates run the calculator library tests in release on Linux and
 native Windows, including the engine, cache, and decoder tests:
 

@@ -128,8 +128,7 @@ impl OsuGradualDifficulty {
                 .expect("object index is bounded by osu object length");
             let score_attrs = self.score_simulator.simulate_next(h);
             self.attrs.maximum_legacy_combo_score = score_attrs.combo_score as f64;
-            self.attrs.legacy_score_base_multiplier =
-                self.score_simulator.score_multiplier(h, false);
+            self.attrs.legacy_score_base_multiplier = self.score_simulator.score_multiplier(h);
             self.attrs.nested_score_per_object = self.nested_score.calculate_next(h);
             Self::increment_combo(h, &mut self.attrs);
         }
@@ -224,7 +223,7 @@ fn new(difficulty: Difficulty, map: &Beatmap) -> OsuGradualDifficulty {
     skills.speed.enable_csharp_compat_projection();
     let diff_objects = extend_lifetime(diff_objects.into_boxed_slice());
 
-    let score_simulator = GradualLegacyScoreSimulator::new(map, map_attrs);
+    let score_simulator = GradualLegacyScoreSimulator::new(map);
     let nested_score = GradualNestedScorePerObject::default();
     let object_end_times = osu_objects.iter().map(OsuObject::end_time).collect();
 

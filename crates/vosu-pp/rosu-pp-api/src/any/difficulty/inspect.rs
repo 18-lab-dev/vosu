@@ -1,6 +1,9 @@
 use crate::{
     Difficulty,
-    model::{beatmap::BeatmapAttribute, mods::GameMods},
+    model::{
+        beatmap::{BeatmapAttribute, attributes::BeatmapDifficulty},
+        mods::GameMods,
+    },
 };
 
 /// [`Difficulty`] but all fields are public for inspection.
@@ -60,20 +63,17 @@ impl InspectDifficulty {
             difficulty = difficulty.clock_rate(clock_rate);
         }
 
-        macro_rules! set_attr {
-            ( $attr:ident ) => {
-                match $attr {
-                    BeatmapAttribute::None | BeatmapAttribute::Value(_) => {}
-                    BeatmapAttribute::Given(value) => difficulty = difficulty.$attr(value, false),
-                    BeatmapAttribute::Fixed(value) => difficulty = difficulty.$attr(value, true),
-                };
-            };
-        }
-
-        set_attr!(ar);
-        set_attr!(cs);
-        set_attr!(hp);
-        set_attr!(od);
+        // `Value` comes from a beatmap and is no override.
+        let given = |attr| match attr {
+            BeatmapAttribute::Value(_) => BeatmapAttribute::None,
+            attr => attr,
+        };
+        difficulty.map_difficulty = BeatmapDifficulty {
+            ar: given(ar),
+            cs: given(cs),
+            hp: given(hp),
+            od: given(od),
+        };
 
         if let Some(hardrock_offsets) = hardrock_offsets {
             difficulty = difficulty.hardrock_offsets(hardrock_offsets);

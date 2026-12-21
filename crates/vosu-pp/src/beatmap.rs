@@ -16,12 +16,37 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+/// AR, CS, OD and HP after the applied mods.
+///
+/// They are kept beside the maps, whose own values stay those of the file. A calculation gets
+/// them as already adjusted, so no mod can change a value twice, while osu!'s legacy score
+/// estimate still finds the unmodified ones in the map.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ModdedValues {
+    pub ar: f32,
+    pub cs: f32,
+    pub od: f32,
+    pub hp: f32,
+}
+
+impl From<&Beatmap> for ModdedValues {
+    fn from(map: &Beatmap) -> Self {
+        Self {
+            ar: map.ar,
+            cs: map.cs,
+            od: map.od,
+            hp: map.hp,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct BeatmapState {
     // Clones and gradual snapshots retain immutable graphs; mods replace playable.
     pub original: Arc<Beatmap>,
     pub base: Arc<Beatmap>,
     pub playable: Arc<Beatmap>,
+    pub values: ModdedValues,
     pub mode: Ruleset,
     pub mods: Vec<StructuredMod>,
     pub game_mods: GameMods,
@@ -230,6 +255,7 @@ impl LiveLazerEngine {
         Ok(ParsedBeatmap::from_state(BeatmapState {
             original: map.state.original.clone(),
             playable: Arc::clone(&base),
+            values: ModdedValues::from(base.as_ref()),
             base,
             mode,
             mods: Vec::new(),
@@ -244,7 +270,14 @@ impl LiveLazerEngine {
             .filter(|game_mod| !is_consumed_mod(map.state.mode, &game_mod.acronym));
         let typed = GameMods::from(crate::decode_mods(map.state.mode, typed_input)?);
 
-        map.state.playable = apply_mods_to_map(&map.state.base, map.state.mode, &resolved);
+        map.state.values =
+            ModdedValues::from(map.state.base.as_ref()).with_mods(map.state.mode, &resolved);
+        map.state.playable = apply_mods_to_map(
+            &map.state.base,
+            map.state.mode,
+            map.state.values.cs,
+            &resolved,
+        );
         map.state.mods = resolved;
         map.state.game_mods = typed;
         let mut shared = map.shared.write().unwrap_or_else(|p| p.into_inner());
@@ -258,16 +291,22 @@ impl LiveLazerEngine {
     }
 
     pub fn beatmap_difficulty(&self, map: &ParsedBeatmap) -> BeatmapDifficultyData {
+        let values = map.state.values;
         let mut builder = map.state.playable.attributes();
 
         if map.state.mode == Ruleset::Mania {
             builder.mods(map.state.game_mods.clone().into_core());
             builder
-                .ar(map.state.playable.ar, true)
+                .ar(values.ar, true)
                 .cs(map.state.base.cs, true)
-                .hp(map.state.playable.hp, true);
+                .hp(values.hp, true);
         } else {
-            builder.clock_rate(clock_rate_for_mods(&map.state.mods));
+            builder
+                .ar(values.ar.clamp(0.0, 10.0), false)
+                .cs(values.cs, false)
+                .od(values.od.clamp(0.0, 10.0), false)
+                .hp(values.hp, false)
+                .clock_rate(clock_rate_for_mods(&map.state.mods));
         }
 
         let attrs = builder.build().apply_clock_rate();
@@ -325,6 +364,7 @@ fn parsed(map: Beatmap) -> ParsedBeatmap {
     ParsedBeatmap::from_state(BeatmapState {
         original: Arc::clone(&original),
         base: Arc::clone(&original),
+        values: ModdedValues::from(original.as_ref()),
         playable: original,
         mode,
         mods: Vec::new(),
@@ -430,9 +470,70 @@ pub(crate) fn apply_taiko_od_mods(mut od: f32, mods: &[StructuredMod]) -> f32 {
     od
 }
 
+impl ModdedValues {
+    pub(crate) fn with_mods(mut self, mode: Ruleset, mods: &[StructuredMod]) -> Self {
+        for game_mod in mods {
+            let ac = game_mod.acronym.as_str();
+            if ac.eq_ignore_ascii_case("EZ") {
+                self.ar *= 0.5;
+                self.hp *= 0.5;
+                if mode != Ruleset::Mania {
+                    self.cs *= 0.5;
+                    self.od *= 0.5;
+                }
+            } else if ac.eq_ignore_ascii_case("HR") {
+                self.hp = (self.hp * 1.4).min(10.0);
+                if mode != Ruleset::Mania {
+                    self.od = (self.od * 1.4).min(10.0);
+                }
+                if matches!(mode, Ruleset::Osu | Ruleset::Catch) {
+                    self.cs = (self.cs * 1.3).min(10.0);
+                    self.ar = (self.ar * 1.4).min(10.0);
+                }
+            } else if ac.eq_ignore_ascii_case("DA") {
+                self.apply_difficulty_adjust(mode, game_mod);
+            }
+        }
+        self
+    }
+
+    fn apply_difficulty_adjust(&mut self, mode: Ruleset, game_mod: &StructuredMod) {
+        let extended = game_mod.boolean("extended_limits").unwrap_or(false);
+        let max = if extended { 11.0 } else { 10.0 };
+        let mania_od_max = if extended { 15.0 } else { 10.0 };
+        let clamp = |value: f64, min: f64, max: f64| value.clamp(min, max) as f32;
+
+        if matches!(mode, Ruleset::Osu | Ruleset::Catch) {
+            if let Some(value) = game_mod.number("approach_rate") {
+                let min = if extended && mode == Ruleset::Osu {
+                    -10.0
+                } else {
+                    0.0
+                };
+                self.ar = clamp(value, min, max);
+            }
+            if let Some(value) = game_mod.number("circle_size") {
+                self.cs = clamp(value, 0.0, max);
+            }
+        }
+        if let Some(value) = game_mod.number("overall_difficulty") {
+            let (min, max) = if extended && mode == Ruleset::Mania {
+                (-15.0, mania_od_max)
+            } else {
+                (0.0, max)
+            };
+            self.od = clamp(value, min, max);
+        }
+        if let Some(value) = game_mod.number("drain_rate") {
+            self.hp = clamp(value, 0.0, max);
+        }
+    }
+}
+
 pub(crate) fn apply_mods_to_map(
     base: &Arc<Beatmap>,
     mode: Ruleset,
+    cs: f32,
     mods: &[StructuredMod],
 ) -> Arc<Beatmap> {
     let mut playable = Arc::clone(base);
@@ -441,39 +542,11 @@ pub(crate) fn apply_mods_to_map(
             continue;
         };
         match &[a.to_ascii_uppercase(), b.to_ascii_uppercase()] {
-            b"EZ" => {
-                let map = Arc::make_mut(&mut playable);
-                map.ar *= 0.5;
-                if mode != Ruleset::Mania {
-                    map.cs *= 0.5;
-                }
-                map.hp *= 0.5;
-
-                if mode != Ruleset::Mania {
-                    map.od *= 0.5;
-                }
-            }
-            b"HR" => {
-                let map = Arc::make_mut(&mut playable);
-                map.hp = (map.hp * 1.4).min(10.0);
-                match mode {
-                    Ruleset::Osu | Ruleset::Catch => {
-                        map.od = (map.od * 1.4).min(10.0);
-                        map.cs = (map.cs * 1.3).min(10.0);
-                        map.ar = (map.ar * 1.4).min(10.0);
-                    }
-                    Ruleset::Taiko => {
-                        map.od = (map.od * 1.4).min(10.0);
-                        map.slider_multiplier *= 1.4 * 4.0 / 3.0;
-                    }
-                    Ruleset::Mania => {}
-                }
-            }
-            b"DA" => apply_difficulty_adjust(Arc::make_mut(&mut playable), mode, game_mod),
             acronym if acronym == b"RD" || (acronym == b"TP" && mode == Ruleset::Osu) => {
                 apply_random(
                     Arc::make_mut(&mut playable),
                     mode,
+                    cs,
                     game_mod.number("seed").unwrap_or(0.0) as i32,
                     game_mod.number("angle_sharpness").unwrap_or(7.0) as f32,
                 )
@@ -491,38 +564,6 @@ pub(crate) fn apply_mods_to_map(
         }
     }
     playable
-}
-
-fn apply_difficulty_adjust(map: &mut Beatmap, mode: Ruleset, game_mod: &StructuredMod) {
-    let extended = game_mod.boolean("extended_limits").unwrap_or(false);
-    let max = if extended { 11.0 } else { 10.0 };
-    let mania_od_max = if extended { 15.0 } else { 10.0 };
-    let clamp = |value: f64, min: f64, max: f64| value.clamp(min, max) as f32;
-
-    if matches!(mode, Ruleset::Osu | Ruleset::Catch) {
-        if let Some(value) = game_mod.number("approach_rate") {
-            let min = if extended && mode == Ruleset::Osu {
-                -10.0
-            } else {
-                0.0
-            };
-            map.ar = clamp(value, min, max);
-        }
-        if let Some(value) = game_mod.number("circle_size") {
-            map.cs = clamp(value, 0.0, max);
-        }
-    }
-    if let Some(value) = game_mod.number("overall_difficulty") {
-        let (min, max) = if extended && mode == Ruleset::Mania {
-            (-15.0, mania_od_max)
-        } else {
-            (0.0, max)
-        };
-        map.od = clamp(value, min, max);
-    }
-    if let Some(value) = game_mod.number("drain_rate") {
-        map.hp = clamp(value, 0.0, max);
-    }
 }
 
 fn apply_mirror_mania(map: &mut Beatmap) {
@@ -710,6 +751,7 @@ pub(crate) fn configured_difficulty(
     let view = ParsedMapView {
         mode: map.state.mode,
         playable: &map.state.playable,
+        values: map.state.values,
         mods: &map.state.mods,
         game_mods: &map.state.game_mods,
     };
@@ -785,6 +827,13 @@ SliderTickRate:1
             settings: BTreeMap::new(),
         };
         engine.apply_mods(&mut map, &[hr]).unwrap();
+        assert!(Arc::ptr_eq(&map.state.base, &map.state.playable));
+
+        let random = StructuredMod {
+            acronym: "RD".into(),
+            settings: BTreeMap::new(),
+        };
+        engine.apply_mods(&mut map, &[random]).unwrap();
         assert!(!Arc::ptr_eq(&map.state.base, &map.state.playable));
 
         engine.apply_mods(&mut map, &[]).unwrap();

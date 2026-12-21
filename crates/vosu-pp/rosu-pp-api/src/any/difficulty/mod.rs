@@ -145,6 +145,22 @@ impl Difficulty {
         }
     }
 
+    /// Override all attributes with values that already include the mods.
+    ///
+    /// Unlike with [`Difficulty::ar`] and its siblings, neither the mods nor
+    /// `DifficultyAdjust` change the values again. The clock rate still
+    /// applies.
+    pub const fn adjusted_attributes(mut self, ar: f32, cs: f32, hp: f32, od: f32) -> Self {
+        self.map_difficulty = BeatmapDifficulty {
+            ar: BeatmapAttribute::Adjusted(f32::clamp(ar, -20.0, 20.0)),
+            cs: BeatmapAttribute::Adjusted(f32::clamp(cs, -20.0, 20.0)),
+            hp: BeatmapAttribute::Adjusted(f32::clamp(hp, -20.0, 20.0)),
+            od: BeatmapAttribute::Adjusted(f32::clamp(od, -20.0, 20.0)),
+        };
+
+        self
+    }
+
     /// Override a beatmap's set AR.
     ///
     /// Only relevant for osu! and osu!catch.

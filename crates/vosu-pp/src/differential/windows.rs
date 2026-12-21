@@ -87,7 +87,7 @@ fn mania_windows_preserve_original_rounding_order_at_every_od_tenth() {
                         mods.extend(classic.then(|| acronym("CL")));
                         engine.apply_mods(&mut map, &mods).unwrap();
                         assert_eq!(map.classic_scoring(), classic);
-                        let playable = f64::from(map.state.playable.od);
+                        let playable = f64::from(map.state.values.od);
                         let label = format!(
                             "OD={tenth}/10, rate={rate}, mods={adjust:?}, classic={classic}, convert={convert}"
                         );
@@ -128,7 +128,7 @@ fn non_mania_map_windows_preserve_judgments_without_speed_adjustment() {
                     &[speed.clone(), hard_rock],
                 ] {
                     engine.apply_mods(&mut map, mods).unwrap();
-                    let od = f64::from(map.state.playable.od);
+                    let od = f64::from(map.state.values.od);
                     let window = |result| match mode {
                         Ruleset::Catch => Some(0.0),
                         _ => hit_window(mode, od, result).ok().flatten(),

@@ -12,7 +12,7 @@ pub struct OsuLegacyScoreSimulator<'a> {
     osu_objects: &'a [OsuObject],
     passed_objects: usize,
     inner: LegacyScoreSimulatorInner,
-    score_multiplier: f64,
+    pub score_multiplier: f64,
 }
 
 impl<'a> OsuLegacyScoreSimulator<'a> {
@@ -30,7 +30,7 @@ impl<'a> OsuLegacyScoreSimulator<'a> {
         }
     }
 
-    pub fn score_multiplier(
+    fn score_multiplier(
         map: &Beatmap,
         map_attrs: &BeatmapAttributes,
         passed_objects: usize,

@@ -117,6 +117,13 @@ All notable user-visible changes to vosu are documented here. Older sections are
 - Stars, pp and strain graphs now include every object on osu! and mania maps
   where a slider or long note ends after the last object. vosu left out the
   objects after it, which lowered the values by up to 0.4 stars on real maps.
+- Stars, pp and strain graphs with Hard Rock or Easy are right again in osu!,
+  taiko and catch. vosu applied the change in circle size, approach rate,
+  accuracy and slider speed twice, which put stars off by 15% on a typical
+  osu! map with Hard Rock. The displayed CS, AR, OD and HP were already right.
+- osu!stable: pp with misses or a broken combo no longer changes with Hard Rock,
+  Easy or Difficulty Adjust in a way osu! does not, because misses are now
+  estimated from the map's own values.
 - osu!stable tournament client: the first search for multiplayer chat no
   longer holds back the other tournament values.
 

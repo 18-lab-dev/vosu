@@ -608,3 +608,45 @@ fn mod_switch_keeps_existing_prefix_state_and_rebuilds_a_new_engine() {
             .compare_bits(&oracle.attributes().unwrap(), "mod switch rewind");
     }
 }
+
+/// The facade changes the map's values itself, while the fork changes them from the mods.
+/// Every other test here hands both engines the facade's values, so only this one and
+/// `tests/mod_vectors.rs` notice a mod that counts twice.
+#[test]
+fn facade_applies_each_mod_as_often_as_the_fork_does_on_its_own() {
+    let engine = LiveLazerEngine;
+    let source = engine.parse(REAL_MAPS[0]).unwrap();
+    let plain = |acronyms: &[&str]| -> Vec<StructuredMod> {
+        acronyms
+            .iter()
+            .map(|acronym| osu_mod(acronym, &[]))
+            .collect()
+    };
+    for fixture in REAL_MAPS {
+        let native = engine.parse(fixture).unwrap();
+        let mode = native.mode();
+        for mut map in [native, engine.convert(&source, mode).unwrap()] {
+            let unmodified = map.state.base.clone();
+            for mods in [
+                &["HR"][..],
+                &["EZ"],
+                &["HR", "DT"],
+                &["EZ", "HT"],
+                &["HR", "FL"],
+                &["HD", "HR"],
+            ] {
+                let mods = plain(mods);
+                engine.apply_mods(&mut map, &mods).unwrap();
+                let own = Difficulty::new()
+                    .lazer(true)
+                    .mods(game_mods(mode, &mods).unwrap())
+                    .calculate(&unmodified);
+                let label = format!("{mode:?} {mods:?}");
+                engine
+                    .difficulty(&map, &DifficultyConfig::default())
+                    .unwrap()
+                    .compare_bits(&own, &label);
+            }
+        }
+    }
+}
