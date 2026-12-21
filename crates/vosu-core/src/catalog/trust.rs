@@ -7,7 +7,7 @@
 //! the daemon. Runtime callbacks run after policy publication, outside locks.
 use super::{
     approvals::{Approval, Artifact},
-    sources::{SourceGeneration, SourceRecord},
+    sources::{SourceGeneration, SourceIdentity, SourceRecord},
 };
 use serde::{Deserialize, Serialize};
 use vosu_plugin_api::manifest::Runtime;
@@ -67,14 +67,18 @@ pub struct CurrentPolicy<'a> {
 }
 impl CurrentPolicy<'_> {
     pub fn tier(&self, artifact: &Artifact) -> TrustTier {
-        if artifact.source.is_allowlisted() {
+        self.source_tier(&artifact.source)
+    }
+    /// The tier of everything from `source`: a tool has no [`Artifact`].
+    pub fn source_tier(&self, source: &SourceIdentity) -> TrustTier {
+        if source.is_allowlisted() {
             TrustTier::Official
-        } else if artifact.source.is_official_fixture() {
+        } else if source.is_official_fixture() {
             TrustTier::OfficialFixture
         } else if self
             .sources
             .iter()
-            .any(|source| source.identity == artifact.source && source.trusted)
+            .any(|record| record.identity == *source && record.trusted)
         {
             TrustTier::Trusted
         } else {
