@@ -298,8 +298,8 @@ exact origin: the exact catalog source, or `local`. All local packages share the
 origin `local`.
 
 Core records the origin before it first creates the data folder or delivers
-settings. The record survives uninstalling, and goes away when the user deletes
-the data.
+settings. The record survives uninstalling. It goes away when the user has
+deleted both the data and the backend's settings.
 
 A backend whose package has another origin does not start and receives nothing.
 Installing or replacing stops until the user chooses:
@@ -332,12 +332,15 @@ official plugin ids for official sources has no equivalent for tools.
 - While the backend is not running, the tool is `blocked` and says why. Status
   reads never compute a digest.
 - Durable data is `<data>/tool-data/<tool id>`. The backend receives it as
-  `data_dir`. Uninstalling keeps data and settings. Naming the tool in
-  the uninstall's [`remove_data`](catalog-v2.md#dependency-only-autoremove)
-  deletes its data folder, its backend settings and the owner record. This is
-  stricter than for a plugin, whose saved settings stay: a tool's may hold
-  secrets that would outlive their owner. Kept data is listed as leftover data
-  like a plugin's.
+  `data_dir`. Uninstalling keeps data and settings.
+- Data and settings are [two separate deletion choices](catalog-v2.md#dependency-only-autoremove),
+  as for every package, because settings can hold secrets. For a tool,
+  `remove_data` deletes the data folder. `remove_settings` deletes **both**
+  settings stores, the page's and the backend's. Kept data and settings are
+  listed as leftovers, like a plugin's.
+- The owner record goes away only when neither data nor backend settings are
+  left. Deleting one and keeping the other keeps the owner, so another origin
+  still cannot get what remains.
 - The package is one directory. Replacing it stops the backend first, even when
   the backend's digest is unchanged.
 
