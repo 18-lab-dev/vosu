@@ -13,6 +13,7 @@ use vosu_plugin_api::{PluginManifest, vosu_status};
 
 use crate::identity::PluginInstanceId;
 use crate::plugin::approval::{FolderCapabilities, Provenance};
+use crate::plugin::backend::BackendPackage;
 use crate::plugin::error::HostError;
 use crate::plugin::host_services::{self, PluginHostHandler};
 
@@ -21,13 +22,16 @@ use crate::plugin::host_services::{self, PluginHostHandler};
 /// exact `manifest.toml` bytes it was validated from (the approval binding,
 /// catalog-v2.md A5.5). Core never maps the library; the child loads it
 /// with `descriptor::load_library` after its platform boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProcessPackage {
     root: PathBuf,
     library: PathBuf,
     manifest_sha256: [u8; 32],
     installed: Option<Provenance>,
     folder_capabilities: Option<Arc<FolderCapabilities>>,
+    /// Set for a tool's private backend, whose root is a folder inside the
+    /// tool package.
+    backend: Option<Arc<BackendPackage>>,
 }
 
 impl ProcessPackage {
@@ -47,7 +51,25 @@ impl ProcessPackage {
             manifest_sha256,
             installed,
             folder_capabilities,
+            backend: None,
         }
+    }
+
+    pub(crate) fn attach_backend(&mut self, backend: BackendPackage) {
+        self.backend = Some(Arc::new(backend));
+    }
+
+    /// What every start of a tool's private backend is checked against;
+    /// `None` for a plugin.
+    pub fn backend(&self) -> Option<&BackendPackage> {
+        self.backend.as_deref()
+    }
+
+    /// The canonical package folder: [`Self::root`] for a plugin, the whole
+    /// tool package for a backend. Folder grants name this one.
+    pub fn folder(&self) -> &Path {
+        self.backend()
+            .map_or(self.root.as_path(), BackendPackage::folder)
     }
 
     pub(crate) fn installed_provenance(&self) -> Option<&Provenance> {
@@ -58,17 +80,26 @@ impl ProcessPackage {
         self.folder_capabilities.as_deref()
     }
 
-    pub(crate) fn rebase(&mut self, root: PathBuf) -> Result<(), HostError> {
-        let relative = self
-            .library
-            .strip_prefix(&self.root)
-            .map_err(|error| HostError::State(error.to_string()))?;
-        self.library = root.join(relative);
+    /// Moves the whole package to `folder`, after its directory was renamed.
+    pub(crate) fn rebase(&mut self, folder: PathBuf) -> Result<(), HostError> {
+        let outside = |error: std::path::StripPrefixError| HostError::State(error.to_string());
+        let library = self.library.strip_prefix(&self.root).map_err(outside)?;
+        let root = match &mut self.backend {
+            Some(backend) => {
+                let inside = self.root.strip_prefix(backend.folder()).map_err(outside)?;
+                let root = folder.join(inside);
+                Arc::make_mut(backend).rebase(folder);
+                root
+            }
+            None => folder,
+        };
+        self.library = root.join(library);
         self.root = root;
         Ok(())
     }
 
-    /// The canonical package directory.
+    /// The canonical folder every manifest path is relative to: the package
+    /// directory, or a tool's backend root.
     pub fn root(&self) -> &Path {
         &self.root
     }

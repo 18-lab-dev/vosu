@@ -23,6 +23,10 @@ use super::backend::LoadedBackend;
 use super::error::HostError;
 use super::execution::{Execution, LocalCode, PackageOrigin, ProcessPackage, descriptor};
 
+mod backend;
+
+pub use backend::{BackendSource, load_backend};
+
 /// One bundled plugin entry the root crate's explicit `BUNDLED` array lists
 /// (D13): its embedded manifest text (never carrying `[targets.*]`, §8) and
 /// the plain vtable-builder function `export_plugin!(bundled T)` generates.
@@ -135,7 +139,7 @@ impl LoadedPlugin {
 
 /// The running host's target triple, matching `[targets.<triple>]` keys
 /// (§8). Only the two released targets exist today.
-fn current_target_triple() -> &'static str {
+pub(super) fn current_target_triple() -> &'static str {
     if cfg!(all(target_arch = "x86_64", target_os = "windows")) {
         "x86_64-pc-windows-msvc"
     } else {

@@ -25,6 +25,7 @@
 //! Fail closed: a corrupt or unrecoverable source or installed store is never
 //! rewritten. The affected feature is disabled and reported by
 //! [`CatalogRuntime::status`]; the daemon keeps running.
+mod backends;
 mod policy;
 #[cfg(test)]
 mod tests;
@@ -637,6 +638,13 @@ impl CatalogRuntime {
 }
 
 impl InstalledApprovals for CatalogRuntime {
+    fn backend(
+        &self,
+        tool_id: &str,
+    ) -> Result<crate::plugin::backend::RecordedBackend, StartupFailure> {
+        self.recorded_backend(tool_id)
+    }
+
     fn check(
         &self,
         id: &str,

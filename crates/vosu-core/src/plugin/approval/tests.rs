@@ -318,8 +318,8 @@ impl ConsoleSink for SilentConsole {
 
 /// Records the digest each approved launch received, then launches through
 /// a recording launcher that spawns nothing.
-struct Approved {
-    inner: Arc<RecordingLauncher>,
+pub(super) struct Approved {
+    pub(super) inner: Arc<RecordingLauncher>,
     digests: Mutex<Vec<[u8; 32]>>,
 }
 
@@ -337,32 +337,12 @@ impl ApprovedLaunch for Arc<Approved> {
     }
 }
 
-fn wait_phase(host: &PluginHost, id: PluginInstanceId, accept: impl Fn(&ProcessPhase) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let phase = host.process_status(id).unwrap().phase;
-        if accept(&phase) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "stuck in {phase:?}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-fn failure_code(host: &PluginHost, id: PluginInstanceId) -> String {
-    match host.process_status(id).unwrap().last_failure {
-        Some(FailureReason::Startup(failure)) => {
-            assert_eq!(failure.stage, StartupStage::Approval);
-            failure.code
-        }
-        other => panic!("expected an approval failure, got {other:?}"),
-    }
-}
-
-#[test]
-fn every_load_and_restart_passes_the_gate_with_the_approved_digest() {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let _enter = runtime.enter();
+/// A host whose process launches pass the gate over `store`, then reach a
+/// recording launcher. The folder holds its log files.
+pub(super) fn gated_host(
+    runtime: &tokio::runtime::Runtime,
+    store: &Arc<ApprovalStore>,
+) -> (tempfile::TempDir, Arc<PluginHost>, Arc<Approved>) {
     let logs = tempfile::tempdir().unwrap();
     let logger = Logger::new(
         logs.path(),
@@ -379,17 +359,51 @@ fn every_load_and_restart_passes_the_gate_with_the_approved_digest() {
         Arc::new(PluginSettingsService::new(Arc::new(DummyStorage))),
         runtime.handle().clone(),
     );
-    let config = tempfile::tempdir().unwrap();
-    let store = Arc::new(ApprovalStore::open(config.path()));
     let approved = Arc::new(Approved {
         inner: RecordingLauncher::new(LaunchBehavior::Ready),
         digests: Mutex::new(Vec::new()),
     });
     host.install_process_launcher(Arc::new(ApprovalGate::new(
-        Arc::clone(&store),
+        Arc::clone(store),
         Arc::clone(&approved),
     )))
     .unwrap();
+    (logs, host, approved)
+}
+
+pub(super) fn wait_phase(
+    host: &PluginHost,
+    id: PluginInstanceId,
+    accept: impl Fn(&ProcessPhase) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let phase = host.process_status(id).unwrap().phase;
+        if accept(&phase) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "stuck in {phase:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub(super) fn failure_code(host: &PluginHost, id: PluginInstanceId) -> String {
+    match host.process_status(id).unwrap().last_failure {
+        Some(FailureReason::Startup(failure)) => {
+            assert_eq!(failure.stage, StartupStage::Approval);
+            failure.code
+        }
+        other => panic!("expected an approval failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn every_load_and_restart_passes_the_gate_with_the_approved_digest() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _enter = runtime.enter();
+    let config = tempfile::tempdir().unwrap();
+    let store = Arc::new(ApprovalStore::open(config.path()));
+    let (_logs, host, approved) = gated_host(&runtime, &store);
     let package_dir = tempfile::tempdir().unwrap();
     let plugin = package(package_dir.path(), "test.u0.gate");
     let id = PluginInstanceId::new(7);

@@ -25,7 +25,11 @@ use vosu_plugin_api::memory::{ProcessBitness, ProcessMemory};
 use super::host::read_plans;
 
 #[cfg(any(test, feature = "test-harness"))]
+mod backend;
+#[cfg(any(test, feature = "test-harness"))]
 mod process;
+#[cfg(any(test, feature = "test-harness"))]
+pub use backend::write_backend_package;
 #[cfg(any(test, feature = "test-harness"))]
 pub use process::{
     LaunchBehavior, LaunchRecord, RecordedFrame, RecordingEndpoint, RecordingLauncher,

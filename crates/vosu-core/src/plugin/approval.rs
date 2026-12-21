@@ -11,6 +11,10 @@
 //! folder the launcher passes the freshly checked library digest to the child,
 //! which verifies the object it opens before running any code.
 
+mod backends;
+
+pub use backends::{BACKEND_CHANGED, BACKEND_UNVERIFIED};
+
 use std::fmt;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -20,7 +24,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use vosu_plugin_api::{Capability, PluginManifest};
 use vosu_sys::platform::{atomic_replace, read_published};
 
-use super::backend::{BackendApproval, BackendOrigin};
+use super::backend::{BackendApproval, BackendOrigin, RecordedBackend};
 use super::error::HostError;
 use super::execution::{ProcessEndpoint, ProcessLaunch, ProcessLauncher, ProcessPackage};
 use super::process::control::{StartupFailure, StartupStage};
@@ -109,7 +113,7 @@ impl Provenance {
             .installed_provenance()
             .cloned()
             .unwrap_or_else(|| Self::Development {
-                path: package.root().to_owned(),
+                path: package.folder().to_owned(),
             })
     }
 }
@@ -234,9 +238,20 @@ struct FolderGrant {
 
 impl FolderGrant {
     fn matches(&self, id: &str, provenance: &Provenance) -> bool {
-        self.runtime == ApprovedRuntime::Process
-            && self.id == id
-            && matches!(provenance, Provenance::Development { path } if *path == self.path)
+        matches!(provenance, Provenance::Development { path } if self.is_for(id, path))
+    }
+
+    fn is_for(&self, id: &str, folder: &Path) -> bool {
+        self.runtime == ApprovedRuntime::Process && self.id == id && self.path == folder
+    }
+
+    /// Whether `package` still asks for no more than was granted, from the
+    /// same real folder.
+    fn covers(&self, package: &ProcessPackage) -> bool {
+        package
+            .folder_capabilities()
+            .is_some_and(|requested| self.capabilities.allows(requested))
+            && folder_is_current(package)
     }
 }
 
@@ -252,6 +267,7 @@ struct Records {
 #[derive(Debug, Default)]
 pub(crate) struct RevokedApprovals {
     approvals: Vec<ApprovalRecord>,
+    backends: Vec<BackendApproval>,
     folders: Vec<FolderGrant>,
 }
 
@@ -273,6 +289,10 @@ pub(crate) trait InstalledApprovals: Send + Sync {
         provenance: &Provenance,
         digests: Digests,
     ) -> Result<(), StartupFailure>;
+
+    /// The current record of `tool_id`'s committed backend. An error refuses
+    /// the start.
+    fn backend(&self, tool_id: &str) -> Result<RecordedBackend, StartupFailure>;
 }
 
 pub(crate) fn approval_failure(code: &str, message: impl Into<String>) -> StartupFailure {
@@ -321,12 +341,31 @@ impl ApprovalStore {
         );
     }
 
+    fn installed_authority(&self) -> Result<Arc<dyn InstalledApprovals>, StartupFailure> {
+        self.installed
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or_else(|| {
+                approval_failure(
+                    "approvals_unreadable",
+                    "catalog approval authority is unavailable",
+                )
+            })
+    }
+
+    /// Plugins only: these digests do not cover a tool backend's files.
     pub(crate) fn check_digests(
         &self,
         id: &str,
         package: &ProcessPackage,
         digests: Digests,
     ) -> Result<(), StartupFailure> {
+        if package.backend().is_some() {
+            return Err(approval_failure(
+                "approval_required",
+                "a plugin approval cannot start a tool's backend",
+            ));
+        }
         if digests.manifest_sha256.0 != *package.manifest_sha256() {
             return Err(approval_failure(
                 "approval_changed",
@@ -334,17 +373,7 @@ impl ApprovalStore {
             ));
         }
         if let Some(provenance) = package.installed_provenance() {
-            return self
-                .installed
-                .get()
-                .and_then(std::sync::Weak::upgrade)
-                .ok_or_else(|| {
-                    approval_failure(
-                        "approvals_unreadable",
-                        "catalog approval authority is unavailable",
-                    )
-                })?
-                .check(id, provenance, digests);
+            return self.installed_authority()?.check(id, provenance, digests);
         }
         let provenance = Provenance::of(package);
         let records = self.lock();
@@ -356,11 +385,7 @@ impl ApprovalStore {
             .iter()
             .find(|grant| grant.matches(id, &provenance))
         {
-            if package
-                .folder_capabilities()
-                .is_some_and(|requested| grant.capabilities.allows(requested))
-                && folder_is_current(package)
-            {
+            if grant.covers(package) {
                 return Ok(());
             }
             "the trusted folder or its requested capabilities changed; review it again"
@@ -445,10 +470,14 @@ impl ApprovalStore {
             ));
         };
         self.update(|next| {
-            next.remove(id, &Provenance::of(package));
+            if package.backend().is_some() {
+                next.remove_backend(id);
+            } else {
+                next.remove(id, &Provenance::of(package));
+            }
             next.folders.push(FolderGrant {
                 id: id.to_owned(),
-                path: package.root().to_owned(),
+                path: package.folder().to_owned(),
                 runtime: ApprovedRuntime::Process,
                 capabilities: capabilities.clone(),
             });
@@ -472,12 +501,17 @@ impl ApprovalStore {
             });
             next.approvals = kept;
             revoked.approvals = gone;
+            let (gone, kept) = std::mem::take(&mut next.backends).into_iter().partition(
+                |record| matches!(&record.origin, BackendOrigin::Local { path: stored } if stored == path),
+            );
+            next.backends = kept;
+            revoked.backends = gone;
             let (gone, kept) = std::mem::take(&mut next.folders)
                 .into_iter()
                 .partition(|grant| grant.path == path);
             next.folders = kept;
             revoked.folders = gone;
-            !revoked.approvals.is_empty() || !revoked.folders.is_empty()
+            !revoked.is_empty()
         })?;
         Ok(revoked)
     }
@@ -485,7 +519,7 @@ impl ApprovalStore {
     /// Puts back what [`Self::revoke_package_directory`] removed, when the
     /// package it guarded is restored after a failed replacement.
     pub(crate) fn restore_revoked(&self, revoked: RevokedApprovals) -> io::Result<()> {
-        if revoked.approvals.is_empty() && revoked.folders.is_empty() {
+        if revoked.is_empty() {
             return Ok(());
         }
         self.update(|next| {
@@ -503,7 +537,10 @@ impl ApprovalStore {
                     .iter()
                     .any(|old| old.id == grant.id && old.path == grant.path)
             });
+            next.backends
+                .retain(|record| !revoked.backends.iter().any(|old| old.id == record.id));
             next.approvals.extend(revoked.approvals);
+            next.backends.extend(revoked.backends);
             next.folders.extend(revoked.folders);
             true
         })
@@ -532,9 +569,18 @@ impl ApprovalStore {
         id: &str,
         package: &ProcessPackage,
     ) -> Result<Sha256Digest, StartupFailure> {
+        if let Some(backend) = package.backend() {
+            return self.check_backend(package, backend);
+        }
         let digests = Digests::of(package)?;
         self.check_digests(id, package, digests)?;
         Ok(digests.library_sha256)
+    }
+}
+
+impl RevokedApprovals {
+    fn is_empty(&self) -> bool {
+        self.approvals.is_empty() && self.backends.is_empty() && self.folders.is_empty()
     }
 }
 
@@ -590,9 +636,7 @@ fn read(path: &Path) -> io::Result<Records> {
         }
     }
     for (index, record) in records.backends.iter().enumerate() {
-        // The catalog's own records hold every other origin.
-        let local = matches!(&record.origin, BackendOrigin::Local { path } if path.is_absolute());
-        if !local
+        if !backends::is_local(record)
             || records.backends[..index]
                 .iter()
                 .any(|earlier| earlier.id == record.id)
@@ -693,7 +737,9 @@ impl<L: ApprovedLaunch> ProcessLauncher for ApprovalGate<L> {
             Ok(approved) => self.launcher.launch_approved(launch, approved.0),
             Err(failure) => {
                 // One WARN per load attempt (A5.5 "Noninteractive starts").
-                if failure.stage == StartupStage::Approval {
+                if let Some(backend) = launch.package.backend() {
+                    tracing::warn!(tool = %backend.tool_id(), %failure, "tool backend did not start");
+                } else if failure.stage == StartupStage::Approval {
                     tracing::warn!(
                         plugin = %launch.manifest.id,
                         %failure,

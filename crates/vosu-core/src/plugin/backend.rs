@@ -2,12 +2,13 @@
 //! "Frozen host shapes"): what an approval binds, and what a loaded package
 //! carries so that core can keep its actions private.
 //!
-//! Nothing constructs a loaded backend yet, and every path that reads a
-//! package or catalog still refuses one.
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+//! [`load_backend`](super::load_backend) constructs a loaded backend; every
+//! path that discovers a package or reads a catalog still refuses one.
+use std::path::{Path, PathBuf};
+use std::{collections::BTreeSet, sync::Arc};
 
 use serde::{Deserialize, Serialize};
-use vosu_plugin_api::manifest::BackendDigest;
+use vosu_plugin_api::manifest::{BackendDigest, BackendDigestError, BackendManifest};
 
 use super::approval::{ApprovedRuntime, Sha256Digest};
 use crate::identity::ToolPackageIdentity;
@@ -77,6 +78,92 @@ pub struct LoadedBackend {
     pub owner: ToolPackageIdentity,
     /// Full ids of the actions that page may call (`BackendHost::page_actions`).
     pub page_actions: Arc<BTreeSet<String>>,
+}
+
+/// What the check before every start needs: which files to digest again, and
+/// what they were when the package was loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackendPackage {
+    folder: PathBuf,
+    tool_id: String,
+    manifest: BackendManifest,
+    origin: BackendOrigin,
+    loaded: BackendDigests,
+}
+
+impl BackendPackage {
+    /// Digests the backend in the canonical tool package `folder`.
+    pub(super) fn new(
+        folder: PathBuf,
+        tool_id: String,
+        manifest: BackendManifest,
+        origin: BackendOrigin,
+    ) -> Result<Self, BackendDigestError> {
+        let loaded = digest(&manifest, &folder, &tool_id)?;
+        Ok(Self {
+            folder,
+            tool_id,
+            manifest,
+            origin,
+            loaded,
+        })
+    }
+
+    /// The canonical tool package folder, not the backend root inside it.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn tool_id(&self) -> &str {
+        &self.tool_id
+    }
+
+    pub fn origin(&self) -> &BackendOrigin {
+        &self.origin
+    }
+
+    /// The digests taken when the package was loaded. Reads no file.
+    pub fn digests(&self) -> BackendDigests {
+        self.loaded
+    }
+
+    pub fn linux_user_namespaces(&self) -> bool {
+        self.manifest.linux_user_namespaces()
+    }
+
+    /// Hashes every backend file as it is now.
+    pub(super) fn digest_now(&self) -> Result<BackendDigests, BackendDigestError> {
+        digest(&self.manifest, &self.folder, &self.tool_id)
+    }
+
+    pub(super) fn rebase(&mut self, folder: PathBuf) {
+        if let BackendOrigin::Local { path } = &mut self.origin {
+            path.clone_from(&folder);
+        }
+        self.folder = folder;
+    }
+}
+
+fn digest(
+    manifest: &BackendManifest,
+    folder: &Path,
+    tool_id: &str,
+) -> Result<BackendDigests, BackendDigestError> {
+    manifest
+        .digest(folder, tool_id, super::registry::current_target_triple())
+        .map(BackendDigests::from)
+}
+
+/// What the catalog knows about one committed backend. The approval gate
+/// decides from it; the catalog only reports.
+#[derive(Debug, Clone)]
+pub(crate) struct RecordedBackend {
+    pub origin: BackendOrigin,
+    /// As verified at install.
+    pub digests: BackendDigests,
+    pub approval: Option<BackendApproval>,
+    /// Whether current source policy trusts the source, official ones included.
+    pub trusted: bool,
 }
 
 #[cfg(test)]

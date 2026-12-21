@@ -23,6 +23,7 @@ use std::{path::Path, sync::Mutex, time::Duration};
 use vosu_plugin_api::manifest::Runtime;
 
 mod backends;
+mod revocation;
 
 const USER: &str = "alice/plugins";
 

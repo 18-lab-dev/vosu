@@ -57,7 +57,7 @@ pub fn write_development_package(
 }
 
 /// Scratch fixture output in a caller-owned directory, not user state.
-fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     std::fs::OpenOptions::new()
         .write(true)
