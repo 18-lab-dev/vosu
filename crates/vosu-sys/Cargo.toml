@@ -23,14 +23,14 @@ chrono = "0.4.44"
 memchr = "=2.8.3"
 semver = "=1.0.28"
 thiserror = "2.0.18"
-tokio = { version = "=1.52.3", features = ["fs", "process", "sync", "time"] }
+tokio = { version = "=1.53.4", features = ["fs", "process", "sync", "time"] }
 tracing = "=0.1.44"
 vosu-plugin-api = { path = "../vosu-plugin-api" }
 
 [dev-dependencies]
 parking_lot = "0.12.5"
 tempfile = "3.26.0"
-tokio = { version = "=1.52.3", features = ["rt"] }
+tokio = { version = "=1.53.4", features = ["rt"] }
 vosu-proptest = { path = "../vosu-proptest" }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
@@ -43,7 +43,7 @@ windows-sys = { version = "=0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "=0.2.186"
 libbpf-rs = { version = "=0.26.2", optional = true }
-tokio = { version = "=1.52.3", features = ["net"] }
+tokio = { version = "=1.53.4", features = ["net"] }
 
 [target.'cfg(target_os = "linux")'.build-dependencies]
 libbpf-cargo = { version = "=0.26.2", optional = true }

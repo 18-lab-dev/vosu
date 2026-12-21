@@ -45,7 +45,10 @@ impl FileWatcher {
         if wd < 0 {
             return Err(io::Error::last_os_error());
         }
-        let fd = AsyncFd::with_interest(fd, Interest::READABLE)?;
+        let fd = unsafe {
+            // SAFETY: OwnedFd always returns the same descriptor and keeps it open until AsyncFd drops it.
+            AsyncFd::register_with_interest(fd, Interest::READABLE)?
+        };
         Ok(Self { fd, target_name })
     }
 

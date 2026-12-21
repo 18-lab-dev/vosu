@@ -49,7 +49,7 @@ sha2 = "=0.11.0"
 subtle = "=2.6.1"
 tempfile = "3.26.0"
 thiserror = "2.0.18"
-tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util", "signal"] }
+tokio = { version = "=1.53.4", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util", "signal"] }
 tokio-util = { version = "0.7.18", features = ["io", "rt"] }
 toml = "=1.1.2"
 tracing = "=0.1.44"
@@ -78,7 +78,7 @@ wmi = "=0.18.4"
 proptest = "1.12"
 vosu-plugin-testkit = { path = "../vosu-plugin-testkit", features = ["test-harness"] }
 vosu-proptest = { path = "../vosu-proptest" }
-tokio = { version = "=1.52.3", features = ["test-util"] }
+tokio = { version = "=1.53.4", features = ["test-util"] }
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "stream", "json"] }
 tokio-tungstenite = "=0.29.0"
 # I0 package-download tests observe real request headers over the exact

@@ -13,7 +13,7 @@ workspace = true
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "json"] }
 serde_json = "=1.0.157"
 tempfile = "3.26.0"
-tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "=1.53.4", features = ["rt-multi-thread", "macros", "time"] }
 toml = "=1.1.2"
 vosu-proptest = { path = "../vosu-proptest" }
 

@@ -16,4 +16,4 @@ path = "src/lib.rs"
 proptest = "1.12"
 
 [dev-dependencies]
-tokio = { version = "=1.52.3", features = ["macros", "rt", "time", "test-util"] }
+tokio = { version = "=1.53.4", features = ["macros", "rt", "time", "test-util"] }

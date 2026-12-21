@@ -25,7 +25,7 @@ serde = { version = "=1.0.228", features = ["derive", "rc"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order", "raw_value"] }
 tempfile = "3.26.0"
 thiserror = "2.0.18"
-tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util"] }
+tokio = { version = "=1.53.4", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util"] }
 tokio-util = { version = "0.7.18", features = ["io", "rt"] }
 url = "2.5.9"
 vosu-plugin-api = { path = "../vosu-plugin-api" }

@@ -26,7 +26,7 @@ serde_json = { version = "=1.0.157", features = ["preserve_order", "raw_value"] 
 # Scratch download archives in the cache directory (never under the overlay root).
 tempfile = "3.26.0"
 thiserror = "2.0.18"
-tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "=1.53.4", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tokio-util = { version = "0.7.18", features = ["io", "rt"] }
 toml = "=1.1.2"
 tracing = "=0.1.44"
@@ -42,6 +42,6 @@ libc = "=0.2.186"
 
 [dev-dependencies]
 proptest = "1.12"
-tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "sync", "time", "test-util"] }
+tokio = { version = "=1.53.4", features = ["rt-multi-thread", "macros", "sync", "time", "test-util"] }
 vosu-proptest = { path = "../vosu-proptest" }
 zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }

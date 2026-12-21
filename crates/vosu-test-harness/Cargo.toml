@@ -20,7 +20,7 @@ parking_lot = "0.12.5"
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "json"] }
 serde_json = "=1.0.157"
 tempfile = "3.26.0"
-tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util"] }
+tokio = { version = "=1.53.4", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util"] }
 tokio-util = { version = "0.7.18", features = ["rt"] }
 tokio-tungstenite = "0.29.0"
 vosu = { path = "../..", features = ["test-harness"] }
