@@ -2,6 +2,12 @@
 
 All notable user-visible changes to vosu are documented here. Older sections are retained release history and use the product names and artifact names that were current at the time.
 
+## Unreleased
+
+### Performance
+
+- Maps with hundreds of thousands of timing points load in about a second instead of more than half a minute.
+
 ## 1.2.6 - 2026-11-24
 
 ### Updater

@@ -1,5 +1,14 @@
+use std::collections::HashSet;
+
 use super::syntax::*;
 use super::*;
+
+/// Records `time` and returns whether it is new. A set, because maps can carry hundreds of
+/// thousands of timing points.
+fn install_time(installed: &mut HashSet<u64>, time: f64) -> bool {
+    // Adding zero gives both zeros the same bits, as they compare equal.
+    installed.insert((time + 0.0).to_bits())
+}
 
 #[derive(Clone, Copy)]
 struct SourceTimingRow {
@@ -72,6 +81,7 @@ pub(super) fn source_slider_control_points(source: &str, object_time: f64) -> (f
     let rows = source_timing_rows(source);
     let mut timings: Vec<(f64, f64)> = Vec::new();
     let mut difficulties: Vec<(f64, f64)> = Vec::new();
+    let (mut timing_times, mut difficulty_times) = (HashSet::new(), HashSet::new());
     let mut index = 0;
     while index < rows.len() {
         let time = rows[index].time;
@@ -81,7 +91,7 @@ pub(super) fn source_slider_control_points(source: &str, object_time: f64) -> (f
         }
         let group = &rows[index..end];
         if let Some(row) = group.iter().find(|row| row.timing_change)
-            && !timings.iter().any(|(installed, _)| *installed == time)
+            && install_time(&mut timing_times, time)
         {
             timings.push((time, row.beat_length.unwrap().clamp(6.0, 60_000.0)));
         }
@@ -91,7 +101,7 @@ pub(super) fn source_slider_control_points(source: &str, object_time: f64) -> (f
             .find(|row| !row.timing_change)
             .or_else(|| group.iter().find(|row| row.timing_change));
         if let Some(row) = difficulty
-            && !difficulties.iter().any(|(installed, _)| *installed == time)
+            && install_time(&mut difficulty_times, time)
         {
             let velocity = row
                 .beat_length
@@ -149,6 +159,7 @@ pub(super) fn source_timing_data(source: &str) -> SourceTimingData {
         beat_lengths: Vec::new(),
         effects: Vec::new(),
     };
+    let (mut beat_length_times, mut effect_times) = (HashSet::new(), HashSet::new());
     let mut index = 0;
     while index < rows.len() {
         let time = rows[index].time;
@@ -158,21 +169,14 @@ pub(super) fn source_timing_data(source: &str) -> SourceTimingData {
         }
         let group = &rows[index..end];
         if let Some(row) = group.iter().find(|row| row.timing_change)
-            && !output
-                .beat_lengths
-                .iter()
-                .any(|installed| installed.start == time)
+            && install_time(&mut beat_length_times, time)
         {
             output.beat_lengths.push(BeatLengthPoint {
                 start: time,
                 beat_len: row.beat_length.unwrap(),
             });
         }
-        if !output
-            .effects
-            .iter()
-            .any(|(installed, _)| *installed == time)
-        {
+        if install_time(&mut effect_times, time) {
             let selected = group
                 .iter()
                 .rev()
