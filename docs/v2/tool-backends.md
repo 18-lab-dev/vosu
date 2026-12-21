@@ -135,9 +135,12 @@ for a native caller. It does not appear in the manifest or on the dashboard.
 
 ### Service workers
 
-The tool host must refuse every request that carries `Service-Worker: script`.
-Otherwise a removed tool's page could leave a worker behind that answers for
-the next tool with the same id, reads its launch code and uses its backend.
+A service worker outlives the tool that registered it. Without protection it
+could answer for the next tool with the same id, take its launch code and use
+its backend. vosu therefore keeps service workers away from tools and retires
+the ones already registered: see
+[service workers](../tools/protocol.md#service-workers) in the tool protocol,
+including the one case it does not cover.
 
 ### What this protects against
 
