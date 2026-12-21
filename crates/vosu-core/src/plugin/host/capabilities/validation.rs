@@ -1,6 +1,7 @@
 //! Owned snapshot of live provider identities, cached by topology generation.
 use std::sync::{Arc, atomic::Ordering};
 
+use crate::actions::private::in_private_namespace;
 use vosu_plugin_api::manifest::{
     Capability, HostSupport, NamespaceIndex, NamespaceRevision, PackageKind, PackageManifest,
     Registration, SchemaProvenance, ValidationContext, ValidationError,
@@ -142,23 +143,37 @@ impl ValidationSnapshot {
             registrations: &registrations,
             namespace_revisions: &revisions,
         };
-        let mut kept_optional_indices = Vec::new();
-        let mut has_absent_optional = false;
-        for (i, cap) in package.fields().optional.iter().enumerate() {
-            if is_absent_non_core_optional(cap, &index) {
-                has_absent_optional = true;
-            } else {
-                kept_optional_indices.push(i);
-            }
-        }
-        if !has_absent_optional {
+        let backend_optional = match package {
+            PackageManifest::Tool(tool) => tool.backend.as_ref().map(|backend| &backend.optional),
+            _ => None,
+        };
+        if !package
+            .fields()
+            .optional
+            .iter()
+            .chain(backend_optional.into_iter().flatten())
+            .any(|capability| is_absent_non_core_optional(capability, &index))
+        {
             return package.validate_context(&context);
         }
         let mut filtered = package.clone();
-        filter_optional_entries(&mut filtered, &kept_optional_indices);
+        let mut kept = Vec::new();
+        for (pointer, optional) in optional_lists(&mut filtered) {
+            let mut indices = Vec::with_capacity(optional.len());
+            let mut position = 0;
+            optional.retain(|capability| {
+                let present = !is_absent_non_core_optional(capability, &index);
+                if present {
+                    indices.push(position);
+                }
+                position += 1;
+                present
+            });
+            kept.push((pointer, indices));
+        }
         filtered
             .validate_context(&context)
-            .map_err(|error| remap_optional_pointer(error, &kept_optional_indices))
+            .map_err(|error| remap_optional_pointer(error, &kept))
     }
 }
 
@@ -180,26 +195,34 @@ fn is_absent_non_core_optional(cap: &Capability, index: &NamespaceIndex<'_>) -> 
     index.resolve(suffix).is_none()
 }
 
-fn filter_optional_entries(package: &mut PackageManifest, kept_indices: &[usize]) {
-    let optional = match package {
-        PackageManifest::Plugin(plugin) => &mut plugin.optional,
-        PackageManifest::Tool(tool) => &mut tool.shared.optional,
-        PackageManifest::Overlay(overlay) => &mut overlay.shared.optional,
+/// Every `optional` list of a package with its pointer prefix: a tool's page
+/// and its backend each have one.
+fn optional_lists(
+    package: &mut PackageManifest,
+) -> impl Iterator<Item = (&'static str, &mut Vec<Capability>)> {
+    let (own, backend) = match package {
+        PackageManifest::Plugin(plugin) => (&mut plugin.optional, None),
+        PackageManifest::Tool(tool) => (&mut tool.shared.optional, tool.backend.as_mut()),
+        PackageManifest::Overlay(overlay) => (&mut overlay.shared.optional, None),
     };
-    let retained: Vec<Capability> = kept_indices
-        .iter()
-        .map(|&index| optional[index].clone())
-        .collect();
-    *optional = retained;
+    std::iter::once(("/optional/", own))
+        .chain(backend.map(|backend| ("/backend/optional/", &mut backend.optional)))
 }
 
-fn remap_optional_pointer(mut error: ValidationError, kept_indices: &[usize]) -> ValidationError {
-    if let Some(rest) = error.pointer.strip_prefix("/optional/")
-        && let Some((idx_str, tail)) = rest.split_once('/')
-        && let Ok(filtered_idx) = idx_str.parse::<usize>()
-        && let Some(&original_idx) = kept_indices.get(filtered_idx)
-    {
-        error.pointer = format!("/optional/{original_idx}/{tail}");
+/// Restores the manifest's own index in an error about a filtered list.
+fn remap_optional_pointer(
+    mut error: ValidationError,
+    kept: &[(&'static str, Vec<usize>)],
+) -> ValidationError {
+    for (prefix, indices) in kept {
+        if let Some(rest) = error.pointer.strip_prefix(prefix)
+            && let Some((filtered, tail)) = rest.split_once('/')
+            && let Ok(filtered) = filtered.parse::<usize>()
+            && let Some(original) = indices.get(filtered)
+        {
+            error.pointer = format!("{prefix}{original}/{tail}");
+            break;
+        }
     }
     error
 }
@@ -255,6 +278,8 @@ impl super::PluginHost {
             .unwrap_or_else(|p| p.into_inner())
             .values()
             .filter_map(|slot| match slot {
+                // A tool's private backend provides nothing to any package.
+                super::InstanceSlot::Live(entry) if in_private_namespace(&entry.plugin_id) => None,
                 super::InstanceSlot::Live(entry) => Some(ProviderRegistration {
                     id: entry.plugin_id.clone(),
                     official: entry.publisher.official,
@@ -346,6 +371,19 @@ runtime = 'in-process'
         assert_eq!(snap1.providers.len(), 1);
         assert_eq!(snap1.providers[0].id, "test.validation.cache");
 
+        // Under a backend's identity the same live instance provides nothing.
+        let rename = |to: &str| {
+            let mut instances = host.instances.lock().unwrap();
+            let Some(super::super::super::InstanceSlot::Live(entry)) = instances.get_mut(&id)
+            else {
+                panic!("live instance");
+            };
+            entry.plugin_id = to.into();
+        };
+        rename("tool.cache");
+        assert!(host.build_validation_snapshot().providers.is_empty());
+        rename("test.validation.cache");
+
         host.teardown_instance(id).unwrap();
         let gen2 = host.validation_generation();
         assert!(gen2 > gen1);
@@ -407,6 +445,50 @@ version = '^1.0.0'
                 .unwrap(),
             HostSupport::Supported
         );
+    }
+
+    #[test]
+    fn a_backends_absent_optional_provider_is_ignored_and_its_other_errors_are_not() {
+        let app_version = semver::Version::parse("2.0.0-alpha.3").unwrap();
+        let validate = |capabilities: &str| {
+            let tool = PackageManifest::parse_with_backends(&format!(
+                r#"
+kind = 'tool'
+manifest_version = 1
+id = 'meter'
+name = 'Meter'
+version = '1.0.0'
+host = '>=2.0.0-alpha.3, <3.0.0'
+
+[ui]
+root = 'ui'
+
+[backend]
+root = 'backend'
+abi_version = 1
+
+[backend.targets.x86_64-unknown-linux-gnu]
+library = 'lib/libmeter.so'
+
+{capabilities}
+"#
+            ))
+            .unwrap();
+            ValidationSnapshot::default().validate(&tool, &app_version, "tools", false)
+        };
+        const ABSENT: &str =
+            "[[backend.optional]]\nid = 'action:test.absent.provider.run'\nversion = '^1.0.0'\n";
+        assert_eq!(validate(ABSENT).unwrap(), HostSupport::Supported);
+
+        let error = validate(&ABSENT.replace("optional", "requires")).unwrap_err();
+        assert_eq!(error.rule, "manifest.unknown-namespace");
+        assert_eq!(error.pointer, "/backend/requires/0/id");
+
+        // The pointer counts the entries of the manifest, not of the kept list.
+        let core = "[[backend.optional]]\nid = 'action:vosu.play.illegal'\nversion = '^1.0.0'\n";
+        let error = validate(&format!("{ABSENT}{core}")).unwrap_err();
+        assert_eq!(error.rule, "manifest.capability-owner");
+        assert_eq!(error.pointer, "/backend/optional/1/id");
     }
 
     #[test]
