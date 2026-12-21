@@ -29,13 +29,13 @@ fn backend(extra: &str) -> String {
         )
 }
 fn parsed(text: &str) -> ToolManifest {
-    match PackageManifest::parse_with_backends(text).unwrap() {
+    match PackageManifest::parse(text).unwrap() {
         PackageManifest::Tool(tool) => tool,
         other => panic!("{other:?}"),
     }
 }
 fn error(text: &str, rule: &str, pointer: &str) {
-    let error = PackageManifest::parse_with_backends(text).unwrap_err();
+    let error = PackageManifest::parse(text).unwrap_err();
     assert_eq!(
         (error.rule, error.pointer.as_str()),
         (rule, pointer),
@@ -95,9 +95,9 @@ fn digest(text: &str, root: &Path) -> [u8; 32] {
 }
 
 #[test]
-fn a_host_without_backends_refuses_the_tool_instead_of_serving_its_page() {
-    let error = PackageManifest::parse(&backend("")).unwrap_err();
-    assert_eq!(error.rule, "manifest.backend-unsupported");
+fn a_tool_has_a_backend_exactly_when_it_declares_one() {
+    let native = PackageManifest::parse(&backend("")).unwrap();
+    assert!(matches!(native, PackageManifest::Tool(t) if t.backend.is_some()));
     let web = PackageManifest::parse(&tool("")).unwrap();
     assert!(matches!(web, PackageManifest::Tool(t) if t.backend.is_none()));
 }
@@ -251,7 +251,7 @@ fn backend_requirements_resolve_against_the_same_registrations() {
         namespace_revisions: &[],
     };
     let check = |id: &str| {
-        PackageManifest::parse_with_backends(&backend(&format!(
+        PackageManifest::parse(&backend(&format!(
             "[[backend.optional]]\nid='action:{id}'\nversion='^1'\n"
         )))
         .unwrap()

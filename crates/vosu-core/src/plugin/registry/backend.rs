@@ -1,8 +1,7 @@
 //! Loads a tool's private backend (`docs/v2/tool-backends.md`) through the
 //! same package path as a process plugin, with the backend root as its folder.
 //!
-//! This is the one loader that accepts a tool with a `[backend]`. Discovery,
-//! imports and catalogs still refuse such a package before they get here.
+//! This is the one loader that accepts a tool with a `[backend]`.
 use std::path::Path;
 use std::sync::Arc;
 
@@ -45,7 +44,7 @@ pub fn load_backend(
 ) -> Result<LoadedPlugin, HostError> {
     let folder = folder.canonicalize()?;
     let text = files::read_file(&folder, "manifest.toml", MAX_MANIFEST_BYTES).map_err(invalid)?;
-    let package = PackageManifest::parse_with_backends(&text)?;
+    let package = PackageManifest::parse(&text)?;
     let (name, official, package_origin, origin) = match source {
         BackendSource::Local => (
             "development",

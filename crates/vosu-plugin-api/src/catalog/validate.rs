@@ -49,20 +49,7 @@ fn valid_sha256(value: &str) -> bool {
 
 impl Catalog {
     /// Parse strict wire shapes and intrinsic semantics; does not attest registration or assets.
-    /// Refuses tools with a backend, for the same reason as `PackageManifest::parse`.
     pub fn parse(text: &str) -> Result<Self, ValidationError> {
-        let catalog = Self::parse_with_backends(text)?;
-        match catalog.tools.iter().position(|t| t.backend.is_some()) {
-            Some(i) => Err(error(
-                "catalog.backend-unsupported",
-                format!("/tools/{i}/backend"),
-            )),
-            None => Ok(catalog),
-        }
-    }
-
-    /// The full format, including tools with a backend.
-    pub fn parse_with_backends(text: &str) -> Result<Self, ValidationError> {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(|_| error("catalog.shape", ""))?;
         // Check key presence as well as decoded values: null cannot disguise a forbidden field.

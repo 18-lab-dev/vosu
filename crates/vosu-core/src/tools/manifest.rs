@@ -103,8 +103,8 @@ pub(super) struct BackendNeeds {
 
 impl ToolPackage {
     pub fn parse(text: &str, version: &semver::Version) -> Result<Self, String> {
-        let package = crate::catalog::install::parse_package(text)
-            .map_err(|error| format_manifest_error(text, &error))?;
+        let package =
+            PackageManifest::parse(text).map_err(|error| format_manifest_error(text, &error))?;
         if package
             .host_support(version)
             .map_err(|error| error.to_string())?

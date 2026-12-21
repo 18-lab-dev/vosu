@@ -329,7 +329,7 @@ pub(crate) fn read_manifest(
         vosu_plugin_api::manifest::files::MAX_MANIFEST_BYTES,
     )
     .map_err(|_| mismatch())?;
-    let manifest = super::parse_package(&text).map_err(|_| mismatch())?;
+    let manifest = PackageManifest::parse(&text).map_err(|_| mismatch())?;
     let fields = manifest.fields();
     if manifest.kind() != record.package_kind()
         || fields.id != record.id

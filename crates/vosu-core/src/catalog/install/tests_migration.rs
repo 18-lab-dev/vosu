@@ -504,8 +504,7 @@ fn practice(fixture: &Fixture, version: &str, backend: bool) -> PinnedPlan {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, bytes).unwrap();
         }
-        let PackageManifest::Tool(tool) = PackageManifest::parse_with_backends(&manifest).unwrap()
-        else {
+        let PackageManifest::Tool(tool) = PackageManifest::parse(&manifest).unwrap() else {
             unreachable!()
         };
         let digest = tool.backend.unwrap();
@@ -521,7 +520,7 @@ fn practice(fixture: &Fixture, version: &str, backend: bool) -> PinnedPlan {
     entry["packages"] = json!({if backend { TARGET } else { "any" }: package});
     let catalog = json!({"catalog_version":2,"name":"S7","published":"now","tools":[entry]});
     plan(
-        &Catalog::parse_with_backends(&catalog.to_string()).unwrap(),
+        &Catalog::parse(&catalog.to_string()).unwrap(),
         &record(OFFICIAL, true),
         PackageKind::Tool,
         "practice-v2",

@@ -2,8 +2,7 @@
 //! "Frozen host shapes"): what an approval binds, and what a loaded package
 //! carries so that core can keep its actions private.
 //!
-//! [`load_backend`](super::load_backend) constructs a loaded backend; every
-//! path that discovers a package or reads a catalog still refuses one.
+//! [`load_backend`](super::load_backend) constructs a loaded backend.
 use std::path::{Path, PathBuf};
 use std::{collections::BTreeSet, sync::Arc};
 

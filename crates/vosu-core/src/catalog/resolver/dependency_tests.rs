@@ -126,7 +126,7 @@ id = "field:demo.library"
 version = "^1"
 "#;
     let vosu_plugin_api::manifest::PackageManifest::Tool(tool) =
-        vosu_plugin_api::manifest::PackageManifest::parse_with_backends(text).unwrap()
+        vosu_plugin_api::manifest::PackageManifest::parse(text).unwrap()
     else {
         panic!("not a tool");
     };

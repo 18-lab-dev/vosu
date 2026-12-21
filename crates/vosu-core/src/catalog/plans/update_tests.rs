@@ -98,7 +98,7 @@ impl Package {
             entry["packages"] = json!({"any": zip});
             "tools"
         };
-        let catalog = Catalog::parse_with_backends(
+        let catalog = Catalog::parse(
             &json!({"catalog_version": 2, "name": "Fixture",
                 "published": "2026-11-24T00:00:00Z", array: [entry]})
             .to_string(),
@@ -138,7 +138,7 @@ impl Package {
         if self.kind == Tool {
             text += "[ui]\nroot = \"ui\"\n";
         }
-        PackageManifest::parse_with_backends(&text).unwrap()
+        PackageManifest::parse(&text).unwrap()
     }
     fn installed_backend(self) -> Option<InstalledBackend> {
         let backend = self.backend?;

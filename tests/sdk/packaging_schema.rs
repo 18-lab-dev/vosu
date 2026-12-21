@@ -304,14 +304,14 @@ fn tool_backend_schema_parity() {
         "result_schema":"r.json","session":"none"});
     let schemas = (schema("manifest"), schema("catalog"));
     let manifest_ok = |value: &Value| {
-        let sdk = PackageManifest::parse_with_backends(&toml::to_string(value).unwrap()).is_ok();
+        let sdk = PackageManifest::parse(&toml::to_string(value).unwrap()).is_ok();
         assert_eq!(sdk, schemas.0.is_valid(value), "{value}");
         sdk
     };
     let catalog_ok = |entry: Value| {
         let mut value = catalog();
         value["tools"] = json!([entry]);
-        let sdk = Catalog::parse_with_backends(&value.to_string()).is_ok();
+        let sdk = Catalog::parse(&value.to_string()).is_ok();
         assert_eq!(sdk, schemas.1.is_valid(&value), "{value}");
         sdk
     };

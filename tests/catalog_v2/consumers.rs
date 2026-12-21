@@ -66,9 +66,9 @@ async fn tool_corpus_uses_real_discovery_and_dashboard() {
     }).await.expect("bounded tool corpus");
 }
 
-/// The parser vosu ships still refuses a tool with a native backend.
+/// A tool whose native backend cannot run is listed, but never opened.
 #[tokio::test]
-async fn a_tool_with_a_backend_is_neither_served_nor_launched() {
+async fn a_tool_whose_backend_does_not_run_is_not_launched() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("dev/native");
     std::fs::create_dir_all(dir.join("web")).unwrap();
@@ -105,9 +105,8 @@ async fn a_tool_with_a_backend_is_neither_served_nor_launched() {
         .await
         .unwrap();
     let view: Value = serde_json::from_slice(&view).unwrap();
-    assert_eq!(view["status"], "invalid", "{view}");
-    let detail = view["status_detail"].as_str().unwrap();
-    assert!(detail.contains("manifest.backend-unsupported"), "{detail}");
+    assert_eq!(view["status"], "blocked", "{view}");
+    assert_eq!(view["backend"]["approval"]["approved"], false, "{view}");
     let launch = call("POST", "/api/tools/native/launch").await;
     assert_ne!(launch.status(), axum::http::StatusCode::OK);
     host.shutdown().await;

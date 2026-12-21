@@ -505,14 +505,14 @@ mod backends {
             "packages":{LINUX:package(),WINDOWS:package()}}]})
     }
     fn rule(value: &Value) -> (&'static str, String) {
-        let error = Catalog::parse_with_backends(&value.to_string()).unwrap_err();
+        let error = Catalog::parse(&value.to_string()).unwrap_err();
         (error.rule, error.pointer)
     }
 
     #[test]
-    fn a_tool_with_a_backend_is_native_and_refused_by_hosts_without_support() {
+    fn a_tool_with_a_backend_is_native_and_needs_a_listed_target() {
         let text = catalog().to_string();
-        let parsed = Catalog::parse_with_backends(&text).unwrap();
+        let parsed = Catalog::parse(&text).unwrap();
         let entry = &parsed.tools[0];
         assert!(entry.has_native_code(PackageKind::Tool));
         let app = semver::Version::new(2, 0, 0);
@@ -520,9 +520,6 @@ mod backends {
             let support = entry.support(PackageKind::Tool, &app, target).unwrap();
             assert_eq!(support.supported(), supported, "{target}");
         }
-        let error = Catalog::parse(&text).unwrap_err();
-        assert_eq!(error.rule, "catalog.backend-unsupported");
-        assert_eq!(error.pointer, "/tools/0/backend");
     }
 
     #[test]
@@ -574,12 +571,12 @@ mod backends {
 
     #[test]
     fn the_catalog_mirrors_the_backend_a_user_reviews() {
-        let entry = Catalog::parse_with_backends(&catalog().to_string())
+        let entry = Catalog::parse(&catalog().to_string())
             .unwrap()
             .tools
             .remove(0);
         let manifest = |backend: &str| {
-            PackageManifest::parse_with_backends(&format!(
+            PackageManifest::parse(&format!(
                 "manifest_version=1\nkind='tool'\nid='dl'\nname='DL'\nversion='1.0.0'\nhost='>=2.0.0, <3.0.0'\n[ui]\nroot='web'\n{backend}"
             ))
             .unwrap()

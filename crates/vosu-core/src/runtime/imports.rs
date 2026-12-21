@@ -702,7 +702,7 @@ fn sole_directory(root: &Path) -> io::Result<Option<PathBuf>> {
 fn read_manifest(root: &Path, kind: PackageKind) -> Result<PackageManifest, ImportError> {
     let text = files::read_file(root, "manifest.toml", files::MAX_MANIFEST_BYTES)
         .map_err(|error| ImportError::manifest(error.to_string()))?;
-    let manifest = crate::catalog::install::parse_package(&text)
+    let manifest = PackageManifest::parse(&text)
         .map_err(|error| ImportError::manifest(format_manifest_error(&text, &error)))?;
     if manifest.kind() != kind {
         return Err(ImportError::manifest(format!(

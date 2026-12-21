@@ -23,7 +23,10 @@ use vosu_core::catalog::{
     sources::{SourceGeneration, SourceIdentity, SourceRecord},
     trust::CurrentPolicy,
 };
-use vosu_plugin_api::{catalog::Catalog, manifest::PackageKind};
+use vosu_plugin_api::{
+    catalog::Catalog,
+    manifest::{PackageKind, PackageManifest},
+};
 
 pub(crate) const TARGET: &str = "x86_64-unknown-linux-gnu";
 pub(crate) const OFFICIAL: &str = "18-lab-dev/vosu-tools";
@@ -442,10 +445,10 @@ async fn install_process_plugin_commits_with_approval_before_handoff() {
     );
 }
 
-/// vosu cannot run a tool's native backend yet. An install plan can already
-/// review one, so the package itself must be refused before anything changes.
+/// One review installs a tool with its native backend. The record holds the
+/// digest and the approval that every start is checked against.
 #[tokio::test]
-async fn a_tool_with_a_backend_is_reviewed_but_its_package_is_still_refused() {
+async fn a_tool_with_a_backend_is_reviewed_once_and_installed_with_its_approval() {
     let user = source("acme/catalog", false);
     let fixture = Fixture::new(user.clone());
     let manifest = format!(
@@ -454,20 +457,27 @@ async fn a_tool_with_a_backend_is_reviewed_but_its_package_is_still_refused() {
          root = \"backend\"\nabi_version = 1\n[backend.targets.{TARGET}]\nlibrary = \"lib.so\"\n",
         host()
     );
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("backend")).unwrap();
+    std::fs::write(folder.path().join("backend/lib.so"), b"native").unwrap();
+    let PackageManifest::Tool(tool) = PackageManifest::parse(&manifest).unwrap() else {
+        panic!("a tool");
+    };
+    let backend = tool.backend.unwrap();
+    let digest = backend.digest(folder.path(), "meter", TARGET).unwrap();
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let backend_sha256 = hex(&digest.backend_sha256);
     let bytes = zip(&[
         ("manifest.toml".into(), manifest.into_bytes()),
         ("web/index.html".into(), b"page".to_vec()),
         ("backend/lib.so".into(), b"native".to_vec()),
     ]);
     let url = "https://packages.example.org/meter.zip";
-    let sha256: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha256 = hex(&Sha256::digest(&bytes));
     let document = json!({"catalog_version":2,"name":"Install","published":"informational",
         "tools":[{"id":"meter","name":"Meter","version":"1.0.0","host":host(),"backend":{},
             "packages":{TARGET:{"url":url,"sha256":sha256,"size":bytes.len(),
-                "backend_sha256":"a".repeat(64)}}}]})
+                "backend_sha256":backend_sha256}}}]})
     .to_string();
     fixture
         .memory
@@ -475,8 +485,7 @@ async fn a_tool_with_a_backend_is_reviewed_but_its_package_is_still_refused() {
         .lock()
         .unwrap()
         .insert(url.into(), bytes);
-    assert!(Catalog::parse(&document).is_err());
-    let catalog = Catalog::parse_with_backends(&document).unwrap();
+    let catalog = Catalog::parse(&document).unwrap();
     let plan = plans::build(
         &Snapshot {
             candidates: &[Candidate {
@@ -507,11 +516,12 @@ async fn a_tool_with_a_backend_is_reviewed_but_its_package_is_still_refused() {
     assert_eq!(plan.view().errors, Vec::<String>::new());
     assert!(plan.view().adds[0].needs_approval);
     let job = fixture.confirm(plan, &["meter"]).await;
-    assert_eq!(
-        job.error.as_deref(),
-        Some("package differs from its catalog entry: manifest.backend-unsupported at /backend")
-    );
+    assert_eq!(job.error, None);
     let store = InstalledStore::open(fixture.layout.clone()).unwrap();
-    assert!(store.snapshot().records.is_empty());
-    assert!(!fixture.layout.tools.join("meter").exists());
+    let record = &store.snapshot().records[0];
+    let installed = record.backend.as_ref().unwrap();
+    assert_eq!(installed.backend_sha256.to_string(), backend_sha256);
+    assert!(installed.is_approved());
+    let library = fixture.layout.tools.join("meter/backend/lib.so");
+    assert_eq!(std::fs::read(library).unwrap(), b"native");
 }

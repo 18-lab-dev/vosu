@@ -275,6 +275,12 @@ jobs:
       - name: Catalog artwork browser smoke
         if: needs.changes.outputs.verified != 'true'
         run: python tests/catalog_art_smoke.py --binary target/debug/vosu --playwright-module "$PWD/tests/node_modules/playwright/index.mjs"
+      - name: Build the example tool with a native backend
+        if: needs.changes.outputs.verified != 'true'
+        run: cargo build --locked -p vosu-hello-backend -p vosu-plugin-api --lib --example vosu-package-check
+      - name: Tool backend end-to-end smoke
+        if: needs.changes.outputs.verified != 'true'
+        run: python tests/tool_backend_smoke.py --binary target/debug/vosu --playwright-module "$PWD/tests/node_modules/playwright/index.mjs"
       - name: Save Cargo downloads
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

@@ -57,7 +57,6 @@ All notable user-visible changes to vosu are documented here. Older sections are
 - `vosu-package-check` checks tools that have their own native backend, and
   `--backend-digest` prints the digest their catalog entry needs. A new
   [Hello backend](examples/tools/hello-backend/) shows the smallest such tool.
-  vosu itself does not run backends yet.
 - Windows offers an optional per-user installer with a Start Menu shortcut and
   Start at login. A fresh copy in OneDrive or in a read-only folder uses Windows
   profile storage; existing portable data stays in place. Installed copies

@@ -337,10 +337,12 @@ async fn package_import_routes_publish_only_valid_local_packages() {
     let view = tool(&displaced_tool).await;
     assert_eq!(view["status"], "untrusted", "{view}");
 
-    // The parser vosu ships still refuses a tool with a native backend.
+    // A tool with a native backend is imported, but nothing runs or is served
+    // before the user approves it.
     let id = Kind::Tool.id("native");
     let native = Kind::Tool.manifest(&id)
-        + "[backend]\nroot='backend'\nabi_version=1\n[backend.targets.x86_64-unknown-linux-gnu]\nlibrary='l.so'\n";
+        + "[backend]\nroot='backend'\nabi_version=1\n[backend.targets.TARGET]\nlibrary='l.so'\n";
+    let native = native.replace("TARGET", catalog_target());
     let native = native.replace("host='=", "host='>=");
     let result = bounded!(
         post("/api/tools/import?filename=native.zip")
@@ -352,10 +354,11 @@ async fn package_import_routes_publish_only_valid_local_packages() {
             .send()
     )
     .unwrap();
-    let error = assert_error(result, 400, "invalid_manifest").await;
-    let detail = error["error"].as_str().unwrap();
-    assert!(detail.contains("manifest.backend-unsupported"), "{error}");
-    assert!(!data.join("tools").join(&id).exists());
+    assert_imported(result, &id).await;
+    let view = tool(&id).await;
+    assert_eq!(view["status"], "untrusted", "{view}");
+    assert_eq!(view["backend"]["state"], "approval_required", "{view}");
+    assert_eq!(view["backend"]["generation"], 0, "{view}");
 
     let legacy_url = format!("{dashboard}/api/counters/import?filename=legacy.zip");
     let legacy = |bytes| {

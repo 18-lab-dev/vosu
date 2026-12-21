@@ -183,7 +183,7 @@ fn array_name(kind: PackageKind) -> &'static str {
 /// The catalog's `backend_sha256` for the tool package extracted at `package`.
 fn backend_digest(package: &Path, target: &str) -> Result<String, String> {
     let text = read_asset(package, "manifest.toml", MAX_MANIFEST_BYTES)?;
-    let manifest = PackageManifest::parse_with_backends(&text).map_err(|e| e.to_string())?;
+    let manifest = PackageManifest::parse(&text).map_err(|e| e.to_string())?;
     let PackageManifest::Tool(tool) = &manifest else {
         return Err("only a tool can have a backend".into());
     };
@@ -237,8 +237,7 @@ fn check(args: &Args) -> Result<Report, String> {
     let context = RegistryContext::load(&args.registry_context)?;
     let catalog_text = assets::read_bounded(&args.catalog, MAX_CATALOG_BYTES)
         .map_err(|e| format!("catalog {}: {e}", args.catalog.display()))?;
-    let catalog =
-        Catalog::parse_with_backends(&catalog_text).map_err(|e| format!("catalog: {e}"))?;
+    let catalog = Catalog::parse(&catalog_text).map_err(|e| format!("catalog: {e}"))?;
 
     let official = context.is_official(&args.source);
     let official_ids: Vec<&str> = if official {
@@ -334,8 +333,7 @@ impl Packages<'_> {
         let root = assets::package_root(self.root, &[array_name(kind), &entry.id, target])
             .map_err(fail)?;
         let text = read_asset(&root, "manifest.toml", MAX_MANIFEST_BYTES).map_err(fail)?;
-        let manifest =
-            PackageManifest::parse_with_backends(&text).map_err(|e| fail(e.to_string()))?;
+        let manifest = PackageManifest::parse(&text).map_err(|e| fail(e.to_string()))?;
         let fields = manifest.fields();
         // Name a wrong package before deeper checks, as the installer does.
         if manifest.kind() != kind {

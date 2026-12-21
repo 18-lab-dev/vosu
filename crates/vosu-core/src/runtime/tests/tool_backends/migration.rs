@@ -19,7 +19,7 @@ fn install_practice(base: &Path, source: &str) {
     )
     .unwrap();
     let text = fs::read_to_string(folder.join("manifest.toml")).unwrap();
-    let PackageManifest::Tool(tool) = crate::catalog::install::parse_package(&text).unwrap() else {
+    let PackageManifest::Tool(tool) = PackageManifest::parse(&text).unwrap() else {
         panic!("a tool");
     };
     let digest = tool

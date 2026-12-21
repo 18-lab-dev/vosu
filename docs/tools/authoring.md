@@ -98,7 +98,7 @@ and `download`. Do not put the file at a public resource URL.
 
 ## Give a tool its own backend
 
-vosu may not run backends yet: see the status line of the [tool backend contract](../v2/tool-backends.md), which is also the reference for every field and rule below.
+The [tool backend contract](../v2/tool-backends.md) is the reference for every field and rule below.
 
 Start from [Hello backend](../../examples/tools/hello-backend/), a page with one action. The parts fit together like this:
 

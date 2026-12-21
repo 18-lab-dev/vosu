@@ -64,18 +64,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 use tokio_util::sync::CancellationToken;
-use vosu_plugin_api::manifest::{PackageKind, PackageManifest, Runtime, ValidationError};
-
-/// Every staged, installed, imported and discovered manifest is read here.
-/// vosu refuses a tool with a native backend for now; only this crate's unit
-/// tests read the full format, so that they can install and run such a tool.
-pub(crate) fn parse_package(text: &str) -> Result<PackageManifest, ValidationError> {
-    if cfg!(test) {
-        PackageManifest::parse_with_backends(text)
-    } else {
-        PackageManifest::parse(text)
-    }
-}
+use vosu_plugin_api::manifest::{PackageKind, PackageManifest, Runtime};
 
 /// Distinct package roots plus records/journal state and private downloads.
 /// Each kind root holds its own staging and backups, so every publication

@@ -78,9 +78,7 @@ impl Release {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, bytes).unwrap();
         }
-        let PackageManifest::Tool(tool) =
-            PackageManifest::parse_with_backends(&self.manifest()).unwrap()
-        else {
+        let PackageManifest::Tool(tool) = PackageManifest::parse(&self.manifest()).unwrap() else {
             panic!("not a tool");
         };
         let backend = tool.backend.unwrap();
@@ -105,7 +103,7 @@ impl Release {
         } else {
             entry["packages"] = json!({"any":package});
         }
-        Catalog::parse_with_backends(
+        Catalog::parse(
             &json!({"catalog_version":2,"name":"S3","published":"now","tools":[entry]}).to_string(),
         )
         .unwrap()

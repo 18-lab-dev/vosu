@@ -451,7 +451,7 @@ version = '^1.0.0'
     fn a_backends_absent_optional_provider_is_ignored_and_its_other_errors_are_not() {
         let app_version = semver::Version::parse("2.0.0-alpha.3").unwrap();
         let validate = |capabilities: &str| {
-            let tool = PackageManifest::parse_with_backends(&format!(
+            let tool = PackageManifest::parse(&format!(
                 r#"
 kind = 'tool'
 manifest_version = 1

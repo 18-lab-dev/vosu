@@ -335,7 +335,7 @@ fn backend_tool(page: Value, backend: Value) -> CatalogEntry {
         entry[name] = list.clone();
     }
     let document = json!({"catalog_version":2,"name":"Fixture","published":"now","tools":[entry]});
-    Catalog::parse_with_backends(&document.to_string())
+    Catalog::parse(&document.to_string())
         .unwrap()
         .tools
         .remove(0)

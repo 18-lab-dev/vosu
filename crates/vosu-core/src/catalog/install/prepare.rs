@@ -157,7 +157,7 @@ pub(super) fn validate(
     common_defs: &Value,
 ) -> Result<NativeDigests, InstallError> {
     let text = preflight::read_asset(root, "manifest.toml", MAX_MANIFEST_BYTES)?;
-    let manifest = super::parse_package(&text).map_err(mismatch)?;
+    let manifest = PackageManifest::parse(&text).map_err(mismatch)?;
     let fields = manifest.fields();
     // Kind/id/version first, so a wrong package is named before deeper checks.
     if manifest.kind() != kind {

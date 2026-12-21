@@ -124,7 +124,7 @@ fn a_newer_entry_never_relaxes_the_checks_on_anything_else() {
         rule(&document(&[future("next"), unknown], &[])),
         "catalog.shape"
     );
-    // A known field this host cannot act on is refused too, not ignored.
+    // A tool with a backend is an ordinary entry since 2.0.0-alpha.3.
     let mut backend = tool("now");
     backend["backend"] = json!({});
     backend["host"] = json!(">=2.0.0-alpha.3");
@@ -133,10 +133,8 @@ fn a_newer_entry_never_relaxes_the_checks_on_anything_else() {
     let entry = document(&[backend], &[]);
     let source = SourceIdentity::parse("acme/catalog").unwrap().identity;
     let on = |version: &str| parse_catalog(&entry, &source, &Version::parse(version).unwrap());
-    assert_eq!(
-        on("2.0.0-alpha.3").unwrap_err().rule,
-        "catalog.backend-unsupported"
-    );
+    let (catalog, newer) = on("2.0.0-alpha.3").unwrap();
+    assert!(catalog.tools[0].backend.is_some() && newer.is_empty());
     // A vosu from before backends only lists it.
     assert_eq!(on("2.0.0-alpha.2").unwrap().1.len(), 1);
     let mut top: Value = serde_json::from_str(&document(&[future("next")], &[])).unwrap();

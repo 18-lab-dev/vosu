@@ -224,6 +224,9 @@ LINUX_STEPS = [
 XWIN_CLIPPY_CMD = ["cargo", "xwin", "clippy", "--workspace", "--all-targets", "--all-features", "--locked", "--target", "x86_64-pc-windows-msvc", "--", "-D", "warnings"]
 ACTIONLINT_CMD_TEXT = "go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml"
 DASHBOARD_BUILD_CMD = ["cargo", "build", "--locked", "--features", "test-harness"]
+# The example tool with a native backend, and the checker that computes its digest.
+TOOL_BACKEND_BUILD_CMD = ["cargo", "build", "--locked", "-p", "vosu-hello-backend", "-p", "vosu-plugin-api",
+                          "--lib", "--example", "vosu-package-check"]
 STANDALONE_CRATES_CMD = [sys.executable, "scripts/check-standalone-crates.py"]
 SDK_PACKAGE_CMD = [sys.executable, "scripts/sdk-package.py", "verify"]
 SDK_PACKAGE_NOT_APPLICABLE_REASON = "no SDK-relevant path changed (scripts/ci-changes.py sdk_changed)"
@@ -241,6 +244,8 @@ COMMAND_MANIFEST["dashboard-tool-host"] = "python tests/tool_host_smoke.py --bin
 COMMAND_MANIFEST["dashboard-browser"] = "python tests/dashboard_smoke.py --binary <binary> --playwright-module <playwright>"
 COMMAND_MANIFEST["dashboard-tool-catalog"] = "python tests/tool_catalog_smoke.py --binary <binary> --playwright-module <playwright>"
 COMMAND_MANIFEST["dashboard-catalog-art"] = "python tests/catalog_art_smoke.py --binary <binary> --playwright-module <playwright>"
+COMMAND_MANIFEST["dashboard-tool-backend-build"] = " ".join(TOOL_BACKEND_BUILD_CMD)
+COMMAND_MANIFEST["dashboard-tool-backend"] = "python tests/tool_backend_smoke.py --binary <binary> --playwright-module <playwright>"
 COMMAND_MANIFEST.update(NATIVE_COMMANDS)
 COMMAND_MANIFEST["standalone-crates"] = " ".join("python" if token == sys.executable else token for token in STANDALONE_CRATES_CMD)
 COMMAND_MANIFEST["sdk-package"] = " ".join("python" if token == sys.executable else token for token in SDK_PACKAGE_CMD)
@@ -347,7 +352,7 @@ def run_dashboard(log_dir, applicable, playwright_module):
     name = "dashboard"
     command = "; ".join(COMMAND_MANIFEST[key] for key in (
         "dashboard-build", "plugin-host-fixtures", "dashboard-tool-host", "dashboard-browser",
-        "dashboard-tool-catalog", "dashboard-catalog-art",
+        "dashboard-tool-catalog", "dashboard-catalog-art", "dashboard-tool-backend-build", "dashboard-tool-backend",
     ))
     if not applicable:
         return StepResult(name, False, "not_applicable", command=command)
@@ -367,10 +372,11 @@ def run_dashboard(log_dir, applicable, playwright_module):
         total += time.monotonic() - started
         log.append(preparation)
         if exit_code == 0:
-            for smoke in ("tool_host_smoke", "dashboard_smoke", "tool_catalog_smoke", "catalog_art_smoke"):
-                cmd = [sys.executable, f"tests/{smoke}.py", "--binary", str(binary),
+            smokes = [[sys.executable, f"tests/{smoke}_smoke.py", "--binary", str(binary),
                        "--playwright-module", playwright_module]
-                exit_code, stdout, stderr, wall = run(cmd, env_overrides=fixtures)
+                      for smoke in ("tool_host", "dashboard", "tool_catalog", "catalog_art", "tool_backend")]
+            for cmd in [*smokes[:-1], TOOL_BACKEND_BUILD_CMD, smokes[-1]]:
+                exit_code, stdout, stderr, wall = run(cmd, env_overrides={**LINUX_ENV, **fixtures})
                 total += wall
                 log.append(f"$ {' '.join(cmd)}\n\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}\n")
                 if exit_code != 0:

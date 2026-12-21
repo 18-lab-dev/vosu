@@ -7,8 +7,7 @@ tools, overlays or plugins need it too, write a
 [plugin](../../plugins/hello-plugin/) instead:
 [Plugin or backend?](../../../docs/tools/authoring.md#plugin-or-backend)
 
-vosu may not run backends yet: see the status line of the
-[contract](../../../docs/v2/tool-backends.md).
+The [contract](../../../docs/v2/tool-backends.md) has every rule.
 
 | Path | What it is |
 | --- | --- |

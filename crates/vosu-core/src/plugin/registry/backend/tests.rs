@@ -156,9 +156,9 @@ fn a_link_in_the_backend_or_to_its_manifest_refuses_the_load() {
     assert!(load(dir.path(), "meter").is_err());
 }
 
-/// The gates stay shut: nothing that loads a plugin takes a tool's backend.
+/// Nothing that loads a plugin takes a tool's backend.
 #[test]
-fn plugin_loaders_still_refuse_a_tool_with_a_backend() {
+fn plugin_loaders_refuse_a_tool_with_a_backend() {
     let dir = package("");
     let version = version("2.0.0-alpha.3");
     let snapshot = ValidationSnapshot::default();
@@ -174,7 +174,7 @@ fn plugin_loaders_still_refuse_a_tool_with_a_backend() {
     ] {
         match result {
             Err(HostError::Manifest(error)) => {
-                assert_eq!(error.rule, "manifest.backend-unsupported");
+                assert_eq!(error.rule, "manifest.kind");
             }
             Err(other) => panic!("{other}"),
             Ok(_) => panic!("a plugin loader accepted a tool backend"),

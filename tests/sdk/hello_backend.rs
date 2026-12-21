@@ -9,7 +9,7 @@ use vosu_plugin_api::manifest::{
 fn the_example_backend_is_valid_and_admits_this_vosu() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/tools/hello-backend");
     let text = std::fs::read_to_string(root.join("manifest.toml")).unwrap();
-    let manifest = PackageManifest::parse_with_backends(&text).unwrap();
+    let manifest = PackageManifest::parse(&text).unwrap();
     let vosu = env!("CARGO_PKG_VERSION").parse().unwrap();
     assert_eq!(manifest.host_support(&vosu), Ok(HostSupport::Supported));
 

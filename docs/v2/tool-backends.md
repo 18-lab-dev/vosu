@@ -10,12 +10,8 @@ A tool may ship native code that only it can use: its **backend**. The decision
 is [ADR 0029](../decisions/0029-tool-backends.md). This page is the contract
 for the package format and for what the host must do.
 
-**Status, 2026-12-21.** The SDK parses and validates the format through
-`PackageManifest::parse_with_backends` and `Catalog::parse_with_backends`. The
-host does not run backends yet. Until it does, `PackageManifest::parse` and
-`Catalog::parse` refuse them (`manifest.backend-unsupported`,
-`catalog.backend-unsupported`). A page is never installed or served without
-the backend it needs.
+vosu runs backends since 2.0.0-alpha.3. A page is never installed or served
+without the backend it needs.
 
 ## Which one to write
 
@@ -348,8 +344,7 @@ official plugin ids for official sources has no equivalent for tools.
 
 ## Dashboard API
 
-Frozen on 2026-12-21, before the host code, so that the dashboard can be built
-in parallel. Every route is on the dashboard listener, needs its CSRF header
+Every route is on the dashboard listener, needs its CSRF header
 for `POST` and `DELETE`, and answers errors as `{"code", "error"}` unless noted.
 Read `error` to the user; decide on `code`.
 

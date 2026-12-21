@@ -1,6 +1,6 @@
 # Give tools a private backend and keep plugins for extending vosu
 
-- Status: Accepted (vosu 2.0); the host does not run tool backends yet
+- Status: Accepted (vosu 2.0)
 - Date: 2026-12-21
 - Supersedes in part: [ADR 0019](0019-plugin-runtime-and-trust.md) ("A tool is web code only", "Native code runs only in plugins") and [ADR 0022](0022-install-resolver-and-2-0-transition.md) (a 1.x service tool becomes a plugin plus a web tool)
 

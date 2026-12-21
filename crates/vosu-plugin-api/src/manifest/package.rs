@@ -141,20 +141,8 @@ fn shape(error: toml::de::Error, pointer: &str) -> ValidationError {
     diagnostic
 }
 impl PackageManifest {
-    /// Refuses a tool with a `[backend]`: a host that cannot run one must not
-    /// install or serve the page without it. Goes away, together with
-    /// [`Self::parse_with_backends`], once the host runs tool backends.
+    /// Parses and validates one `manifest.toml` of any kind.
     pub fn parse(text: &str) -> Result<Self, ValidationError> {
-        match Self::parse_with_backends(text)? {
-            Self::Tool(tool) if tool.backend.is_some() => Err(ValidationError::new(
-                "manifest.backend-unsupported",
-                "/backend",
-            )),
-            manifest => Ok(manifest),
-        }
-    }
-    /// The full format, including a tool's `[backend]`.
-    pub fn parse_with_backends(text: &str) -> Result<Self, ValidationError> {
         #[derive(Deserialize)]
         struct Discriminant {
             kind: String,

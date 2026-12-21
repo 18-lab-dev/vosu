@@ -19,7 +19,7 @@ use super::super::{
 use crate::{
     actions::{ActionDescriptor, ActionRegistry},
     catalog::{
-        install::{InstallLayout, InstalledStore, parse_package},
+        install::{InstallLayout, InstalledStore},
         runtime::{CatalogHost, CatalogRuntime},
     },
     plugin::{
@@ -95,7 +95,7 @@ pub(super) fn write_tool(folder: &Path, library: &[u8], extra: &str) {
 
 pub(super) fn digest(folder: &Path) -> BackendDigest {
     let text = std::fs::read_to_string(folder.join("manifest.toml")).unwrap();
-    let PackageManifest::Tool(tool) = parse_package(&text).unwrap() else {
+    let PackageManifest::Tool(tool) = PackageManifest::parse(&text).unwrap() else {
         panic!("a tool");
     };
     let backend = tool.backend.unwrap();
@@ -345,7 +345,7 @@ impl Rig {
         // A local build has its own version.
         let text = text.replacen("version='1.0.0'", "version='9.0.0'", 1);
         std::fs::write(staged.join("manifest.toml"), &text).unwrap();
-        let PackageManifest::Tool(tool) = parse_package(&text).unwrap() else {
+        let PackageManifest::Tool(tool) = PackageManifest::parse(&text).unwrap() else {
             panic!("a tool");
         };
         let importer = || ToolImporter {
