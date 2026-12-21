@@ -279,10 +279,11 @@ def catalog_tour(daemon, hello, catalog, browser, evidence):
 
         # A crash comes back by itself.
         os.kill(pid, signal.SIGKILL)
+        # It still says `running` until vosu has noticed the crash.
+        wait_for(lambda: dashboard.view()['backend']['crash_events'] == 1)
         dashboard.wait('running')
         again = greet(dashboard)
         assert again != pid
-        assert dashboard.view()['backend']['crash_events'] == 1
 
         # A tampered file is found at the next start, however that happens.
         (package / 'backend/native.txt').write_text('tampered', encoding='utf-8')
