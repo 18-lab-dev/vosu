@@ -1,14 +1,18 @@
 //! Prepare one pinned add completely before any publication: strict download,
 //! same-handle size/hash, staged ZIP preflight, confined assets, SDK asset-backed
-//! manifest/schema/catalog mirror equality and target library/UI checks.
+//! manifest/schema/catalog mirror equality, a tool backend's digest and target
+//! library/UI checks.
 use super::{
     InstallError, InstallLayout,
     download::{self, PackageTransport},
-    installed::{InstalledFor, InstalledRecord},
+    installed::{InstalledBackend, InstalledFor, InstalledRecord},
     preflight,
 };
 use crate::catalog::plans::{PinnedAdd, Reason};
-use crate::plugin::approval::{Digests, Sha256Digest};
+use crate::plugin::{
+    approval::{Digests, Sha256Digest},
+    backend::BackendDigests,
+};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use std::{path::Path, sync::Arc};
@@ -17,7 +21,7 @@ use vosu_net::streaming::StagedTree;
 use vosu_plugin_api::{
     catalog::{CatalogEntry, compare_package},
     manifest::{
-        PackageKind, PackageManifest,
+        BackendDigest, BackendDigestError, PackageKind, PackageManifest,
         action_schema::{self, CompiledActionSchema},
         files::MAX_MANIFEST_BYTES,
         schema::{self, CompiledSchema, SchemaProvenance},
@@ -73,7 +77,7 @@ pub(super) async fn prepare(
     let official = add.source.is_official();
     let limit = add.package_limit_bytes;
     let verified_entry = Arc::clone(&entry);
-    let (staged, process_digests) = tokio::task::spawn_blocking(move || {
+    let (staged, native) = tokio::task::spawn_blocking(move || {
         let mut file = file;
         download::verify(&mut file, package.size, &package.sha256, &cancel)?;
         let staged = preflight::stage(file, &parent, limit, &cancel)?;
@@ -83,7 +87,7 @@ pub(super) async fn prepare(
         } else {
             SchemaProvenance::Untrusted
         };
-        let digests = validate(
+        let native = validate(
             staged.path(),
             kind,
             &verified_entry,
@@ -91,7 +95,7 @@ pub(super) async fn prepare(
             provenance,
             &common_defs,
         )?;
-        Ok::<_, InstallError>((staged, digests))
+        Ok::<_, InstallError>((staged, native))
     })
     .await
     .map_err(|_| InstallError::Worker)??;
@@ -115,9 +119,9 @@ pub(super) async fn prepare(
             target: add.package_target.clone(),
             sha256,
             artifact: add.artifact.clone(),
-            process_digests,
+            process_digests: native.process,
             approval: None,
-            backend: None,
+            backend: native.backend,
             installed_for: InstalledFor::merge(None, add.reason),
         },
         reason: add.reason,
@@ -135,6 +139,13 @@ fn mismatch(error: vosu_plugin_api::manifest::ValidationError) -> InstallError {
     InstallError::Manifest(error.to_string())
 }
 
+/// The digests of the native code a verified package runs in its own process.
+#[derive(Debug, Default)]
+pub(super) struct NativeDigests {
+    process: Option<Digests>,
+    backend: Option<InstalledBackend>,
+}
+
 /// SDK validation of the actual staged package against the pinned entry.
 pub(super) fn validate(
     root: &Path,
@@ -143,9 +154,9 @@ pub(super) fn validate(
     target: &str,
     provenance: SchemaProvenance,
     common_defs: &Value,
-) -> Result<Option<Digests>, InstallError> {
+) -> Result<NativeDigests, InstallError> {
     let text = preflight::read_asset(root, "manifest.toml", MAX_MANIFEST_BYTES)?;
-    let manifest = PackageManifest::parse(&text).map_err(mismatch)?;
+    let manifest = super::parse_package(&text).map_err(mismatch)?;
     let fields = manifest.fields();
     // Kind/id/version first, so a wrong package is named before deeper checks.
     if manifest.kind() != kind {
@@ -174,11 +185,19 @@ pub(super) fn validate(
                 .map_err(|_| InstallError::InvalidAsset(path.clone()))?,
         );
     }
-    compare_package(kind, entry, &manifest, &compiled, None).map_err(mismatch)?;
+    let digest = backend_digest(root, &manifest, target)?;
+    compare_package(
+        kind,
+        entry,
+        &manifest,
+        &compiled,
+        digest.as_ref().map(|digest| (target, digest)),
+    )
+    .map_err(mismatch)?;
     for art in [fields.icon, fields.banner].into_iter().flatten() {
         preflight::confined(root, art)?;
     }
-    let mut process_digests = None;
+    let mut native = NativeDigests::default();
     match &manifest {
         PackageManifest::Plugin(plugin) => {
             let library = plugin
@@ -187,30 +206,82 @@ pub(super) fn validate(
                 .ok_or(InstallError::MissingTarget)?;
             let path = preflight::confined(root, &library.library)?;
             if plugin.runtime == vosu_plugin_api::manifest::Runtime::Process {
-                process_digests = Some(
+                native.process = Some(
                     Digests::files(Sha256Digest(Sha256::digest(text.as_bytes()).into()), &path)
                         .map_err(|_| InstallError::InvalidAsset(library.library.clone()))?,
                 );
             }
-            if let Some(path) = &plugin.settings_schema {
-                let settings = preflight::read_asset(root, path, MAX_SETTINGS_SCHEMA_BYTES)?;
-                SettingsSchema::parse(&settings)
-                    .map_err(|_| InstallError::InvalidAsset(path.clone()))?;
-            }
-            for action in &plugin.actions {
-                for path in [&action.args_schema, &action.result_schema] {
-                    let text = preflight::read_asset(root, path, action_schema::MAX_SCHEMA_BYTES)?;
-                    CompiledActionSchema::compile(text)
-                        .map_err(|_| InstallError::InvalidAsset(path.clone()))?;
-                }
-            }
+            let actions = plugin
+                .actions
+                .iter()
+                .flat_map(|action| [&action.args_schema, &action.result_schema]);
+            check_schemas(root, "", plugin.settings_schema.as_deref(), actions)?;
         }
         PackageManifest::Tool(tool) => {
             preflight::confined(root, &format!("{}/{}", tool.ui.root, tool.ui.entry))?;
+            if let (Some(backend), Some(digest)) = (&tool.backend, digest) {
+                let prefix = format!("{}/", backend.root);
+                let actions = backend
+                    .actions
+                    .iter()
+                    .flat_map(|action| [&action.args_schema, &action.result_schema]);
+                check_schemas(root, &prefix, backend.settings_schema.as_deref(), actions)?;
+                let digests = BackendDigests::from(digest);
+                native.backend = Some(InstalledBackend {
+                    backend_sha256: digests.backend_sha256,
+                    library_sha256: digests.library_sha256,
+                    linux_user_namespaces: backend.linux_user_namespaces(),
+                    approval: None,
+                });
+            }
         }
         PackageManifest::Overlay(_) => {
             preflight::confined(root, "index.html")?;
         }
     }
-    Ok(process_digests)
+    Ok(native)
+}
+
+/// Digest of a tool's staged backend folder. A link, a special file or a name
+/// that is not portable anywhere below it refuses the package.
+fn backend_digest(
+    root: &Path,
+    manifest: &PackageManifest,
+    target: &str,
+) -> Result<Option<BackendDigest>, InstallError> {
+    let PackageManifest::Tool(tool) = manifest else {
+        return Ok(None);
+    };
+    let Some(backend) = &tool.backend else {
+        return Ok(None);
+    };
+    backend
+        .digest(root, &tool.shared.id, target)
+        .map(Some)
+        .map_err(|error| match error {
+            BackendDigestError::Target(_) => InstallError::MissingTarget,
+            BackendDigestError::Io(_, error) => InstallError::io(error),
+            error => InstallError::Backend(error.to_string()),
+        })
+}
+
+/// Checks the settings schema and the action schemas native code declares,
+/// each named relative to `prefix` in the package.
+fn check_schemas<'a>(
+    root: &Path,
+    prefix: &str,
+    settings: Option<&str>,
+    actions: impl Iterator<Item = &'a String>,
+) -> Result<(), InstallError> {
+    if let Some(path) = settings {
+        let path = format!("{prefix}{path}");
+        let text = preflight::read_asset(root, &path, MAX_SETTINGS_SCHEMA_BYTES)?;
+        SettingsSchema::parse(&text).map_err(|_| InstallError::InvalidAsset(path))?;
+    }
+    for path in actions {
+        let path = format!("{prefix}{path}");
+        let text = preflight::read_asset(root, &path, action_schema::MAX_SCHEMA_BYTES)?;
+        CompiledActionSchema::compile(text).map_err(|_| InstallError::InvalidAsset(path))?;
+    }
+    Ok(())
 }

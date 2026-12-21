@@ -152,17 +152,19 @@ impl PlanRegistry {
             if approve[..index].contains(id) {
                 return Err(PlanError::InvalidApprovals);
             }
+            // A tool id is one segment and a plugin id is dotted, so an id
+            // names one add.
             let add_index = plan
                 .view
                 .adds
                 .iter()
                 .position(|a| a.id == *id && a.native && a.needs_approval)
                 .ok_or(PlanError::InvalidApprovals)?;
-            let artifact = plan.adds[add_index]
-                .artifact
-                .as_ref()
-                .ok_or(PlanError::InvalidApprovals)?;
-            approvals.push(Approval::grant(artifact));
+            approvals.push(
+                plan.adds[add_index]
+                    .approval()
+                    .ok_or(PlanError::InvalidApprovals)?,
+            );
         }
         if plan
             .view

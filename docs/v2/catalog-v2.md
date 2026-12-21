@@ -1212,25 +1212,57 @@ everything the resolver added, `"update"` for an installed package that has to
 change with it, and `"optional"` for an optional provider the user chose (both
 below); a requirement satisfied by a built-in provider
 never produces an add at all. An add that replaces an installed version also
-carries `"installed_version"`. `native` is `true` only for `kind: "plugin"`
-entries (tools and overlays never run native code in 2.0). `trust` mirrors
+carries `"installed_version"`. `native` is `true` for `kind: "plugin"`
+entries and for a tool with a native backend (below). `trust` mirrors
 ADR 0019's eligibility (`"official"`, `"trusted"` for a user-trusted source,
-or `"user"` otherwise; `null` for non-plugin entries, which carry no runtime
-trust decision). `runtime` mirrors the plugin's manifest request (`null` for
-non-plugin entries). `needs_approval` is `true` for any `"user"`-trust plugin
-add, matching 1.x's existing user-tool approval requirement, regardless of
-its requested `runtime`; confirming the plan when any add still needs
+or `"user"` otherwise; `null` for entries without native code, which carry no
+runtime trust decision). `runtime` mirrors the plugin's manifest request
+(`null` without native code). `needs_approval` is `true` for any
+`"user"`-trust plugin add, matching 1.x's existing user-tool approval
+requirement, regardless of its requested `runtime`; confirming the plan when any add still needs
 approval is rejected until the caller also lists that add's id in
 `POST /api/catalog/plans/<plan_id>/confirm {"approve": ["acme.game", …]}`.
-`requires_internal_paths` (D8) is `true` only for a `kind: "plugin"` add
+`requires_internal_paths` (D8) is `true` only for a plugin or a tool's backend
 whose resolved `requires`/`optional` names `field:vosu.osu.internal` or a
 **descendant** of it (such as `field:vosu.osu.internal.paths`) — never for
 one naming only the whole-namespace `field:vosu.osu`, which grants no
 access to the carve-out (`docs/v2/state-schema.md`'s `internal` section
 owns this predicate). It is a disclosure flag the install UI surfaces (the
-grant exposes the attached client's install paths to that plugin), never a
+grant exposes the attached client's install paths to that code), never a
 sandbox decision — it does not gate `needs_approval` or `trust` and carries
-no approval step of its own. `false` for every non-plugin entry.
+no approval step of its own. `false` for every entry without native code.
+
+**Tools with a native backend ([tool backends](tool-backends.md)).** One add
+reviews the page and the backend together. The resolver reads both permission
+lists: whatever the backend `requires` is installed with the tool, and its
+`optional` providers are offered like the page's. The add has
+`"native": true`, `"runtime": "process"`, the source's `trust`, and:
+
+```json
+{
+  "page_permissions": [{"id": "field:vosu.osu.beatmap", "version": "^1.0.0", "optional": true}],
+  "page_permission_changes": [
+    {"before": null, "after": {"id": "field:vosu.osu.beatmap", "version": "^1.0.0", "optional": true}}
+  ],
+  "backend": {
+    "changed": false,
+    "permissions": [{"id": "action:vosu.osu.beatmap.import", "version": "^1.0.0", "optional": false}],
+    "page_actions": [{"name": "queue.add", "title": "Queue downloads"}]
+  }
+}
+```
+
+`page_permission_changes` compares an update with the installed version:
+`before` is `null` for a new permission and `after` is `null` for a removed
+one. It is present for every tool whose page permissions change, with or
+without a backend; the other two members belong to backends only. Empty lists
+are omitted, except inside `backend`. `backend.changed` is `false` only when
+the installed tool already has exactly this native code.
+
+`needs_approval` follows the rule for process plugins, but the approval names
+the tool, its exact source and the backend's digest. It is therefore `false`
+when the user already approved this digest, whatever else the update changes.
+The confirmation approves the tool by its id, as for a plugin.
 
 **2026-11-26 ([ADR 0025](../decisions/0025-linux-plugin-user-namespaces.md)).**
 An add with the Linux opt-in includes `"linux_user_namespaces": true` and
@@ -1287,9 +1319,9 @@ hashes/sizes, app version, target, checked package byte limit, installed
 fingerprint and source/order/trust/private/credential generations.
 Confirmation rechecks all of these under the operation gate and consumes
 the plan once; it never recomputes an unseen replacement plan.
-Approvals bind exact plugin id/source/version/hash/runtime, not a future
-artifact with the same id. Missing/extraneous approval IDs or a plan with
-errors return 400; stale/already-consumed/busy return 409; unknown/expired
+Approvals bind exact plugin id/source/version/hash/runtime, or a tool's exact
+id, source and backend digest, not a future artifact with the same id.
+Missing/extraneous approval IDs or a plan with errors return 400; stale/already-consumed/busy return 409; unknown/expired
 IDs return 404. Capacity refusal is busy (409), not silent eviction of a
 live plan. A successful confirmation returns the existing `{"job_id"}`.
 
@@ -1712,8 +1744,9 @@ requires for user tools (the install plan's `needs_approval` above).
 
 **A6b.7/.8 (approved 2026-11-24):** trust changes immediately invalidate
 plans and block new loads under current policy. Previously source-trusted
-process plugins stop and require approval if now user-trust; revoking their
-approval also blocks subsequent loads. Running in-process code cannot be
+process plugins and tool backends stop and require approval if now user-trust;
+revoking their approval also blocks subsequent loads. The trust response names
+a backend `tool.<tool id>`. Running in-process code cannot be
 safely unloaded: mark disabled for next load, report **revocation pending
 restart**, and leave restart to the user; no automatic daemon restart.
 Credential/private permission/hash integrity grants no author trust.

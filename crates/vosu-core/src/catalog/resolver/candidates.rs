@@ -1,5 +1,5 @@
 use super::Failure;
-use crate::catalog::sources::SourceIdentity;
+use crate::catalog::{install::InstalledBackend, sources::SourceIdentity};
 use semver::Version;
 use vosu_plugin_api::{
     catalog::CatalogEntry,
@@ -21,6 +21,8 @@ pub struct Installed<'a> {
     pub manifest: &'a PackageManifest,
     /// The only source this package may be updated from.
     pub source: &'a SourceIdentity,
+    /// An installed tool's verified native backend and its approval.
+    pub backend: Option<&'a InstalledBackend>,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct Request<'a> {
@@ -56,10 +58,6 @@ impl Candidate<'_> {
         }
         if !support.target {
             return Err(Failure::Target(self.entry.id.clone()));
-        }
-        // Until an install plan can review a tool's native code.
-        if self.entry.backend.is_some() {
-            return Err(Failure::Backend(self.entry.id.clone()));
         }
         let target = self.entry.package_target(self.kind, snapshot.target);
         if self.entry.packages[target].size > snapshot.max_package_bytes {

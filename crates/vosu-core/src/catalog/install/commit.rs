@@ -17,7 +17,7 @@ use super::{
     prepare::Prepared,
     recovery::{self, Journal, JournalOperation},
 };
-use crate::catalog::approvals::Approval;
+use crate::catalog::approvals::{Approval, BackendArtifact};
 use vosu_net::streaming::rename_directory_no_replace;
 use vosu_plugin_api::manifest::PackageKind;
 
@@ -130,6 +130,23 @@ pub(super) fn commit(
                     .and_then(|stored| stored.approval.clone())
             }
         });
+        let approval = record.backend_approval();
+        if let Some(backend) = &mut record.backend {
+            // The approval names the backend, not the package, so it survives
+            // every update that leaves the backend's digest unchanged.
+            let kept = previous
+                .and_then(|stored| stored.backend.as_ref())
+                .is_some_and(|stored| stored.approval == approval);
+            let reviewed = BackendArtifact {
+                tool: record.id.clone(),
+                source: record.source.clone(),
+                backend_sha256: backend.backend_sha256,
+            };
+            let granted = approvals
+                .iter()
+                .any(|approval| approval.matches_backend(&reviewed));
+            backend.approval = approval.filter(|_| kept || granted);
+        }
         let backup = destination.exists().then(|| {
             layout
                 .root(kind)

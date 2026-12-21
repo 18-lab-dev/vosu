@@ -88,15 +88,30 @@ impl CurrentPolicy<'_> {
     }
     pub fn requirement(&self, artifact: &Artifact) -> Result<Requirement, PolicyError> {
         let trust = self.tier(artifact);
-        if artifact.runtime == Runtime::InProcess && trust == TrustTier::User {
-            return Err(PolicyError::InProcessDenied);
+        match artifact.runtime {
+            Runtime::InProcess if trust == TrustTier::User => Err(PolicyError::InProcessDenied),
+            Runtime::InProcess => Ok(Requirement {
+                trust,
+                needs_approval: false,
+            }),
+            Runtime::Process => {
+                Ok(self.backend_requirement(&artifact.source, artifact.linux_user_namespaces))
+            }
         }
-        Ok(Requirement {
+    }
+    /// Native code in its own process, which is all a tool's backend can be:
+    /// no source is refused, and only the user's approval can be missing.
+    pub fn backend_requirement(
+        &self,
+        source: &SourceIdentity,
+        linux_user_namespaces: bool,
+    ) -> Requirement {
+        let trust = self.source_tier(source);
+        Requirement {
             trust,
-            needs_approval: artifact.runtime == Runtime::Process
-                && (trust == TrustTier::User
-                    || (cfg!(target_os = "linux") && artifact.linux_user_namespaces)),
-        })
+            needs_approval: trust == TrustTier::User
+                || (cfg!(target_os = "linux") && linux_user_namespaces),
+        }
     }
     /// P0 pins this generation and rejects stale plans rather than recomputing.
     pub fn check_generation(&self, pinned: SourceGeneration) -> Result<(), PolicyError> {

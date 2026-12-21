@@ -190,6 +190,7 @@ fn installed_version_is_pinned_and_kept_tool_requirements_are_roots() {
     let installed = [&old, &kept].map(|manifest| Installed {
         manifest,
         source: &src,
+        backend: None,
     });
     let result = solve(&candidates, &installed, &BuiltinProviders::default());
     assert!(result.adds.is_empty());
@@ -325,22 +326,67 @@ fn builtin_schema_versions_and_resources_resolve_without_nodes() {
         );
     }
 }
-#[test]
-fn a_tool_with_a_backend_is_refused_although_it_has_no_any_package() {
-    let src = source("acme/catalog");
-    let package = json!({"url":"https://example.org/t.zip","sha256":"b".repeat(64),"size":20,
-        "backend_sha256":"c".repeat(64)});
-    let document = json!({"catalog_version":2,"name":"Fixture","published":"now","tools":[{
-        "id":"meter","name":"Meter","version":"1.0.0","host":"^2.0.0","backend":{},
-        "packages":{TARGET:package}}]});
-    let entry = Catalog::parse_with_backends(&document.to_string())
+/// A tool whose page and backend each have their own lists.
+fn backend_tool(page: Value, backend: Value) -> CatalogEntry {
+    let mut entry = json!({"id":"meter","name":"Meter","version":"1.0.0","host":"^2.0.0",
+        "backend":backend,"packages":{TARGET:{"url":"https://example.org/t.zip",
+        "sha256":"b".repeat(64),"size":20,"backend_sha256":"c".repeat(64)}}});
+    for (name, list) in page.as_object().unwrap() {
+        entry[name] = list.clone();
+    }
+    let document = json!({"catalog_version":2,"name":"Fixture","published":"now","tools":[entry]});
+    Catalog::parse_with_backends(&document.to_string())
         .unwrap()
         .tools
-        .remove(0);
-    let candidates = [candidate(PackageKind::Tool, &entry, &src, 0)];
+        .remove(0)
+}
+#[test]
+fn a_tool_brings_what_its_page_and_its_backend_require() {
+    let src = source("acme/catalog");
+    let meter = backend_tool(
+        json!({"requires":[cap("field:acme.page", "^1")]}),
+        json!({"requires":[cap("field:acme.native", "^1")]}),
+    );
+    let page = plugin("acme.page", "1.0.0", "1.0.0", vec![]);
+    let native = plugin(
+        "acme.native",
+        "1.0.0",
+        "1.0.0",
+        vec![cap("field:acme.base", "^1")],
+    );
+    let base = plugin("acme.base", "1.0.0", "1.0.0", vec![]);
+    let candidates = [
+        candidate(PackageKind::Tool, &meter, &src, 0),
+        candidate(PackageKind::Plugin, &page, &src, 0),
+        candidate(PackageKind::Plugin, &native, &src, 0),
+        candidate(PackageKind::Plugin, &base, &src, 0),
+    ];
     let result = solve(&candidates, &[], &BuiltinProviders::default());
-    assert_eq!(result.errors, [Failure::Backend("meter".into())]);
-    assert!(result.adds.is_empty());
+    assert_eq!(result.errors, []);
+    assert_eq!(result.adds, [1, 3, 2, 0]);
+    // Without the backend's provider the whole tool is refused.
+    let result = solve(&candidates[..2], &[], &BuiltinProviders::default());
+    assert_eq!(
+        result.errors,
+        [Failure::Missing(RequirementSite {
+            consumer: "meter".into(),
+            capability: "field:acme.native".into(),
+            range: "^1".into(),
+        })]
+    );
+    // One provider version must suit both halves.
+    let split = backend_tool(
+        json!({"requires":[cap("field:acme.page", "^1")]}),
+        json!({"requires":[cap("field:acme.page", "^2")]}),
+    );
+    let newer = plugin("acme.page", "2.0.0", "2.0.0", vec![]);
+    let candidates = [
+        candidate(PackageKind::Tool, &split, &src, 0),
+        candidate(PackageKind::Plugin, &page, &src, 0),
+        candidate(PackageKind::Plugin, &newer, &src, 1),
+    ];
+    let result = solve(&candidates, &[], &BuiltinProviders::default());
+    assert!(matches!(result.errors[..], [Failure::Conflict(_)]));
 }
 #[test]
 fn eligibility_errors_are_distinct_and_later_eligible_candidate_wins() {
@@ -413,6 +459,7 @@ fn installed_optional_provider_is_used_without_catalog_add() {
         &[Installed {
             manifest: &installed,
             source: &src,
+            backend: None,
         }],
         &BuiltinProviders::default(),
     );
@@ -531,6 +578,7 @@ version = "^7"
         &[Installed {
             manifest: &overlay,
             source: &src,
+            backend: None,
         }],
         &BuiltinProviders::default(),
     );

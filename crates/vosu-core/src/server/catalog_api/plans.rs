@@ -202,6 +202,7 @@ fn resolve<T>(
         .map(|node| Installed {
             manifest: &node.manifest,
             source: &node.record.source,
+            backend: node.record.backend.as_ref(),
         })
         .collect();
     let facts = inner.runtime().host_facts();

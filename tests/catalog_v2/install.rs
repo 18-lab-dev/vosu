@@ -441,3 +441,77 @@ async fn install_process_plugin_commits_with_approval_before_handoff() {
         })
     );
 }
+
+/// vosu cannot run a tool's native backend yet. An install plan can already
+/// review one, so the package itself must be refused before anything changes.
+#[tokio::test]
+async fn a_tool_with_a_backend_is_reviewed_but_its_package_is_still_refused() {
+    let user = source("acme/catalog", false);
+    let fixture = Fixture::new(user.clone());
+    let manifest = format!(
+        "kind = \"tool\"\nmanifest_version = 1\nid = \"meter\"\nname = \"Meter\"\n\
+         version = \"1.0.0\"\nhost = {:?}\n[ui]\nroot = \"web\"\n[backend]\n\
+         root = \"backend\"\nabi_version = 1\n[backend.targets.{TARGET}]\nlibrary = \"lib.so\"\n",
+        host()
+    );
+    let bytes = zip(&[
+        ("manifest.toml".into(), manifest.into_bytes()),
+        ("web/index.html".into(), b"page".to_vec()),
+        ("backend/lib.so".into(), b"native".to_vec()),
+    ]);
+    let url = "https://packages.example.org/meter.zip";
+    let sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let document = json!({"catalog_version":2,"name":"Install","published":"informational",
+        "tools":[{"id":"meter","name":"Meter","version":"1.0.0","host":host(),"backend":{},
+            "packages":{TARGET:{"url":url,"sha256":sha256,"size":bytes.len(),
+                "backend_sha256":"a".repeat(64)}}}]})
+    .to_string();
+    fixture
+        .memory
+        .packages
+        .lock()
+        .unwrap()
+        .insert(url.into(), bytes);
+    assert!(Catalog::parse(&document).is_err());
+    let catalog = Catalog::parse_with_backends(&document).unwrap();
+    let plan = plans::build(
+        &Snapshot {
+            candidates: &[Candidate {
+                kind: PackageKind::Tool,
+                entry: &catalog.tools[0],
+                source: &user.identity,
+                source_order: 0,
+                catalog_order: 0,
+                trusted: false,
+            }],
+            installed: &[],
+            builtins: &BuiltinProviders::default(),
+            application: &vosu::BUNDLE.version(),
+            target: TARGET,
+            max_package_bytes: 512 * 1024 * 1024,
+        },
+        &[Request {
+            kind: PackageKind::Tool,
+            id: "meter",
+            source: &user.identity,
+        }],
+        &CurrentPolicy {
+            generation: SourceGeneration(1),
+            sources: std::slice::from_ref(&user),
+        },
+        prerequisites(),
+    );
+    assert_eq!(plan.view().errors, Vec::<String>::new());
+    assert!(plan.view().adds[0].needs_approval);
+    let job = fixture.confirm(plan, &["meter"]).await;
+    assert_eq!(
+        job.error.as_deref(),
+        Some("package differs from its catalog entry: manifest.backend-unsupported at /backend")
+    );
+    let store = InstalledStore::open(fixture.layout.clone()).unwrap();
+    assert!(store.snapshot().records.is_empty());
+    assert!(!fixture.layout.tools.join("meter").exists());
+}

@@ -178,6 +178,7 @@ impl Fixture {
             .map(|manifest| Installed {
                 manifest,
                 source: &self.official.identity,
+                backend: None,
             })
             .collect();
         let builtins = BuiltinProviders::from_registry(

@@ -10,10 +10,13 @@
 //! synchronous snapshots under this same gate, never network/filesystem work.
 //! No registry lock is held during executor callbacks, downloads or installation.
 //! Catalog polling is deliberately separate from API-v1 action jobs.
+#[cfg(test)]
+mod backend_tests;
 mod build;
 mod confirm;
 #[cfg(test)]
 mod optional_tests;
+mod permissions;
 mod registry;
 #[cfg(test)]
 mod tests;
@@ -25,6 +28,7 @@ pub use build::{
     build_with_optional,
 };
 pub use confirm::{CatalogExecutor, CatalogOperation, ConfirmedPlan};
+pub use permissions::{BackendReview, PageAction, Permission, PermissionChange};
 pub use registry::{
     CatalogJob, ConfirmResponse, MAX_PENDING_PLANS, PLAN_TTL, PlanError, PlanRegistry,
 };

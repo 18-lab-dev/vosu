@@ -8,7 +8,8 @@
 //!    credential-free download (`download`), exact size + SHA-256 from the
 //!    retained handle, staged ZIP preflight on the destination filesystem
 //!    (`preflight`), confined assets and SDK manifest/schema/catalog mirror
-//!    equality plus target library/UI checks (`prepare`);
+//!    equality, a tool backend's digest and target library/UI checks
+//!    (`prepare`);
 //! 3. journals and commits the dependency-first graph all-or-rollback, with
 //!    provenance, approvals and `installed_for` records (`commit`);
 //! 4. only then hands committed packages to the runtime under the **current**
@@ -27,6 +28,8 @@ mod prepare;
 mod recovery;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_backend;
 #[cfg(test)]
 mod tests_commit;
 #[cfg(test)]
@@ -60,7 +63,18 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 use tokio_util::sync::CancellationToken;
-use vosu_plugin_api::manifest::{PackageKind, Runtime};
+use vosu_plugin_api::manifest::{PackageKind, PackageManifest, Runtime, ValidationError};
+
+/// Every staged and installed manifest is read here. vosu refuses a tool with
+/// a native backend until it can run one; only this crate's unit tests read
+/// the full format, so that they can install such a tool.
+fn parse_package(text: &str) -> Result<PackageManifest, ValidationError> {
+    if cfg!(test) {
+        PackageManifest::parse_with_backends(text)
+    } else {
+        PackageManifest::parse(text)
+    }
+}
 
 /// Distinct package roots plus records/journal state and private downloads.
 /// Each kind root holds its own staging and backups, so every publication
@@ -151,6 +165,10 @@ pub enum InstallError {
     Manifest(String),
     #[error("package has no library for this host target")]
     MissingTarget,
+    #[error("invalid tool backend: {0}")]
+    Backend(String),
+    #[error("the native backend of {0} is not the reviewed one; review it again")]
+    BackendChanged(String),
     #[error("{0} appears twice in one plan")]
     DuplicateAdd(String),
     #[error("{0} exists but is not managed by the catalog; it is never overwritten")]
@@ -171,7 +189,7 @@ pub enum InstallError {
     Layout,
     #[error("install worker failed")]
     Worker,
-    #[error("installed process plugin did not stop: {0}")]
+    #[error("installed native code did not stop: {0}")]
     Stop(String),
     #[error("filesystem operation failed: {0}")]
     Io(String),
@@ -276,7 +294,9 @@ pub trait RuntimeHandoff: Send + Sync {
         None
     }
     fn load_plugin(self: Arc<Self>, request: LoadRequest) -> HandoffFuture<'static, LoadStatus>;
-    /// Blocking, called before directories move or on source revocation.
+    /// Blocking, called before directories move or on source revocation. `id`
+    /// is a process plugin's id, or `tool.<tool id>` for a tool's backend; the
+    /// same holds for the two calls below.
     /// Returns whether the old generation should resume if publication fails.
     fn stop_process(&self, _id: &str) -> Result<bool, String> {
         Ok(false)
@@ -550,15 +570,12 @@ async fn execute(
             },
             |next| {
                 for record in next.iter().rev() {
-                    if current
+                    if let Some(id) = current
                         .record(record.package_kind(), &record.id)
-                        .and_then(|previous| previous.artifact.as_ref())
-                        .is_some_and(|artifact| artifact.runtime == Runtime::Process)
+                        .and_then(InstalledRecord::process_id)
                     {
-                        let resume = handoff
-                            .stop_process(&record.id)
-                            .map_err(InstallError::Stop)?;
-                        stopped.push((record.id.clone(), resume));
+                        let resume = handoff.stop_process(&id).map_err(InstallError::Stop)?;
+                        stopped.push((id, resume));
                     }
                 }
                 if let (Some(migration), Some(replacement)) = (migration, &replacement) {
@@ -758,10 +775,7 @@ pub(crate) fn installed_settings_schema(
     layout: &InstallLayout,
     record: &InstalledRecord,
 ) -> Result<Option<vosu_plugin_api::manifest::settings::SettingsSchema>, InstallError> {
-    use vosu_plugin_api::manifest::{
-        PackageManifest,
-        settings::{MAX_SETTINGS_SCHEMA_BYTES, SettingsSchema},
-    };
+    use vosu_plugin_api::manifest::settings::{MAX_SETTINGS_SCHEMA_BYTES, SettingsSchema};
     let PackageManifest::Plugin(plugin) = read_manifest(layout, record)? else {
         return Ok(None);
     };

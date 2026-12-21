@@ -14,8 +14,8 @@ for the package format and for what the host must do.
 `PackageManifest::parse_with_backends` and `Catalog::parse_with_backends`. The
 host does not run backends yet. Until it does, `PackageManifest::parse` and
 `Catalog::parse` refuse them (`manifest.backend-unsupported`,
-`catalog.backend-unsupported`), and so does every install plan. A page is never
-installed or served without the backend it needs.
+`catalog.backend-unsupported`). A page is never installed or served without
+the backend it needs.
 
 ## Which one to write
 

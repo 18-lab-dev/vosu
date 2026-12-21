@@ -232,7 +232,14 @@ pub(super) fn entries(inner: &Inner) -> ApiResult {
                 .iter()
                 .find(|record| record.package_kind() == candidate.kind && record.id == entry.id);
             let fixture = candidate.source.identity.is_official_fixture();
-            let view = json!({
+            // A page and its backend may name the same capability.
+            let mut requires: Vec<&str> = entry.requires.iter().map(|r| r.id.as_str()).collect();
+            for requirement in entry.backend.iter().flat_map(|backend| &backend.requires) {
+                if !requires.contains(&requirement.id.as_str()) {
+                    requires.push(&requirement.id);
+                }
+            }
+            let mut view = json!({
                 "kind": kind_name(candidate.kind),
                 "id": entry.id,
                 "name": entry.name,
@@ -252,7 +259,7 @@ pub(super) fn entries(inner: &Inner) -> ApiResult {
                     Runtime::InProcess => "in-process",
                 }),
                 "game": entry.matcher.is_some(),
-                "requires": entry.requires.iter().map(|r| &r.id).collect::<Vec<_>>(),
+                "requires": requires,
                 "host_supported": candidate.support.host == HostSupport::Supported,
                 "target_supported": candidate.support.target,
                 "too_large": match (size, limit) {
@@ -265,6 +272,10 @@ pub(super) fn entries(inner: &Inner) -> ApiResult {
                     "installed_for": record.installed_for,
                 }), record.fixture)),
             });
+            if entry.backend.is_some() {
+                view["backend"] = true.into();
+                view["runtime"] = "process".into();
+            }
             super::mark_fixture(view, fixture)
         })
         .collect();

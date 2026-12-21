@@ -5,10 +5,10 @@
 use super::{InstallError, InstallLayout};
 use crate::catalog::{approvals::Artifact, plans::Reason, sources::SourceIdentity};
 use crate::plugin::approval::{ApprovalRecord, Digests, Provenance, Sha256Digest};
-use crate::plugin::backend::{BackendApproval, BackendOrigin};
+use crate::plugin::backend::{BackendApproval, BackendDigests, BackendOrigin};
 use serde::{Deserialize, Serialize};
 use std::{io::Write as _, path::Path};
-use vosu_plugin_api::manifest::{PackageKind, PackageManifest};
+use vosu_plugin_api::manifest::{PackageKind, PackageManifest, Runtime, backend_id};
 
 pub const RECORDS_FILE: &str = "catalog-installed.json";
 pub const MAX_RECORDS: usize = 1024;
@@ -71,6 +71,22 @@ pub struct InstalledBackend {
     /// At most one: approving another backend replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<BackendApproval>,
+}
+impl InstalledBackend {
+    pub fn digests(&self) -> BackendDigests {
+        BackendDigests {
+            backend_sha256: self.backend_sha256,
+            library_sha256: self.library_sha256,
+        }
+    }
+    /// Whether the user approved exactly this backend. For a tool from an
+    /// untrusted source, that one review is also what trusts its page.
+    pub fn is_approved(&self) -> bool {
+        self.approval.as_ref().is_some_and(|approval| {
+            approval.backend_sha256 == self.backend_sha256
+                && approval.library_sha256 == self.library_sha256
+        })
+    }
 }
 
 /// One committed package. `artifact` is present exactly for plugins and binds
@@ -139,22 +155,36 @@ impl InstalledRecord {
         })
     }
 
-    /// A `backend` belongs to a tool built for one native target, and its
-    /// approval to exactly this tool from exactly this source.
-    fn backend_is_consistent(&self) -> bool {
-        let Some(backend) = &self.backend else {
-            return true;
-        };
+    /// The approval a user gives this tool's recorded backend.
+    pub(super) fn backend_approval(&self) -> Option<BackendApproval> {
         let origin = BackendOrigin::Installed {
             source: self.source.as_str().to_owned(),
             fixture: self.fixture,
         };
+        Some(self.backend.as_ref()?.digests().approval(&self.id, origin))
+    }
+
+    /// A `backend` belongs to a tool built for one native target, and its
+    /// approval to exactly this tool from exactly this source.
+    fn backend_is_consistent(&self) -> bool {
+        let (Some(backend), Some(expected)) = (&self.backend, self.backend_approval()) else {
+            return true;
+        };
         self.kind == InstalledKind::Tool
             && vosu_plugin_api::manifest::valid_native_target(&self.target)
             && backend.approval.as_ref().is_none_or(|approval| {
-                approval.id == vosu_plugin_api::manifest::backend_id(&self.id)
-                    && approval.origin == origin
+                approval.id == expected.id && approval.origin == expected.origin
             })
+    }
+
+    /// The host identity of the separate process this package may run: a
+    /// process plugin's id, or a tool's backend id.
+    pub(in crate::catalog) fn process_id(&self) -> Option<String> {
+        match (&self.artifact, &self.backend) {
+            (Some(artifact), _) if artifact.runtime == Runtime::Process => Some(self.id.clone()),
+            (None, Some(_)) => Some(backend_id(&self.id)),
+            _ => None,
+        }
     }
 
     pub(crate) fn matches_approval(&self, digests: Digests) -> bool {
@@ -287,7 +317,7 @@ pub(crate) fn read_manifest(
         vosu_plugin_api::manifest::files::MAX_MANIFEST_BYTES,
     )
     .map_err(|_| mismatch())?;
-    let manifest = PackageManifest::parse(&text).map_err(|_| mismatch())?;
+    let manifest = super::parse_package(&text).map_err(|_| mismatch())?;
     let fields = manifest.fields();
     if manifest.kind() != record.package_kind()
         || fields.id != record.id

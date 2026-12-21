@@ -124,6 +124,7 @@ root = "ui"
     let installed = [Installed {
         manifest: &consumer,
         source: &source,
+        backend: None,
     }];
     let snapshot = Snapshot {
         candidates: &[],

@@ -1,5 +1,6 @@
 //! Immutable installed provenance and the consent bound to a reviewed plan.
 use super::sources::SourceIdentity;
+use crate::plugin::approval::Sha256Digest;
 use serde::{Deserialize, Serialize, Serializer};
 use vosu_plugin_api::manifest::Runtime;
 
@@ -25,21 +26,33 @@ fn serialize_runtime<S: Serializer>(runtime: &Runtime, serializer: S) -> Result<
     })
 }
 
-/// Explicit consent to one exact plan add, not a stored execution approval.
-/// Commit produces the A5.5 record from the corresponding verified archive.
+/// The exact native backend of one tool, as its reviewed catalog entry names
+/// it. No version and no package hash: a page-only update changes both.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Approval {
-    artifact: Artifact,
+pub struct BackendArtifact {
+    pub tool: String,
+    pub source: SourceIdentity,
+    pub backend_sha256: Sha256Digest,
+}
+
+/// Explicit consent to one exact plan add, not a stored execution approval.
+/// Commit produces the stored record from the corresponding verified archive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Approval {
+    Artifact(Artifact),
+    Backend(BackendArtifact),
 }
 impl Approval {
     /// Called only after explicit confirmation of this exact native plan add.
     pub fn grant(artifact: &Artifact) -> Self {
-        Self {
-            artifact: artifact.clone(),
-        }
+        Self::Artifact(artifact.clone())
     }
     pub fn matches(&self, artifact: &Artifact) -> bool {
-        self.artifact == *artifact
+        matches!(self, Self::Artifact(approved) if approved == artifact)
+    }
+    pub fn matches_backend(&self, backend: &BackendArtifact) -> bool {
+        matches!(self, Self::Backend(approved) if approved == backend)
     }
 }

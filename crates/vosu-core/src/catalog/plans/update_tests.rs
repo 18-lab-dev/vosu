@@ -3,9 +3,14 @@
 //! other's installed version.
 use super::*;
 use crate::catalog::{
+    install::InstalledBackend,
     resolver::{BuiltinProviders, Candidate, Installed, Request, Snapshot},
     sources::{SourceGeneration, SourceIdentity},
     trust::CurrentPolicy,
+};
+use crate::plugin::{
+    approval::Sha256Digest,
+    backend::{BackendDigests, BackendOrigin},
 };
 use PackageKind::{Plugin, Tool};
 use semver::Version;
@@ -30,6 +35,17 @@ pub(super) struct Package {
     pub(super) source: &'static str,
     pub(super) host: &'static str,
     pub(super) size: u64,
+    pub(super) backend: Option<Backend>,
+}
+/// A tool's native backend. `digest` fills its digest, and `approved` is about
+/// the installed one.
+#[derive(Clone, Copy)]
+pub(super) struct Backend {
+    pub(super) digest: u8,
+    pub(super) requires: Requires,
+    pub(super) optional: Requires,
+    pub(super) user_namespaces: bool,
+    pub(super) approved: bool,
 }
 pub(super) const fn package(
     kind: PackageKind,
@@ -46,6 +62,7 @@ pub(super) const fn package(
         source: "acme/catalog",
         host: "^2",
         size: 9,
+        backend: None,
     }
 }
 impl Package {
@@ -58,7 +75,7 @@ impl Package {
         };
         let mut entry = json!({"id": self.id, "name": self.id, "version": self.version,
             "host": self.host, "requires": list(self.requires), "optional": list(self.optional)});
-        let zip = json!({"url": "https://example.org/p.zip", "sha256": "ab".repeat(32),
+        let mut zip = json!({"url": "https://example.org/p.zip", "sha256": "ab".repeat(32),
             "size": self.size});
         let array = if self.kind == Plugin {
             entry["runtime"] = json!("process");
@@ -66,11 +83,22 @@ impl Package {
                 "version": self.version, "schema_version": self.version, "lanes": []}]);
             entry["packages"] = json!({TARGET: zip});
             "plugins"
+        } else if let Some(backend) = self.backend {
+            entry["backend"] = json!({"linux_user_namespaces": backend.user_namespaces,
+                "requires": list(backend.requires), "optional": list(backend.optional),
+                "actions": [
+                    {"name": "queue.add", "title": "Queue", "args_schema": "a.json",
+                        "result_schema": "r.json", "session": "none"},
+                    {"name": "queue.repair", "title": "Repair", "args_schema": "a.json",
+                        "result_schema": "r.json", "session": "none", "cli": true, "page": false}]});
+            zip["backend_sha256"] = json!(format!("{:02x}", backend.digest).repeat(32));
+            entry["packages"] = json!({TARGET: zip});
+            "tools"
         } else {
             entry["packages"] = json!({"any": zip});
             "tools"
         };
-        let catalog = Catalog::parse(
+        let catalog = Catalog::parse_with_backends(
             &json!({"catalog_version": 2, "name": "Fixture",
                 "published": "2026-11-24T00:00:00Z", array: [entry]})
             .to_string(),
@@ -94,13 +122,40 @@ impl Package {
                 self.id, self.version
             );
         }
-        for (id, version) in self.requires {
-            text += &format!("[[requires]]\nid = {id:?}\nversion = {version:?}\n");
+        let mut list = |table: &str, capabilities: Requires| {
+            for (id, version) in capabilities {
+                text += &format!("[[{table}]]\nid = {id:?}\nversion = {version:?}\n");
+            }
+        };
+        list("requires", self.requires);
+        list("optional", self.optional);
+        if let Some(backend) = self.backend {
+            list("backend.requires", backend.requires);
+            list("backend.optional", backend.optional);
+            text += "[backend]\nroot = \"backend\"\nabi_version = 1\n";
+            text += &format!("[backend.targets.{TARGET}]\nlibrary = \"lib.so\"\n");
         }
         if self.kind == Tool {
             text += "[ui]\nroot = \"ui\"\n";
         }
-        PackageManifest::parse(&text).unwrap()
+        PackageManifest::parse_with_backends(&text).unwrap()
+    }
+    fn installed_backend(self) -> Option<InstalledBackend> {
+        let backend = self.backend?;
+        let digests = BackendDigests {
+            backend_sha256: Sha256Digest([backend.digest; 32]),
+            library_sha256: Sha256Digest([1; 32]),
+        };
+        let origin = BackendOrigin::Installed {
+            source: self.source.into(),
+            fixture: false,
+        };
+        Some(InstalledBackend {
+            backend_sha256: digests.backend_sha256,
+            library_sha256: digests.library_sha256,
+            linux_user_namespaces: backend.user_namespaces,
+            approval: backend.approved.then(|| digests.approval(self.id, origin)),
+        })
     }
 }
 
@@ -120,6 +175,31 @@ pub(super) fn plan_with(
     request: Package,
     chosen: &[Package],
 ) -> PlanView {
+    pinned(installed, offered, request, chosen).view().clone()
+}
+
+/// What [`pinned`] is built with, for a confirmation.
+pub(super) fn prerequisites() -> Prerequisites {
+    Prerequisites {
+        source_generation: 1,
+        trust_generation: 1,
+        private_generation: 1,
+        credential_generation: 1,
+        installed_generation: 1,
+        limit_generation: 1,
+        snapshot_fingerprint: [0; 32],
+        application: "2.1.0".into(),
+        target: TARGET.into(),
+        max_package_bytes: 100,
+    }
+}
+
+pub(super) fn pinned(
+    installed: &[Package],
+    offered: &[Package],
+    request: Package,
+    chosen: &[Package],
+) -> PinnedPlan {
     let entries: Vec<_> = offered
         .iter()
         .map(|p| (p.kind, p.entry(), identity(p.source)))
@@ -138,11 +218,15 @@ pub(super) fn plan_with(
         .collect();
     let manifests: Vec<_> = installed
         .iter()
-        .map(|p| (p.manifest(), identity(p.source)))
+        .map(|p| (p.manifest(), identity(p.source), p.installed_backend()))
         .collect();
     let installed: Vec<_> = manifests
         .iter()
-        .map(|(manifest, source)| Installed { manifest, source })
+        .map(|(manifest, source, backend)| Installed {
+            manifest,
+            source,
+            backend: backend.as_ref(),
+        })
         .collect();
     let chosen: Vec<_> = chosen.iter().map(|p| (p, identity(p.source))).collect();
     let chosen: Vec<_> = chosen
@@ -172,21 +256,8 @@ pub(super) fn plan_with(
             generation: SourceGeneration(1),
             sources: &[],
         },
-        Prerequisites {
-            source_generation: 1,
-            trust_generation: 1,
-            private_generation: 1,
-            credential_generation: 1,
-            installed_generation: 1,
-            limit_generation: 1,
-            snapshot_fingerprint: [0; 32],
-            application: "2.1.0".into(),
-            target: TARGET.into(),
-            max_package_bytes: 100,
-        },
+        prerequisites(),
     )
-    .view()
-    .clone()
 }
 
 /// `(id, installed version, new version, reason)` in install order.

@@ -1,10 +1,12 @@
+use super::permissions::{BackendReview, Permission, PermissionChange, changes, permissions};
 use crate::{
     catalog::{
-        approvals::Artifact,
+        approvals::{Approval, Artifact, BackendArtifact},
         resolver::{self, Node, Request, Snapshot},
         sources::SourceIdentity,
         trust::{CurrentPolicy, TrustTier},
     },
+    plugin::approval::Sha256Digest,
     state::InternalGrant,
 };
 use ring::digest::{SHA256, digest};
@@ -65,6 +67,17 @@ pub struct PlanAdd {
     pub fixture: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub linux_user_namespaces: bool,
+    /// What the page of a tool with a backend may use. The backend's own
+    /// permissions are in `backend`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub page_permissions: Vec<Permission>,
+    /// How this update changes what a tool's page may use. Confirming the plan
+    /// accepts it; no approval depends on it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub page_permission_changes: Vec<PermissionChange>,
+    /// Present exactly for a tool with a native backend.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<BackendReview>,
 }
 /// An optional provider this plan does not install. Choosing it means asking
 /// for a new plan that names it, which then reviews it as an ordinary add.
@@ -98,8 +111,20 @@ pub struct PinnedAdd {
     pub fixture: bool,
     pub package_target: String,
     pub package_limit_bytes: u64,
+    /// A plugin's native code.
     pub artifact: Option<Artifact>,
+    /// A tool's native code.
+    pub backend: Option<BackendArtifact>,
     pub reason: Reason,
+}
+impl PinnedAdd {
+    /// Consent to this add's exact native code.
+    pub(super) fn approval(&self) -> Option<Approval> {
+        self.artifact
+            .as_ref()
+            .map(Approval::grant)
+            .or_else(|| self.backend.clone().map(Approval::Backend))
+    }
 }
 #[derive(Debug)]
 pub struct PinnedPlan {
@@ -138,7 +163,13 @@ impl PinnedPlan {
             .iter()
             .map(|a| {
                 let p = &a.entry.packages[&a.package_target];
-                (&a.package_target, &p.url, &p.sha256, p.size)
+                (
+                    &a.package_target,
+                    &p.url,
+                    &p.sha256,
+                    p.size,
+                    &p.backend_sha256,
+                )
             })
             .collect();
         let bytes = serde_json::to_vec(&(
@@ -234,9 +265,13 @@ pub fn build_with_optional(
     for i in resolution.adds {
         let candidate = &snapshot.candidates[i];
         let entry = candidate.entry;
-        let native = candidate.kind == PackageKind::Plugin;
+        let native = entry.has_native_code(candidate.kind);
         let target = entry.package_target(candidate.kind, snapshot.target);
-        let artifact = if native {
+        let installed = snapshot.installed.iter().find(|installed| {
+            installed.manifest.kind() == candidate.kind
+                && installed.manifest.fields().id == entry.id
+        });
+        let artifact = if candidate.kind == PackageKind::Plugin {
             let package = &entry.packages[target];
             let hash = decode_hash(&package.sha256);
             match (hash, entry.runtime) {
@@ -256,12 +291,52 @@ pub fn build_with_optional(
         } else {
             None
         };
-        let requirement = match artifact.as_ref().map(|a| policy.requirement(a)).transpose() {
+        let mut requirement = match artifact.as_ref().map(|a| policy.requirement(a)).transpose() {
             Ok(value) => value,
             Err(error) => {
                 errors.push(format!("{}: {error}", entry.id));
                 continue;
             }
+        };
+        let mut backend = None;
+        let mut review = None;
+        if let Some(declared) = &entry.backend {
+            let Some(backend_sha256) = entry.packages[target]
+                .backend_sha256
+                .as_deref()
+                .and_then(decode_hash)
+                .map(Sha256Digest)
+            else {
+                errors.push("invalid native artifact metadata".into());
+                continue;
+            };
+            let previous = installed
+                .filter(|installed| installed.source == candidate.source)
+                .and_then(|installed| installed.backend)
+                .filter(|previous| previous.backend_sha256 == backend_sha256);
+            let mut needed =
+                policy.backend_requirement(candidate.source, declared.linux_user_namespaces);
+            // Commit carries an approval of exactly this backend over.
+            needed.needs_approval &= previous.is_none_or(|previous| !previous.is_approved());
+            requirement = Some(needed);
+            review = Some(BackendReview::new(declared, previous.is_none()));
+            backend = Some(BackendArtifact {
+                tool: entry.id.clone(),
+                source: candidate.source.clone(),
+                backend_sha256,
+            });
+        }
+        let page = if candidate.kind == PackageKind::Tool {
+            permissions(&entry.requires, &entry.optional)
+        } else {
+            Vec::new()
+        };
+        let page_permission_changes = match installed {
+            Some(installed) if candidate.kind == PackageKind::Tool => {
+                let fields = installed.manifest.fields();
+                changes(permissions(fields.requires, fields.optional), &page)
+            }
+            _ => Vec::new(),
         };
         let reason = if requests.iter().any(|r| requested(r, i)) {
             Reason::Requested
@@ -284,25 +359,26 @@ pub fn build_with_optional(
             kind: candidate.kind,
             source: candidate.source.clone(),
             version: entry.version.clone(),
-            installed_version: snapshot
-                .installed
-                .iter()
-                .find(|installed| {
-                    installed.manifest.kind() == candidate.kind
-                        && installed.manifest.fields().id == entry.id
-                })
+            installed_version: installed
                 .map(|installed| installed.manifest.fields().version.to_owned()),
             reason,
             native,
             trust: requirement.map(|r| r.trust),
-            runtime: artifact.as_ref().map(|a| match a.runtime {
-                Runtime::Process => "process",
-                Runtime::InProcess => "in-process",
-            }),
+            runtime: match &artifact {
+                Some(artifact) if artifact.runtime == Runtime::InProcess => Some("in-process"),
+                _ => native.then_some("process"),
+            },
             needs_approval: requirement.is_some_and(|r| r.needs_approval),
             requires_internal_paths,
             fixture,
-            linux_user_namespaces: artifact.as_ref().is_some_and(|a| a.linux_user_namespaces),
+            linux_user_namespaces: artifact.as_ref().is_some_and(|a| a.linux_user_namespaces)
+                || entry
+                    .backend
+                    .as_ref()
+                    .is_some_and(|backend| backend.linux_user_namespaces),
+            page_permissions: if review.is_some() { page } else { Vec::new() },
+            page_permission_changes,
+            backend: review,
         });
         adds.push(PinnedAdd {
             entry: Arc::new(entry.clone()),
@@ -312,6 +388,7 @@ pub fn build_with_optional(
             package_target: target.into(),
             package_limit_bytes: snapshot.max_package_bytes,
             artifact,
+            backend,
             reason,
         });
     }

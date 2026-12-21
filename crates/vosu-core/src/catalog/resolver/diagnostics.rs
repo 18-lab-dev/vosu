@@ -20,8 +20,6 @@ pub enum Failure {
     Size(String),
     #[error("untrusted in-process runtime: {0}")]
     Runtime(String),
-    #[error("this vosu cannot install tools with a native backend yet: {0}")]
-    Backend(String),
     #[error("missing provider: {0:?}")]
     Missing(RequirementSite),
     #[error("conflicting requirements: {0:?}")]
