@@ -6,9 +6,33 @@ use std::{
 
 use vosu_plugin_api::manifest::{ToolManifest, files, settings::MAX_SETTINGS_SCHEMA_BYTES};
 
-use super::{ToolRegistry, settings};
+use super::{PackageKind, ToolRegistry, catalog, settings};
 
 impl ToolRegistry {
+    /// Switches on local official builds of tools (the `local-official-builds`
+    /// startup switch, shared with plugins).
+    pub(crate) fn set_local_official(&self, enabled: bool) {
+        self.local_official
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn local_official(&self) -> bool {
+        self.local_official
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether an import of `id` is a local build of a tool installed from an
+    /// official catalog source: it replaces the catalog copy's files in place,
+    /// and the catalog record stays, so trust still comes from that record.
+    pub(crate) fn local_official_replacement(&self, id: &str) -> bool {
+        self.local_official()
+            && self.catalog.as_ref().is_some_and(|store| {
+                store
+                    .map_record(PackageKind::Tool, id, catalog::official_record)
+                    .unwrap_or(false)
+            })
+    }
+
     pub(crate) fn import_root(&self) -> &Path {
         &self.data
     }
@@ -43,8 +67,15 @@ impl ToolRegistry {
     }
 
     /// Clear trust before the new files become visible to any registry or
-    /// tool-host snapshot, including ones still tied to the old folder.
-    pub(crate) fn prepare_import(&self, id: &str, destination: &Path) -> io::Result<()> {
+    /// tool-host snapshot, including ones still tied to the old folder. A
+    /// local official build keeps the saved state: its trust comes from the
+    /// catalog record, which stays.
+    pub(crate) fn prepare_import(
+        &self,
+        id: &str,
+        destination: &Path,
+        local_official: bool,
+    ) -> io::Result<()> {
         let previous: Vec<_> = self
             .entries
             .lock()
@@ -55,6 +86,23 @@ impl ToolRegistry {
             })
             .map(|(key, entry)| (key == &entry.id, Arc::clone(entry)))
             .collect();
+        if !local_official {
+            self.clear_saved_trust(id, &previous)?;
+        }
+        for (primary, entry) in previous {
+            entry.package.revoke();
+            if primary {
+                self.invalidate_tool(&entry.id);
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_saved_trust(
+        &self,
+        id: &str,
+        previous: &[(bool, Arc<super::Entry>)],
+    ) -> io::Result<()> {
         super::replaces::edit_saved(&self.config, Some(self), |saved| {
             let mut changed = false;
             let displaced = previous
@@ -70,14 +118,7 @@ impl ToolRegistry {
                 }
             }
             Ok(changed)
-        })?;
-        for (primary, entry) in previous {
-            entry.package.revoke();
-            if primary {
-                self.invalidate_tool(&entry.id);
-            }
-        }
-        Ok(())
+        })
     }
 
     pub(crate) fn validate_import(root: &Path, tool: &ToolManifest) -> Result<(), String> {

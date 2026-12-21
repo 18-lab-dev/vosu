@@ -140,6 +140,9 @@ pub struct ToolRegistry {
     trusted_sources: std::sync::OnceLock<TrustedSourceCheck>,
     /// System file manager opener for `POST /api/tools/open-root`.
     opener: Mutex<Arc<dyn crate::server::overlay_folders::FolderOpener>>,
+    /// On in a `local-official-builds` build whose startup switch is on: an
+    /// import may replace a tool installed from an official catalog source.
+    local_official: AtomicBool,
 }
 
 /// Whether a newer installable version of the installed tool `id` is
@@ -371,6 +374,7 @@ impl ToolRegistry {
             dependencies: std::sync::OnceLock::new(),
             trusted_sources: std::sync::OnceLock::new(),
             opener: Mutex::new(Arc::new(crate::server::overlay_folders::SystemOpener)),
+            local_official: AtomicBool::new(false),
         });
         registry.recover_replacement().map_err(io::Error::other)?;
         registry.rescan().await;

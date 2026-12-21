@@ -403,6 +403,120 @@ async fn package_import_routes_publish_only_valid_local_packages() {
     assert!(data.join("catalog/catalog-installed.json").is_file());
 }
 
+/// A build with `local-official-builds` replaces a tool installed from the
+/// official catalog source with an uploaded local build, in place, and the
+/// tool keeps the official trust its catalog record grants; any other build
+/// refuses the upload as catalog-managed and leaves the catalog copy alone.
+#[tokio::test]
+async fn a_local_build_of_an_official_catalog_tool_replaces_it_only_with_the_feature() {
+    let local_official = cfg!(feature = "local-official-builds");
+    let root = TempDir::new().unwrap();
+    let (mut command, config) = isolated_daemon(root.path());
+    let data = if cfg!(windows) {
+        config.clone()
+    } else {
+        smoke_channel().root(root.path().join("data/vosu"))
+    };
+    let overlay_port = available_port();
+    let dashboard_port = available_port();
+    let dashboard = format!("http://127.0.0.1:{dashboard_port}");
+    fs::create_dir_all(&config).unwrap();
+    let text = toml_config(overlay_port, &data.join("static")).replace(
+        "DASHBOARD_PORT = 0",
+        &format!("DASHBOARD_PORT = {dashboard_port}"),
+    );
+    fs::write(config.join("vosu.toml"), text).unwrap();
+
+    let id = Kind::Tool.id("official");
+    let installed = data.join("tools").join(&id);
+    fs::create_dir_all(installed.join("web")).unwrap();
+    fs::write(installed.join("manifest.toml"), Kind::Tool.manifest(&id)).unwrap();
+    fs::write(installed.join("web/index.html"), b"catalog build").unwrap();
+    fs::create_dir_all(data.join("catalog")).unwrap();
+    fs::write(
+        data.join("catalog/catalog-installed.json"),
+        serde_json::to_vec(&json!({"format": 1, "generation": 1, "records": [{
+            "kind": "tool", "id": id, "source": "18-lab-dev/vosu-tools", "version": "1.0.0",
+            "target": "any", "sha256": "0".repeat(64), "artifact": null, "installed_for": "requested",
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let log = fs::File::create_new(root.path().join("daemon.log")).unwrap();
+    command.stdout(log.try_clone().unwrap()).stderr(log);
+    let _guard = ChildGuard(Some(command.spawn().unwrap()));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let page = bounded!(wait_get(&client, &format!("{dashboard}/")));
+    let page = bounded!(page.text()).unwrap();
+    let csrf = page
+        .split("\"csrf\":\"")
+        .nth(1)
+        .expect("page CSRF context")
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    let get = |path: String| {
+        let request = client.get(format!("{dashboard}{path}"));
+        async move { bounded!(bounded!(request.send()).unwrap().json::<Value>()).unwrap() }
+    };
+    let view = get(format!("/api/tools/{id}")).await;
+    assert_eq!(view["source"], "official", "{view}");
+    assert_eq!(view["status"], "running", "{view}");
+    let listing = get("/api/tools".into()).await;
+    assert_eq!(
+        listing.get("local_official_builds").is_some(),
+        local_official,
+        "{listing}"
+    );
+
+    let response = bounded!(
+        client
+            .post(format!(
+                "{dashboard}/api/tools/import?filename=local.zip&replace=true"
+            ))
+            .header("Origin", &dashboard)
+            .header("X-Vosu-CSRF", &csrf)
+            .body(Kind::Tool.archive(&id, false, b"local build"))
+            .send()
+    )
+    .unwrap();
+    if !local_official {
+        assert_error(response, 409, "catalog_managed").await;
+        assert_eq!(
+            fs::read(installed.join("web/index.html")).unwrap(),
+            b"catalog build"
+        );
+        return;
+    }
+    assert_imported(response, &id).await;
+    assert_eq!(
+        fs::read(installed.join("web/index.html")).unwrap(),
+        b"local build"
+    );
+    let view = get(format!("/api/tools/{id}")).await;
+    assert_eq!(view["source"], "official", "{view}");
+    assert_eq!(view["trusted"], true, "{view}");
+    assert_eq!(view["status"], "running", "{view}");
+    let served = bounded!(
+        client
+            .get(format!("http://127.0.0.1:{overlay_port}/tools/{id}/"))
+            .send()
+    )
+    .unwrap();
+    assert!(bounded!(served.text()).unwrap().contains("local build"));
+    // The catalog record stays.
+    let records: Value =
+        serde_json::from_slice(&fs::read(data.join("catalog/catalog-installed.json")).unwrap())
+            .unwrap();
+    assert_eq!(records["records"][0]["id"], id.as_str(), "{records}");
+}
+
 async fn assert_error(response: reqwest::Response, status: u16, code: &str) -> Value {
     let actual = response.status();
     let body = bounded!(response.text()).unwrap();

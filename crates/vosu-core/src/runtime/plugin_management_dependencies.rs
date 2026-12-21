@@ -35,6 +35,8 @@ impl Package {
 impl PluginManagement {
     pub(in crate::runtime) fn attach_tools(&mut self, tools: &Arc<crate::tools::ToolRegistry>) {
         self.tools = Arc::downgrade(tools);
+        // One startup switch covers local official builds of plugins and tools.
+        tools.set_local_official(self.local_official.enabled());
     }
 
     pub(in crate::runtime) fn dependency_source(self: &Arc<Self>) -> DependencySource {

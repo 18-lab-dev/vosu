@@ -252,3 +252,98 @@ async fn mismatched_drop_in_sorting_before_catalog_tool_does_not_shadow_it() {
 
     bounded!(registry.shutdown());
 }
+
+/// A local official build may replace only a tool installed from an official
+/// catalog source, only once the `local-official-builds` startup switch is
+/// on; the replaced files keep the trust the catalog record grants.
+#[tokio::test]
+async fn local_official_builds_replace_only_official_catalog_tools_and_keep_their_trust() {
+    use crate::catalog::install::{
+        InstallLayout, InstalledFor, InstalledKind, InstalledRecord, InstalledStore, RECORDS_FILE,
+    };
+    use crate::catalog::sources::SourceIdentity;
+
+    let root = tempfile::tempdir().unwrap();
+    let tools_dir = root.path().join("data");
+    let catalog_state = root.path().join("catalog");
+    fs::create_dir_all(&catalog_state).unwrap();
+    put(&tools_dir, "z-cat", "");
+    put(&tools_dir, "z-user-cat", "");
+    let record = |id: &str, source: &str| InstalledRecord {
+        kind: InstalledKind::Tool,
+        id: id.into(),
+        version: "1.0.0".into(),
+        source: SourceIdentity::parse(source).unwrap().identity,
+        fixture: false,
+        target: "any".into(),
+        sha256: "a".repeat(64),
+        artifact: None,
+        process_digests: None,
+        approval: None,
+        installed_for: InstalledFor::Requested,
+    };
+    atomic_json(
+        &catalog_state.join(RECORDS_FILE),
+        &json!({"format": 1, "generation": 1, "records": [
+            record("z-cat", "18-lab-dev/vosu-tools"),
+            record("z-user-cat", "community/tools"),
+        ]}),
+    )
+    .unwrap();
+    let layout = InstallLayout::new(
+        catalog_state.clone(),
+        catalog_state.join("plugins"),
+        tools_dir.clone(),
+        root.path().join("overlays"),
+        root.path().join("downloads"),
+    )
+    .unwrap();
+    let installed = Arc::new(InstalledStore::open(layout).unwrap());
+    let registry = bounded!(ToolRegistry::new(
+        root.path().join("config"),
+        tools_dir.clone(),
+        root.path().join("cache"),
+        ExtraRoots {
+            dev: Vec::new(),
+            catalog: Some(installed),
+        },
+        "http://127.0.0.1:25150".into(),
+        Some("http://127.0.0.1:25151".into()),
+        semver::Version::parse(FIXTURE_VERSION).unwrap(),
+    ))
+    .unwrap();
+    registry.activate(None);
+
+    let listing = || async {
+        value(bounded!(
+            registry.dashboard(request(Method::GET, "/api/tools"), Bytes::new())
+        ))
+        .await
+    };
+    // Without the switch no catalog tool is replaceable.
+    assert!(!registry.local_official_replacement("z-cat"));
+    assert!(listing().await.get("local_official_builds").is_none());
+    registry.set_local_official(true);
+    assert!(registry.local_official_replacement("z-cat"));
+    assert!(!registry.local_official_replacement("z-user-cat"));
+    assert!(!registry.local_official_replacement("not-installed"));
+    assert_eq!(listing().await["local_official_builds"], true);
+
+    // The import's own steps: revoke the old package, swap the files in, rescan.
+    let folder = tools_dir.join("z-cat");
+    registry.prepare_import("z-cat", &folder, true).unwrap();
+    fs::write(folder.join("web/index.html"), "local build").unwrap();
+    bounded!(registry.rescan_installed());
+    let entry = registry.entry("z-cat").unwrap();
+    assert_eq!(entry.root, folder);
+    assert_eq!(entry.source, "official");
+    assert_eq!(registry.status(&entry).0, "running");
+    assert_eq!(
+        post(&registry, "/api/tools/z-cat/launch", b"")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    bounded!(registry.shutdown());
+}

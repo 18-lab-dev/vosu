@@ -95,6 +95,9 @@ export function mountTools({
     loaded: false,
     query: '',
     timer: 0,
+    // A build with local official builds lets a tool installed from the
+    // official catalog source be replaced by a local build ZIP.
+    localOfficial: false,
   };
   const banner = el('p', { className: 'tools-loading', text: 'Reading the tool registry…', attrs: { role: 'status' } });
   root.setAttribute('aria-busy', 'true');
@@ -146,6 +149,41 @@ export function mountTools({
     actions, endpoint: '/api/tools/import', requestJson, notify, errorText, setBusy, confirmAction,
     onImported: refresh,
   });
+  // "Replace with local build…": uploads a ZIP of the owner's own build of an
+  // official catalog tool. Its files are replaced in place; the catalog
+  // record, and with it the tool's official trust and settings, stays.
+  const replaceInput = el('input', { attrs: { type: 'file', accept: '.zip,application/zip', hidden: '' } });
+  actions.append(replaceInput);
+  let replacing = null;
+  replaceInput.addEventListener('change', async () => {
+    const file = replaceInput.files[0];
+    replaceInput.value = '';
+    const target = replacing;
+    replacing = null;
+    if (!file || !target) return;
+    if (!/\.zip$/i.test(file.name)) {
+      notify('Choose one .zip file with the tool build.', 'error', 5000);
+      return;
+    }
+    const body = `vosu replaces the files of ${target.name} with ${file.name}. Its settings and data are kept. Reinstall it from the catalog to go back.`;
+    if (!await confirmAction(`Replace ${target.name} with a local build?`, body, 'Replace', { danger: true })) return;
+    const query = new URLSearchParams({ filename: file.name, replace: 'true' });
+    try {
+      const item = await requestJson(`/api/tools/import?${query}`, {
+        method: 'POST', body: file, headers: { 'Content-Type': 'application/zip' },
+      });
+      if (item.errors?.length) notify(`Replaced ${item.id}, but: ${item.errors.join('; ')}`, 'error', 0);
+      else notify(`Replaced ${item.id} with ${file.name}.`, 'success');
+    } catch (error) {
+      notify(`Could not replace ${target.name}: ${errorText(error)}`, 'error', 0);
+    } finally {
+      await refresh();
+    }
+  });
+  // Only a canonical tool installed from an official catalog source.
+  const replaceable = (view, isCanonical) => state.localOfficial && isCanonical
+    && (view.source === 'official' || view.source === 'official-fixture')
+    && Boolean(catalog.record('tool', view.id));
   const head = document.querySelector('.page-head');
   head?.insertBefore(actions, head.querySelector('.search-form'));
   // Web tools are pages vosu serves to the browser, never native code; the
@@ -329,6 +367,8 @@ export function mountTools({
         ? { label: 'Settings', describe: `Settings for ${name}`, attrs: { 'data-tool-action': 'settings' } } : null,
       status !== 'invalid' && view.trusted && view.enabled
         ? { label: 'Disable', describe: `Disable ${name}`, attrs: { 'data-tool-action': 'disable' } } : null,
+      replaceable(view, isCanonical)
+        ? { label: 'Replace with local build…', describe: `Replace ${name} with a local build`, attrs: { 'data-tool-action': 'replace-local' } } : null,
       isCanonical && catalog.record('tool', view.id)
         ? { label: 'Uninstall…', describe: `Uninstall ${name}`, danger: true, attrs: { 'data-tool-action': 'catalog-uninstall' } } : null,
     ]);
@@ -510,6 +550,7 @@ export function mountTools({
       const firstLoad = !state.loaded;
       const payload = await requestJson('/api/tools');
       state.tools = list(payload.tools).filter((view) => view && typeof view.id === 'string');
+      state.localOfficial = payload.local_official_builds === true;
       state.loaded = true;
       setCount(state.tools.length);
       render();
@@ -655,6 +696,9 @@ export function mountTools({
     else if (action === 'details' || action === 'dependencies') openDetails(view, entry.key, isCanonical, button);
     else if (action === 'settings' && isCanonical && statusOf(view) !== 'invalid') {
       openToolSettings(view.id, view.name || view.id);
+    } else if (action === 'replace-local' && replaceable(view, isCanonical)) {
+      replacing = { id: view.id, name: view.name || view.id };
+      replaceInput.click();
     } else if (action === 'catalog-uninstall' && isCanonical) {
       const record = catalog.record('tool', view.id);
       if (record) catalog.uninstall(record, view.name || view.id);

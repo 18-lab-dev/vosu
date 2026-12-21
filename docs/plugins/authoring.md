@@ -69,6 +69,7 @@ To run your own fixed build of an official plugin, build vosu with the `local-of
 - A local package with a `vosu.` id loads as a local official build. It gets the official namespace, and an in-process one loads from `<data>/local-plugins/` at startup. It takes the place of a catalog-installed copy of the same plugin; the catalog record stays, and deleting the local folder (then restarting vosu) brings the catalog version back.
 - **Replace with local build…** on an official plugin's card uploads a build ZIP. That action approves the exact uploaded build. A process plugin is replaced while vosu runs: vosu stops the running copy, starts the new build under the same plugin id with the same `<data>/plugins/<id>` data folder and settings, and puts the previous version back if the new build does not start. Tools that use the plugin see it again as soon as the new build runs.
 - vosu cannot unload in-process code safely, so an in-process build is only staged. The card shows the staged version until you restart vosu.
+- The same build lets you replace a web tool installed from the official catalog source. **Replace with local build…** on its Tools card (or `POST /api/tools/import?…&replace=true`) swaps the tool's files in place while vosu runs. The catalog record stays, so the tool keeps its official trust, settings and data. Reinstall it from the catalog to go back. A catalog update also replaces the local build.
 
 ## State, resources and precision
 

@@ -78,9 +78,15 @@ impl ToolRegistry {
         if path.is_empty() && request.method() == Method::GET {
             let entries = self.entries.lock().values().cloned().collect::<Vec<_>>();
             let index = self.dependency_index().await?;
-            return Ok(json!({
+            let mut listing = json!({
                 "tools": entries.iter().map(|entry| self.dashboard_view(entry, &index)).collect::<Vec<_>>()
-            }));
+            });
+            if self.local_official() {
+                // The dashboard offers "Replace with local build…" for tools
+                // installed from an official catalog source.
+                listing["local_official_builds"] = json!(true);
+            }
+            return Ok(listing);
         }
         let (id, action) = path.split_once('/').unwrap_or((path, ""));
         let entry = self.entry(id)?;

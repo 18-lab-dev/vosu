@@ -34,6 +34,12 @@ pub(super) fn installed_source(record: &InstalledRecord) -> (&'static str, bool)
     }
 }
 
+/// Whether the record installed the tool from an official source, so
+/// discovery derives the tool's official trust from it.
+pub(super) fn official_record(record: &InstalledRecord) -> bool {
+    installed_source(record).0 != "user"
+}
+
 /// Whether `identity` is currently marked `trusted: true` in the catalog's
 /// source settings store (`catalog-source-settings.json`).
 pub fn is_source_trusted(

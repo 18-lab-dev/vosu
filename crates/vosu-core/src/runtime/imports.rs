@@ -369,6 +369,10 @@ impl Imports {
                 "The package id is not a supported folder name",
             ));
         }
+        // A local official build of a tool installed from an official catalog
+        // source replaces the catalog copy's files in place; the record stays.
+        let local_official_tool =
+            kind == PackageKind::Tool && self.tools.local_official_replacement(id);
         if let Some(catalog) = &self.catalog {
             let installed = catalog.installed().ok_or_else(|| {
                 ImportError::unavailable("vosu cannot verify catalog ownership while its installed records are unavailable")
@@ -379,6 +383,7 @@ impl Imports {
                 .map_record(kind, &id.to_ascii_lowercase(), |_| ())
                 .is_some()
                 && !(kind == PackageKind::Plugin && self.plugins.local_official().covers(id))
+                && !local_official_tool
             {
                 return Err(ImportError::conflict(
                     "catalog_managed",
@@ -407,7 +412,12 @@ impl Imports {
             .as_ref()
             .and_then(|catalog| catalog.installed())
         {
-            protect_catalog_path(installed, root, &destination)?;
+            protect_catalog_path(
+                installed,
+                root,
+                &destination,
+                local_official_tool.then_some((kind, id)),
+            )?;
         }
         let exists = match destination.symlink_metadata() {
             Ok(meta)
@@ -496,7 +506,7 @@ impl Imports {
         }
         if kind == PackageKind::Tool {
             self.tools
-                .prepare_import(id, &destination)
+                .prepare_import(id, &destination, local_official_tool)
                 .map_err(ImportError::io)?;
         }
         self.ensure_running()?;
@@ -524,10 +534,13 @@ impl Imports {
 
 // A configured overlay folder can alias another package root. Check the actual
 // path as well as the declared kind/id so replacement cannot bypass ownership.
+/// `replacing` names the one catalog package a local official build may
+/// replace; every other catalog-owned path stays refused.
 fn protect_catalog_path(
     installed: &crate::catalog::install::InstalledStore,
     root: &Path,
     destination: &Path,
+    replacing: Option<(PackageKind, &str)>,
 ) -> Result<(), ImportError> {
     let destination = match destination.canonicalize() {
         Ok(existing) => existing,
@@ -561,13 +574,10 @@ fn protect_catalog_path(
         };
         let owns_path = if let Ok(relative) = destination.strip_prefix(&catalog_root) {
             relative.components().next().is_some_and(|component| {
-                installed
-                    .map_record(
-                        kind,
-                        &component.as_os_str().to_string_lossy().to_ascii_lowercase(),
-                        |_| (),
-                    )
-                    .is_some()
+                let name = component.as_os_str().to_string_lossy().to_ascii_lowercase();
+                !replacing
+                    .is_some_and(|(allowed, id)| allowed == kind && id.eq_ignore_ascii_case(&name))
+                    && installed.map_record(kind, &name, |_| ()).is_some()
             })
         } else {
             catalog_root.starts_with(&destination)
