@@ -173,7 +173,7 @@ pub(super) fn validate(
                 .map_err(|_| InstallError::InvalidAsset(path.clone()))?,
         );
     }
-    compare_package(kind, entry, &manifest, &compiled).map_err(mismatch)?;
+    compare_package(kind, entry, &manifest, &compiled, None).map_err(mismatch)?;
     for art in [fields.icon, fields.banner].into_iter().flatten() {
         preflight::confined(root, art)?;
     }

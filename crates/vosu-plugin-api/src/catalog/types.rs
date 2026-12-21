@@ -84,7 +84,11 @@ pub struct Package {
     pub url: String,
     pub sha256: String,
     pub size: u64,
-    /// SHA-256 of `BackendManifest::digest_input` for this target; present
-    /// exactly on the packages of a tool with a backend.
+    /// `BackendDigest::backend_sha256` for this target; present exactly on the
+    /// packages of a tool with a backend.
+    #[serde(default, deserialize_with = "not_null")]
     pub backend_sha256: Option<String>,
+}
+fn not_null<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }

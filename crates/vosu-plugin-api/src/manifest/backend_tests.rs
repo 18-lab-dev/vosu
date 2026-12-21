@@ -1,5 +1,16 @@
+#![cfg_attr(
+    test,
+    expect(
+        clippy::disallowed_methods,
+        reason = "fixture packages need plain file writes, not atomic publication"
+    )
+)]
 use super::*;
 use semver::Version;
+use sha2::{Digest as _, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const LINUX: &str = "x86_64-unknown-linux-gnu";
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
@@ -31,26 +42,56 @@ fn error(text: &str, rule: &str, pointer: &str) {
         "{text}"
     );
 }
-fn files() -> Vec<BackendFile<'static>> {
-    [
-        "lib/dl.so",
-        "schemas/r.json",
-        "schemas/a.json",
-        "settings.schema.json",
-    ]
-    .into_iter()
-    .zip(1..)
-    .map(|(path, n)| BackendFile {
-        path,
-        size: n,
-        sha256: [n as u8; 32],
-    })
-    .collect()
+/// A temporary folder; the SDK has no dev-dependencies to borrow one from.
+struct Folder(PathBuf);
+impl Folder {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("vosu-sdk-backend-{}-{next}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
 }
-fn digest(text: &str, files: &mut [BackendFile<'_>]) -> Vec<u8> {
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One edit to a package folder, with its description.
+type Change = (&'static str, fn(&Path));
+
+/// A package folder with a file of its own beside the backend.
+fn package() -> Folder {
+    let package = Folder::new();
+    for (path, text) in [
+        ("web/dist/index.html", "page"),
+        ("backend/lib/dl.so", "library"),
+        ("backend/schemas/a.json", "true"),
+        ("backend/schemas/r.json", "false"),
+        ("backend/settings.schema.json", "[]"),
+    ] {
+        write(package.path(), path, text);
+    }
+    package
+}
+fn write(root: &Path, path: &str, text: &str) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+fn try_digest(text: &str, root: &Path) -> Result<BackendDigest, BackendDigestError> {
     let tool = parsed(text);
     let backend = tool.backend.as_ref().unwrap();
-    backend.digest_input(&tool.shared.id, LINUX, files).unwrap()
+    backend.digest(root, &tool.shared.id, LINUX)
+}
+fn digest(text: &str, root: &Path) -> [u8; 32] {
+    try_digest(text, root).unwrap().backend_sha256
 }
 
 #[test]
@@ -227,7 +268,7 @@ fn the_host_loads_a_backend_as_one_process_with_only_its_own_actions() {
     let tool = parsed(&backend(
         "cli=true\n[backend.linux]\nuser_namespaces=true\n[[backend.requires]]\nid='action:vosu.osu.beatmap.import'\nversion='^1.0.0'\n",
     ));
-    let host = tool.backend_host_manifest().unwrap();
+    let host = tool.backend_host().unwrap().manifest;
     assert_eq!(host.id, "tool.beatmap-dl");
     assert_eq!(host.runtime, Runtime::Process);
     assert!(host.linux_user_namespaces());
@@ -240,52 +281,105 @@ fn the_host_loads_a_backend_as_one_process_with_only_its_own_actions() {
 }
 
 #[test]
+fn the_host_learns_which_actions_the_page_may_call() {
+    let hidden = "[[backend.actions]]\nname='skins.import'\ntitle='Import'\nargs_schema='a.json'\nresult_schema='r.json'\nsession='none'\npage=false\n";
+    let host = parsed(&backend(&format!("{hidden}cli=true\n")))
+        .backend_host()
+        .unwrap();
+    assert_eq!(host.manifest.actions.len(), 2);
+    assert!(host.page_actions.iter().eq(["tool.beatmap-dl.queue.add"]));
+    // Neither the page nor the command line: nothing could call it.
+    error(
+        &backend(hidden),
+        "manifest.action",
+        "/backend/actions/1/page",
+    );
+}
+
+#[test]
+fn a_new_tool_version_gives_a_backend_no_new_capability_versions() {
+    let provides = |text: &str| parsed(text).backend_host().unwrap().manifest.provides;
+    let newer = backend("").replace("version='0.3.0'", "version='0.4.0'");
+    assert_eq!(provides(&newer), provides(&backend("")));
+}
+
+#[test]
+fn the_host_range_starts_where_backends_do() {
+    let host =
+        |range: &str| backend("").replace("host='>=2.0.0, <3.0.0'", &format!("host='{range}'"));
+    for range in [
+        ">=2.0.0-alpha.3, <3.0.0",
+        ">=2.0.0-beta.1",
+        "^2.0.0",
+        "2.1",
+        "=2.0.0-alpha.3",
+    ] {
+        parsed(&host(range));
+    }
+    for range in [
+        ">=2.0.0-alpha.2, <3.0.0",
+        ">2.0.0-alpha.2",
+        "=2.0.0-alpha.1",
+        ">=1.2.0",
+        "<3.0.0",
+        "*",
+    ] {
+        error(&host(range), "manifest.backend-host", "/host");
+    }
+    // Tools without a backend run on every 2.0 host.
+    let web = tool("").replace("host='>=2.0.0, <3.0.0'", "host='*'");
+    PackageManifest::parse(&web).unwrap();
+}
+
+#[test]
 fn a_page_only_release_keeps_the_backend_digest() {
-    let base = digest(&backend(""), &mut files());
+    let package = package();
+    let base = digest(&backend(""), package.path());
     let page_only = backend("")
         .replace("version='0.3.0'", "version='0.4.0'")
         .replace("name='Downloader'", "name='Renamed'")
-        .replace("web/dist", "site")
         .replace(
             "[ui]",
             "[[optional]]\nid='field:vosu.play.combo'\nversion='^1.0.0'\n[ui]",
         )
         // The other target's library is not in this target's package.
         .replace("lib/dl.dll", "lib/other.dll");
-    assert_eq!(digest(&page_only, &mut files()), base);
-    let mut reversed = files();
-    reversed.reverse();
-    assert_eq!(digest(&backend(""), &mut reversed), base);
+    write(package.path(), "web/dist/index.html", "new page");
+    write(package.path(), "web/dist/app.js", "new script");
+    assert_eq!(digest(&page_only, package.path()), base);
 }
 
 #[test]
 fn every_change_to_the_backend_changes_its_digest() {
-    let base = digest(&backend(""), &mut files());
+    let package = package();
+    let base = digest(&backend(""), package.path());
     for text in [
         backend("").replace("beatmap-dl", "other"),
         backend("").replace("title='Queue'", "title='Delete everything'"),
-        backend("").replace("session='none'", "session='none'\npage=false"),
         backend("").replace("session='none'", "session='none'\ncli=true"),
+        backend("").replace("session='none'", "session='none'\ncli=true\npage=false"),
         backend("").replace("abi_version=1", "abi_version=1\nconcurrent_dispatch=true"),
         backend("[backend.linux]\nuser_namespaces=true\n"),
         backend("[[backend.optional]]\nid='field:vosu.osu.internal.paths'\nversion='^1'\n"),
     ] {
-        assert_ne!(digest(&text, &mut files()), base, "{text}");
+        assert_ne!(digest(&text, package.path()), base, "{text}");
     }
-    for change in [
-        |f: &mut Vec<BackendFile<'static>>| f[0].sha256[31] ^= 1,
-        |f: &mut Vec<BackendFile<'static>>| f[0].size += 1,
-        |f: &mut Vec<BackendFile<'static>>| f[1].path = "schemas/renamed.json",
-        |f: &mut Vec<BackendFile<'static>>| {
-            f.push(BackendFile {
-                path: "renderer/export.html",
-                ..f[0]
-            });
-        },
-    ] {
-        let mut changed = files();
-        change(&mut changed);
-        assert_ne!(digest(&backend(""), &mut changed), base);
+    let changes: [Change; 3] = [
+        ("content", |root| {
+            write(root, "backend/schemas/a.json", "{}")
+        }),
+        ("added file", |root| {
+            write(root, "backend/renderer/export.html", "")
+        }),
+        ("renamed file", |root| {
+            let schemas = root.join("backend/schemas");
+            fs::rename(schemas.join("a.json"), schemas.join("b.json")).unwrap();
+        }),
+    ];
+    for (what, change) in changes {
+        let changed = self::package();
+        change(changed.path());
+        assert_ne!(digest(&backend(""), changed.path()), base, "{what}");
     }
 }
 
@@ -293,37 +387,86 @@ fn every_change_to_the_backend_changes_its_digest() {
 fn the_digest_format_is_pinned() {
     let text = tool("")
         + &format!("[backend]\nroot='b'\nabi_version=1\n[backend.targets.{LINUX}]\nlibrary='l'\n");
-    let mut file = [BackendFile {
-        path: "l",
-        size: 5,
-        sha256: [7; 32],
-    }];
+    let package = Folder::new();
+    write(package.path(), "b/l", "hello");
+    let library: [u8; 32] = Sha256::digest(b"hello").into();
     let declaration = br#"{"abi_version":1,"concurrent_dispatch":false,"settings_schema":null,"library":"l","linux_user_namespaces":false,"actions":[],"requires":[],"optional":[]}"#;
-    let mut expected = b"vosu-tool-backend-1\n".to_vec();
+    let mut input = b"vosu-tool-backend-1\n".to_vec();
     for part in [b"beatmap-dl".as_slice(), LINUX.as_bytes(), declaration] {
-        expected.extend_from_slice(&(part.len() as u64).to_be_bytes());
-        expected.extend_from_slice(part);
+        input.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        input.extend_from_slice(part);
     }
     for number in [1_u64, 1] {
-        expected.extend_from_slice(&number.to_be_bytes());
+        input.extend_from_slice(&number.to_be_bytes());
     }
-    expected.push(b'l');
-    expected.extend_from_slice(&5_u64.to_be_bytes());
-    expected.extend_from_slice(&[7; 32]);
-    assert_eq!(digest(&text, &mut file), expected);
+    input.push(b'l');
+    input.extend_from_slice(&5_u64.to_be_bytes());
+    input.extend_from_slice(&library);
+    let actual = try_digest(&text, package.path()).unwrap();
+    assert_eq!(
+        actual.backend_sha256,
+        <[u8; 32]>::from(Sha256::digest(&input))
+    );
+    assert_eq!(actual.library_sha256, library);
 }
 
 #[test]
-fn a_digest_needs_this_targets_library_and_distinct_paths() {
+fn a_digest_needs_the_folder_and_this_targets_library() {
+    let package = package();
     let tool = parsed(&backend(""));
-    let backend = tool.backend.unwrap();
-    assert!(
-        backend
-            .digest_input("t", "aarch64-apple-darwin", &mut files())
-            .is_err()
-    );
-    assert!(backend.digest_input("t", LINUX, &mut files()[1..]).is_err());
-    let mut twice = files();
-    twice.push(twice[1]);
-    assert!(backend.digest_input("t", LINUX, &mut twice).is_err());
+    let other = tool
+        .backend
+        .unwrap()
+        .digest(package.path(), "t", "aarch64-apple-darwin");
+    assert!(matches!(other, Err(BackendDigestError::Target(_))));
+    fs::remove_file(package.path().join("backend/lib/dl.so")).unwrap();
+    let missing = try_digest(&backend(""), package.path());
+    assert!(matches!(missing, Err(BackendDigestError::Library(_))));
+    let empty = Folder::new();
+    let absent = try_digest(&backend(""), empty.path());
+    assert!(matches!(absent, Err(BackendDigestError::Unsafe(_))));
+}
+
+/// Skipping any of these would leave files the approval never covered.
+#[cfg(unix)]
+#[test]
+fn links_special_files_and_unportable_names_refuse_the_backend() {
+    use std::ffi::OsStr;
+    use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixListener};
+    let changes: [Change; 7] = [
+        ("file link", |b| {
+            symlink("dl.so", b.join("lib/helper")).unwrap()
+        }),
+        ("folder link", |b| {
+            symlink("/tmp", b.join("lib/more")).unwrap()
+        }),
+        ("dangling link", |b| {
+            symlink("/nonexistent", b.join("x")).unwrap()
+        }),
+        ("socket", |b| drop(UnixListener::bind(b.join("s")).unwrap())),
+        ("not UTF-8", |b| {
+            fs::write(b.join(OsStr::from_bytes(b"\xff")), "").unwrap()
+        }),
+        ("Windows device", |b| {
+            fs::write(b.join("schemas/NUL.json"), "").unwrap()
+        }),
+        ("backslash", |b| {
+            fs::write(b.join("lib\\dl.so"), "").unwrap()
+        }),
+    ];
+    for (what, change) in changes {
+        let package = package();
+        change(&package.path().join("backend"));
+        let result = try_digest(&backend(""), package.path());
+        assert!(
+            matches!(result, Err(BackendDigestError::Unsafe(_))),
+            "{what}: {result:?}"
+        );
+    }
+    // The root itself may not be a link either.
+    let package = package();
+    fs::rename(package.path().join("backend"), package.path().join("real")).unwrap();
+    symlink("real", package.path().join("backend")).unwrap();
+    let result = try_digest(&backend(""), package.path());
+    assert!(matches!(result, Err(BackendDigestError::Unsafe(_))));
 }

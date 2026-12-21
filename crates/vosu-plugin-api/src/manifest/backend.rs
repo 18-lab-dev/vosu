@@ -5,20 +5,36 @@
 //! capability and can never be named by another package: the `tool.`
 //! namespace core derives for it is reserved in every manifest. The host runs
 //! it through the unchanged ABI v1 process host, which is what
-//! [`ToolManifest::backend_host_manifest`] is for.
+//! [`ToolManifest::backend_host`] is for.
 use super::{
     ActionDeclaration, ActionSessionMode, Capability, LinuxRuntime, PluginManifest, Runtime,
-    Target, ToolManifest, ValidationError, relative, shared::unique, valid_native_target,
+    Target, ToolManifest, ValidationError, files, relative, shared::unique, valid_native_target,
     valid_segment,
 };
 use crate::capability::{CapabilityId, parse_capability};
 use crate::limits::VOSU_PLUGIN_ABI_MAJOR;
+use semver::{Comparator, Op, Version, VersionReq};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read as _;
+use std::path::Path;
 
 /// First segment of every backend's host identity. No plugin id may start
 /// with it and no `requires`/`optional` entry may name anything below it.
 pub const BACKEND_NAMESPACE: &str = "tool";
+
+/// The first vosu that runs backends. A package's `host` range must start here
+/// or later: only then does an older vosu skip its catalog entry instead of
+/// rejecting the whole catalog.
+pub const FIRST_BACKEND_HOST: &str = "2.0.0-alpha.3";
+
+/// The version every private action has on the wire. It never changes, so an
+/// approval that lists capabilities survives a new tool version.
+const PRIVATE_ACTION_VERSION: &str = "1.0.0";
+
+/// Most files and directories one backend may hold.
+pub const MAX_BACKEND_ENTRIES: usize = 10_000;
 
 /// The host identity of `tool_id`'s backend: action ids are
 /// `tool.<tool id>.<action name>`.
@@ -80,6 +96,21 @@ fn page_default() -> bool {
     true
 }
 
+/// Whether every version in `host` is at least [`FIRST_BACKEND_HOST`].
+fn starts_at_backend_support(host: &str) -> bool {
+    let first = Version::parse(FIRST_BACKEND_HOST).expect("valid constant");
+    let floor = |c: &Comparator| Version {
+        pre: c.pre.clone(),
+        ..Version::new(c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0))
+    };
+    VersionReq::parse(host).is_ok_and(|range| {
+        range
+            .comparators
+            .iter()
+            .any(|c| !matches!(c.op, Op::Less | Op::LessEq) && floor(c) >= first)
+    })
+}
+
 fn fail(rule: &'static str, pointer: impl std::fmt::Display) -> ValidationError {
     ValidationError::new(rule, format!("/backend{pointer}"))
 }
@@ -100,11 +131,16 @@ impl BackendManifest {
         self.linux.is_some_and(|linux| linux.user_namespaces)
     }
 
-    /// `page_paths` are the package paths named outside `[backend]`.
+    /// `host` is the package's range; `page_paths` are the package paths
+    /// named outside `[backend]`.
     pub(super) fn validate<'a>(
         &self,
+        host: &str,
         page_paths: impl IntoIterator<Item = &'a str>,
     ) -> Result<(), ValidationError> {
+        if !starts_at_backend_support(host) {
+            return Err(ValidationError::new("manifest.backend-host", "/host"));
+        }
         if !relative(&self.root) {
             return Err(fail("manifest.path", "/root"));
         }
@@ -144,6 +180,8 @@ impl BackendManifest {
                 (!action.title.trim().is_empty(), "title"),
                 (relative(&action.args_schema), "args_schema"),
                 (relative(&action.result_schema), "result_schema"),
+                // Nothing could ever call it.
+                (action.page || action.cli, "page"),
             ] {
                 if !valid {
                     return Err(fail("manifest.action", format!("/actions/{i}/{member}")));
@@ -154,58 +192,141 @@ impl BackendManifest {
             .map_err(|e| fail(e.rule, e.pointer))
     }
 
-    /// Canonical bytes whose SHA-256 is the package's `backend_sha256` for
-    /// `target`. They cover the backend's declaration and every file below
-    /// `root`, and nothing else: a release that changes only the page keeps
-    /// the digest, so an approval bound to it survives.
+    /// Digests this backend as it lies in the package folder `package_root`.
+    /// The installer, the check before every start and `vosu-package-check`
+    /// all use this one function.
     ///
-    /// Layout: the tag line, then the tool id, the target and the declaration
-    /// as compact JSON, each preceded by its length; then the file count and,
-    /// in byte order of path, each path with its length, size and SHA-256.
-    /// Every number is a big-endian `u64`.
-    pub fn digest_input(
+    /// The digest covers the backend's declaration and every file below
+    /// `root`, and nothing else: a release that changes only the page keeps
+    /// it, so an approval bound to it survives. A link, a special file or a
+    /// name that is not portable anywhere below `root` is an error, never
+    /// skipped. Empty directories are not covered.
+    ///
+    /// The digest is the SHA-256 of: the tag line; the tool id, the target and
+    /// the declaration as compact JSON, each preceded by its length; the file
+    /// count; then, in byte order of path, each path preceded by its length,
+    /// with its size and SHA-256. Every number is a big-endian `u64`.
+    pub fn digest(
         &self,
+        package_root: &Path,
         tool_id: &str,
         target: &str,
-        files: &mut [BackendFile<'_>],
-    ) -> Result<Vec<u8>, ValidationError> {
+    ) -> Result<BackendDigest, BackendDigestError> {
         let library = &self
             .targets
             .get(target)
-            .ok_or_else(|| fail("manifest.target", format!("/targets/{target}")))?
+            .ok_or_else(|| BackendDigestError::Target(target.to_owned()))?
             .library;
-        files.sort_unstable_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
-        if files.windows(2).any(|pair| pair[0].path == pair[1].path) {
-            return Err(fail("manifest.duplicate", "/root"));
-        }
-        if !files.iter().any(|file| file.path == library) {
-            return Err(fail("manifest.path", format!("/targets/{target}/library")));
-        }
+        let files = hash_tree(package_root, &self.root)?;
+        let library_sha256 = files
+            .get(library)
+            .ok_or_else(|| BackendDigestError::Library(library.clone()))?
+            .1;
         let declaration = serde_json::to_vec(&Declaration::new(self, library))
             .expect("strings and booleans are serializable");
-        let mut out = b"vosu-tool-backend-1\n".to_vec();
-        let number = |out: &mut Vec<u8>, value: u64| out.extend_from_slice(&value.to_be_bytes());
+        let mut hash = Sha256::new_with_prefix(b"vosu-tool-backend-1\n");
         for bytes in [tool_id.as_bytes(), target.as_bytes(), &declaration] {
-            number(&mut out, bytes.len() as u64);
-            out.extend_from_slice(bytes);
+            hash.update((bytes.len() as u64).to_be_bytes());
+            hash.update(bytes);
         }
-        number(&mut out, files.len() as u64);
-        for file in files {
-            number(&mut out, file.path.len() as u64);
-            out.extend_from_slice(file.path.as_bytes());
-            number(&mut out, file.size);
-            out.extend_from_slice(&file.sha256);
+        hash.update((files.len() as u64).to_be_bytes());
+        for (path, (size, sha256)) in &files {
+            hash.update((path.len() as u64).to_be_bytes());
+            hash.update(path);
+            hash.update(size.to_be_bytes());
+            hash.update(sha256);
         }
-        Ok(out)
+        Ok(BackendDigest {
+            backend_sha256: hash.finalize().into(),
+            library_sha256,
+        })
     }
 }
 
-/// One regular file below the backend root, `/`-separated and relative to it.
+/// What an approval of a backend binds, for one target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BackendFile<'a> {
-    pub path: &'a str,
-    pub size: u64,
-    pub sha256: [u8; 32],
+pub struct BackendDigest {
+    /// The catalog's `backend_sha256`.
+    pub backend_sha256: [u8; 32],
+    /// The library alone, which the process host checks again as it opens it.
+    pub library_sha256: [u8; 32],
+}
+
+/// Why a backend folder has no digest. Names package-relative paths only.
+#[derive(Debug, thiserror::Error)]
+pub enum BackendDigestError {
+    #[error("the backend has no library for {0}")]
+    Target(String),
+    #[error("{0}: the backend library is missing")]
+    Library(String),
+    #[error("{0}: not a regular file or directory with a portable name")]
+    Unsafe(String),
+    #[error("the backend holds more than {MAX_BACKEND_ENTRIES} files and directories")]
+    TooMany,
+    #[error("{0}: {1}")]
+    Io(String, #[source] std::io::Error),
+}
+
+/// Size and SHA-256 of every file below `relative`, by `/`-separated path.
+fn hash_tree(
+    package_root: &Path,
+    relative: &str,
+) -> Result<BTreeMap<String, (u64, [u8; 32])>, BackendDigestError> {
+    let root = files::confined_dir(package_root, relative)
+        .map_err(|_| BackendDigestError::Unsafe(relative.to_owned()))?;
+    let mut hashed = BTreeMap::new();
+    let mut entries = 0;
+    let mut directories = vec![(root, String::new())];
+    while let Some((directory, prefix)) = directories.pop() {
+        let failed = |error| BackendDigestError::Io(format!("{relative}/{prefix}"), error);
+        for entry in std::fs::read_dir(&directory).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            entries += 1;
+            if entries > MAX_BACKEND_ENTRIES {
+                return Err(BackendDigestError::TooMany);
+            }
+            let name = entry.file_name();
+            let shown = format!("{relative}/{prefix}{}", name.to_string_lossy());
+            let name = name
+                .to_str()
+                .filter(|name| !name.contains(['\\', ':']) && files::portable_component(name))
+                .ok_or_else(|| BackendDigestError::Unsafe(shown.clone()))?;
+            let path = entry.path();
+            // `symlink_metadata` never follows the entry it is asked about.
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|error| BackendDigestError::Io(shown.clone(), error))?;
+            if files::reparse_point(&meta) {
+                return Err(BackendDigestError::Unsafe(shown));
+            } else if meta.is_dir() {
+                directories.push((path, format!("{prefix}{name}/")));
+            } else if meta.is_file() {
+                let file =
+                    hash_file(&path).map_err(|error| BackendDigestError::Io(shown, error))?;
+                hashed.insert(format!("{prefix}{name}"), file);
+            } else {
+                return Err(BackendDigestError::Unsafe(shown));
+            }
+        }
+    }
+    Ok(hashed)
+}
+
+fn hash_file(path: &Path) -> std::io::Result<(u64, [u8; 32])> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut size = 0;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok((size, hash.finalize().into())),
+            Ok(read) => {
+                size += read as u64;
+                hash.update(&buffer[..read]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// The digest's declaration. Field order is part of the format, and other
@@ -267,20 +388,33 @@ impl<'a> Declaration<'a> {
     }
 }
 
+/// A backend in the process host's terms. This is host plumbing, not a
+/// package: it is never validated as one, registered as a provider or shown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackendHost {
+    /// Every path is relative to the backend root, not to the package.
+    pub manifest: PluginManifest,
+    /// Full ids of the actions the tool's own page may call. The manifest
+    /// above cannot say this, and core must refuse the page any other.
+    pub page_actions: BTreeSet<String>,
+}
+
 impl ToolManifest {
-    /// The backend as the ABI v1 process host loads it, with every path
-    /// relative to the backend root. This is host plumbing, not a package:
-    /// it is never validated as one, registered as a provider or shown.
-    pub fn backend_host_manifest(&self) -> Option<PluginManifest> {
+    /// What the ABI v1 process host needs to load this tool's backend.
+    pub fn backend_host(&self) -> Option<BackendHost> {
         let backend = self.backend.as_ref()?;
         let id = backend_id(&self.shared.id);
-        // A private action has no version contract; the ABI still wants one.
-        let version = &self.shared.version;
-        Some(PluginManifest {
+        let page_actions = backend
+            .actions
+            .iter()
+            .filter(|action| action.page)
+            .map(|action| format!("{id}.{}", action.name))
+            .collect();
+        let manifest = PluginManifest {
             kind: "plugin".to_owned(),
             manifest_version: self.shared.manifest_version,
             name: self.shared.name.clone(),
-            version: version.clone(),
+            version: self.shared.version.clone(),
             host: self.shared.host.clone(),
             description: self.shared.description.clone(),
             author: self.shared.author.clone(),
@@ -301,7 +435,7 @@ impl ToolManifest {
                 .iter()
                 .map(|action| ActionDeclaration {
                     name: action.name.clone(),
-                    version: version.clone(),
+                    version: PRIVATE_ACTION_VERSION.to_owned(),
                     title: action.title.clone(),
                     args_schema: action.args_schema.clone(),
                     result_schema: action.result_schema.clone(),
@@ -314,7 +448,7 @@ impl ToolManifest {
                 .iter()
                 .map(|action| Capability {
                     id: format!("action:{id}.{}", action.name),
-                    version: version.clone(),
+                    version: PRIVATE_ACTION_VERSION.to_owned(),
                     schema: None,
                 })
                 .collect(),
@@ -323,6 +457,10 @@ impl ToolManifest {
             runtime: Runtime::Process,
             linux_runtime: backend.linux,
             id,
+        };
+        Some(BackendHost {
+            manifest,
+            page_actions,
         })
     }
 }

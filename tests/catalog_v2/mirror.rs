@@ -20,7 +20,7 @@ fn mirror_rejects_each_shared_field_and_requirement_order_independently() {
     }
     let good =
         Catalog::parse(&super::catalog::document("plugins", entry.clone()).to_string()).unwrap();
-    compare_package(PackageKind::Plugin, &good.plugins[0], &package, &[]).unwrap();
+    compare_package(PackageKind::Plugin, &good.plugins[0], &package, &[], None).unwrap();
     for (field, bad) in [
         ("id", json!("other.plugin")),
         ("name", json!("Other name")),
@@ -49,8 +49,14 @@ fn mirror_rejects_each_shared_field_and_requirement_order_independently() {
         bad_entry[field] = bad;
         let catalog =
             Catalog::parse(&super::catalog::document("plugins", bad_entry).to_string()).unwrap();
-        let error =
-            compare_package(PackageKind::Plugin, &catalog.plugins[0], &package, &[]).unwrap_err();
+        let error = compare_package(
+            PackageKind::Plugin,
+            &catalog.plugins[0],
+            &package,
+            &[],
+            None,
+        )
+        .unwrap_err();
         assert_eq!(error.rule, "catalog.mirror", "{field}");
         assert_eq!(error.pointer, format!("/{field}"));
     }

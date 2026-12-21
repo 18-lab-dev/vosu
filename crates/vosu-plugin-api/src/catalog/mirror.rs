@@ -1,9 +1,16 @@
 //! Complete mirror checks for publisher/install boundaries, before any mutation.
 use super::CatalogEntry;
-use crate::manifest::{PackageKind, PackageManifest, ValidationError, schema::CompiledSchema};
+use crate::manifest::{
+    BackendDigest, PackageKind, PackageManifest, ValidationError, schema::CompiledSchema,
+};
 
 fn mismatch(pointer: impl Into<String>) -> ValidationError {
     ValidationError::new("catalog.mirror", pointer)
+}
+
+fn matches_hex(hex: &str, digest: &[u8; 32]) -> bool {
+    let text: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    hex.eq_ignore_ascii_case(&text)
 }
 
 /// Compare every mirrored package field, including ordered requirements and extracted lanes.
@@ -11,13 +18,14 @@ fn mismatch(pointer: impl Into<String>) -> ValidationError {
 /// reconstructed from this catalog. Every manifest schema declaration needs exactly one result;
 /// omission is an error, not partial verification. Package-local art/UI/library/schema paths
 /// are intentionally not compared to remote catalog URLs or invented catalog fields.
-/// A package's `backend_sha256` needs the package's file bytes, so the caller checks it
-/// against `BackendManifest::digest_input`.
+/// `backend` is the package's target and the digest computed from its files. It must be given
+/// exactly when the manifest has a backend.
 pub fn compare_package(
     kind: PackageKind,
     entry: &CatalogEntry,
     manifest: &PackageManifest,
     schemas: &[CompiledSchema],
+    backend: Option<(&str, &BackendDigest)>,
 ) -> Result<(), ValidationError> {
     entry.validate(kind)?;
     manifest.validate()?;
@@ -85,6 +93,9 @@ pub fn compare_package(
     if schemas.len() != schema_count {
         return Err(mismatch("/provides"));
     }
+    if backend.is_some() && !matches!(manifest, PackageManifest::Tool(_)) {
+        return Err(mismatch("/backend"));
+    }
     match manifest {
         PackageManifest::Plugin(plugin) => {
             if entry.runtime != Some(plugin.runtime) {
@@ -107,9 +118,16 @@ pub fn compare_package(
             }
         }
         PackageManifest::Overlay(overlay) => equal!(resolution, overlay.resolution),
-        PackageManifest::Tool(tool) => match (&entry.backend, &tool.backend) {
-            (None, None) => {}
-            (Some(catalog), Some(backend)) => {
+        PackageManifest::Tool(tool) => match (&entry.backend, &tool.backend, backend) {
+            (None, None, None) => {}
+            (Some(catalog), Some(backend), Some((target, digest))) => {
+                let listed = entry
+                    .packages
+                    .get(target)
+                    .and_then(|package| package.backend_sha256.as_deref());
+                if !listed.is_some_and(|hex| matches_hex(hex, &digest.backend_sha256)) {
+                    return Err(mismatch(format!("/packages/{target}/backend_sha256")));
+                }
                 for (equal, member) in [
                     (
                         catalog.linux_user_namespaces == backend.linux_user_namespaces(),

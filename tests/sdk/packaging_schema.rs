@@ -317,6 +317,7 @@ fn tool_backend_schema_parity() {
     };
 
     let mut package = manifest("tool");
+    package["host"] = json!(">=2.0.0-alpha.3, <3.0.0");
     package["backend"] = json!({"root":"backend","abi_version":1,
         "targets":{target:{"library":"lib/dl.so"}}});
     assert!(manifest_ok(&package));
@@ -340,6 +341,14 @@ fn tool_backend_schema_parity() {
         ("/backend/actions/0/session", json!("maybe")),
         ("/backend/actions/0/page", json!("no")),
         ("/backend/root", json!("../backend")),
+        // Callable by neither the page nor the command line.
+        ("/backend/actions/0/page", json!(false)),
+        // Another tool's private backend, named by the page or the backend.
+        ("/backend/requires/0/id", json!("action:tool.other.run")),
+        (
+            "/requires",
+            json!([{"id":"field:tool.other","version":"*"}]),
+        ),
     ] {
         let mut bad = package.clone();
         let (parent, key) = pointer.rsplit_once('/').unwrap();
@@ -352,12 +361,22 @@ fn tool_backend_schema_parity() {
         assert!(!manifest_ok(&bad), "{kind}");
     }
 
+    let mut reserved = manifest("plugin");
+    reserved["id"] = json!("tool.other");
+    assert!(!manifest_ok(&reserved));
+    reserved["id"] = json!("tools.other");
+    assert!(manifest_ok(&reserved));
+
     let mut native = entry("tools");
+    native["host"] = json!(">=2.0.0-alpha.3, <3.0.0");
     let mut archive = native["packages"]["any"].take();
     archive["backend_sha256"] = json!("a".repeat(64));
     native["packages"] = json!({target:archive});
     native["backend"] = json!({"linux_user_namespaces":true,"actions":[action]});
     assert!(catalog_ok(native.clone()));
+    let mut unpackaged = native.clone();
+    unpackaged["packages"] = json!({});
+    assert!(!catalog_ok(unpackaged));
     let mut any = native.clone();
     any["packages"] = json!({"any":archive});
     assert!(!catalog_ok(any));
@@ -372,5 +391,7 @@ fn tool_backend_schema_parity() {
     assert!(!catalog_ok(web.clone()));
     archive.as_object_mut().unwrap().remove("backend_sha256");
     web["packages"] = json!({"any":archive});
-    assert!(catalog_ok(web));
+    assert!(catalog_ok(web.clone()));
+    web["packages"]["any"]["backend_sha256"] = Value::Null;
+    assert!(!catalog_ok(web));
 }

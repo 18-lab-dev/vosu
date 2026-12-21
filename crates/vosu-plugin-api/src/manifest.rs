@@ -37,7 +37,10 @@ pub mod legacy_metadata;
 pub mod schema;
 pub mod settings;
 pub use actions::{ActionDeclaration, ActionSessionMode, validate_actions};
-pub use backend::{BACKEND_NAMESPACE, BackendAction, BackendFile, BackendManifest, backend_id};
+pub use backend::{
+    BACKEND_NAMESPACE, BackendAction, BackendDigest, BackendDigestError, BackendHost,
+    BackendManifest, FIRST_BACKEND_HOST, MAX_BACKEND_ENTRIES, backend_id,
+};
 mod context;
 mod diagnostics;
 mod package;

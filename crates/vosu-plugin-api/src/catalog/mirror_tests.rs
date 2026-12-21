@@ -56,7 +56,7 @@ version='^1'
             "packages":{"x86_64-unknown-linux-gnu":{"url":"https://example.org/p.zip","sha256":"a".repeat(64),"size":1}}}]
     }).to_string()).unwrap();
     let entry = &catalog.plugins[0];
-    assert!(compare_package(PackageKind::Plugin, entry, &manifest, &[]).is_ok());
+    assert!(compare_package(PackageKind::Plugin, entry, &manifest, &[], None).is_ok());
     for (path, mut changed) in [
         ("/matcher", entry.clone()),
         ("/actions", entry.clone()),
@@ -88,14 +88,14 @@ version='^1'
             _ => unreachable!(),
         }
         assert_eq!(
-            compare_package(PackageKind::Plugin, &changed, &manifest, &[])
+            compare_package(PackageKind::Plugin, &changed, &manifest, &[], None)
                 .unwrap_err()
                 .pointer,
             path
         );
     }
     assert_eq!(
-        compare_package(PackageKind::Tool, entry, &manifest, &[])
+        compare_package(PackageKind::Tool, entry, &manifest, &[], None)
             .unwrap_err()
             .rule,
         "catalog.kind-field"

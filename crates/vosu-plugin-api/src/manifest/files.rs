@@ -128,14 +128,14 @@ fn walk(root: &Path, relative: &str, file: bool) -> Result<PathBuf, PackageFileE
 }
 
 #[cfg(windows)]
-fn reparse_point(meta: &Metadata) -> bool {
+pub(super) fn reparse_point(meta: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(not(windows))]
-fn reparse_point(_: &Metadata) -> bool {
+pub(super) fn reparse_point(_: &Metadata) -> bool {
     false
 }
 

@@ -80,6 +80,7 @@ fn d7_sdk_catalog_mirror_and_real_core_demand_are_identical() {
         &catalog.plugins[0],
         &package,
         std::slice::from_ref(&compiled),
+        None,
     )
     .unwrap();
     assert!(
@@ -87,7 +88,8 @@ fn d7_sdk_catalog_mirror_and_real_core_demand_are_identical() {
             vosu_plugin_api::manifest::PackageKind::Plugin,
             &catalog.plugins[0],
             &package,
-            &[]
+            &[],
+            None
         )
         .is_err()
     );
@@ -101,7 +103,8 @@ fn d7_sdk_catalog_mirror_and_real_core_demand_are_identical() {
             vosu_plugin_api::manifest::PackageKind::Plugin,
             &catalog.plugins[0],
             &package,
-            &[compiled]
+            &[compiled],
+            None
         )
         .is_err()
     );

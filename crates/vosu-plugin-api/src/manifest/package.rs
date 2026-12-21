@@ -35,6 +35,7 @@ impl ToolManifest {
         if let Some(backend) = &self.backend {
             let art = [&self.shared.icon, &self.shared.banner];
             backend.validate(
+                &self.shared.host,
                 art.into_iter()
                     .flatten()
                     .chain([&self.ui.root])

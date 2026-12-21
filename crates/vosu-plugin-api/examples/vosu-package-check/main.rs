@@ -303,7 +303,8 @@ impl Packages<'_> {
             );
             schema_assets += 1;
         }
-        compare_package(kind, entry, &manifest, &compiled).map_err(|e| fail(e.to_string()))?;
+        compare_package(kind, entry, &manifest, &compiled, None)
+            .map_err(|e| fail(e.to_string()))?;
         for art in [fields.icon, fields.banner].into_iter().flatten() {
             confined(&root, art).map_err(fail)?;
         }

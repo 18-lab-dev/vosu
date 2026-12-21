@@ -303,17 +303,28 @@ fn catalog_mirror_requires_real_schema_and_rejects_changed_lanes() {
             PackageKind::Plugin,
             &parsed.plugins[0],
             &manifest,
-            &[schema]
+            &[schema],
+            None
         )
         .is_ok()
     );
-    assert!(compare_package(PackageKind::Plugin, &parsed.plugins[0], &manifest, &[]).is_err());
+    assert!(
+        compare_package(
+            PackageKind::Plugin,
+            &parsed.plugins[0],
+            &manifest,
+            &[],
+            None
+        )
+        .is_err()
+    );
     assert_eq!(
         compare_package(
             PackageKind::Plugin,
             &parsed.plugins[0],
             &manifest,
-            &[self::schema(), self::schema()]
+            &[self::schema(), self::schema()],
+            None
         )
         .unwrap_err()
         .pointer,
@@ -332,7 +343,8 @@ fn catalog_mirror_requires_real_schema_and_rejects_changed_lanes() {
             PackageKind::Plugin,
             &parsed.plugins[0],
             &manifest,
-            &[self::schema(), extra]
+            &[self::schema(), extra],
+            None
         )
         .unwrap_err()
         .pointer,
@@ -346,7 +358,8 @@ fn catalog_mirror_requires_real_schema_and_rejects_changed_lanes() {
             PackageKind::Plugin,
             &changed.plugins[0],
             &manifest,
-            &[self::schema()]
+            &[self::schema()],
+            None
         )
         .unwrap_err()
         .pointer,
@@ -375,6 +388,7 @@ fn catalog_mirror_shared_fields_each_checked() {
             &parsed.plugins[0],
             &manifest,
             &[schema()],
+            None,
         )
         .unwrap_err();
         assert_eq!(error.pointer, format!("/{field}"));
@@ -387,11 +401,11 @@ fn catalog_mirror_ordered_requirements_and_art_not_local_paths() {
     entry["icon_url"] = json!("https://example.org/icon.png");
     let catalog = parse(&document("tools", vec![entry])).unwrap();
     let manifest = PackageManifest::parse("manifest_version=1\nkind='tool'\nid='counter'\nname='Counter'\nversion='1.0.0'\nhost='>=2.0.0, <3.0.0'\nicon='art/local.png'\n[ui]\nroot='ui'\n[[requires]]\nid='field:vosu.play.combo'\nversion='^1'\n[[requires]]\nid='field:vosu.play.mods'\nversion='^1'\n").unwrap();
-    assert!(compare_package(PackageKind::Tool, &catalog.tools[0], &manifest, &[]).is_ok());
+    assert!(compare_package(PackageKind::Tool, &catalog.tools[0], &manifest, &[], None).is_ok());
     let mut entry = catalog.tools[0].clone();
     entry.requires.swap(0, 1);
     assert_eq!(
-        compare_package(PackageKind::Tool, &entry, &manifest, &[])
+        compare_package(PackageKind::Tool, &entry, &manifest, &[], None)
             .unwrap_err()
             .pointer,
         "/requires"
@@ -472,7 +486,7 @@ fn catalog_lane_canonical_order_distinct_contributions_and_escapes() {
 
 mod backends {
     use crate::catalog::{Catalog, compare_package};
-    use crate::manifest::{PackageKind, PackageManifest};
+    use crate::manifest::{BackendDigest, PackageKind, PackageManifest};
     use serde_json::{Value, json};
 
     const LINUX: &str = "x86_64-unknown-linux-gnu";
@@ -533,7 +547,18 @@ mod backends {
             }
             assert_eq!(rule(&value).0, "catalog.backend-sha256");
         }
-        // A web-only tool claims no backend digest.
+        let mut value = catalog();
+        value["tools"][0]["host"] = json!(">=2.0.0-alpha.2, <3.0.0");
+        assert_eq!(
+            rule(&value),
+            ("manifest.backend-host", "/tools/0/host".into())
+        );
+        // A web-only tool claims no backend digest, not even an empty one.
+        let mut value = catalog();
+        value["tools"][0].as_object_mut().unwrap().remove("backend");
+        value["tools"][0]["packages"] = json!({"any":package()});
+        value["tools"][0]["packages"]["any"]["backend_sha256"] = Value::Null;
+        assert_eq!(rule(&value).0, "catalog.shape");
         let mut value = catalog();
         value["tools"][0].as_object_mut().unwrap().remove("backend");
         value["tools"][0]["packages"] = json!({"any":package()});
@@ -564,7 +589,14 @@ mod backends {
              [[backend.actions]]\nname='add'\ntitle='Add'\nargs_schema='a.json'\nresult_schema='r.json'\nsession='none'\n\
              [[backend.requires]]\nid='field:vosu.osu.internal.paths'\nversion='^1'\n"
         );
-        let compare = |text: &str| compare_package(PackageKind::Tool, &entry, &manifest(text), &[]);
+        let digest = BackendDigest {
+            backend_sha256: [0xbb; 32],
+            library_sha256: [0; 32],
+        };
+        let compare_with = |text: &str, evidence: Option<(&str, &BackendDigest)>| {
+            compare_package(PackageKind::Tool, &entry, &manifest(text), &[], evidence)
+        };
+        let compare = |text: &str| compare_with(text, Some((LINUX, &digest)));
         compare(&backend).unwrap();
         for (text, pointer) in [
             (String::new(), "/backend"),
@@ -582,6 +614,19 @@ mod backends {
             ),
         ] {
             assert_eq!(compare(&text).unwrap_err().pointer, pointer);
+        }
+        // Equality is never attested without the digest of the actual files.
+        assert_eq!(
+            compare_with(&backend, None).unwrap_err().pointer,
+            "/backend"
+        );
+        let other = BackendDigest {
+            backend_sha256: [0xbc; 32],
+            ..digest
+        };
+        for evidence in [(LINUX, &other), ("aarch64-apple-darwin", &digest)] {
+            let error = compare_with(&backend, Some(evidence)).unwrap_err();
+            assert!(error.pointer.ends_with("/backend_sha256"), "{error}");
         }
     }
 }
