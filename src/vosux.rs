@@ -1,7 +1,8 @@
 //! Native command-line entry point; deliberately independent of daemon startup.
-//! `vosux <plugin-id> <action> [json] [--detach] [--session <id>]` and
-//! `vosu x …` invoke one CLI-enabled plugin action through API v1; the 1.x
-//! tool form and its options were removed with the tool CLI (A7.2).
+//! `vosux <plugin-id|tool-id> <action> [json] [--detach] [--session <id>]` and
+//! `vosu x …` invoke one CLI-enabled action of a plugin or of a tool's private
+//! backend through API v1. It never runs a tool binary: the 1.x tool form and
+//! its options were removed with the tool CLI (A7.2).
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -10,9 +11,11 @@ use std::{
     time::Duration,
 };
 
+use vosu_plugin_api::manifest::{BACKEND_NAMESPACE, backend_id};
+
 mod actions;
 
-const USAGE: &str = "usage: vosux <plugin-id> <action> [json-args] [--detach] [--session <id>]\n       vosux --list";
+const USAGE: &str = "usage: vosux <plugin-id|tool-id> <action> [json-args] [--detach] [--session <id>]\n       vosux --list";
 
 pub fn arguments(args: impl IntoIterator<Item = OsString>) -> Option<Vec<OsString>> {
     let mut args = args.into_iter();
@@ -40,10 +43,14 @@ fn parse(args: Vec<OsString>) -> Result<Invocation, String> {
     match args.next().as_ref().map(|arg| arg.to_str()) {
         Some(Some("-h" | "--help")) if args.next().is_none() => Ok(Invocation::Help),
         Some(Some("--list")) if args.next().is_none() => Ok(Invocation::List),
-        // A plugin id always contains a dot; a dotless first argument (the
-        // removed 1.x tool form) or any other option is a usage error.
-        Some(Some(id)) if id.contains('.') => {
-            actions::parse(id, args.collect()).map(Invocation::Action)
+        Some(Some(id)) if !id.is_empty() && !id.starts_with('-') => {
+            // A plugin id always contains a dot and a tool id never does.
+            let provider = if id.contains('.') {
+                id.to_owned()
+            } else {
+                backend_id(id)
+            };
+            actions::parse(&provider, args.collect()).map(Invocation::Action)
         }
         _ => Err(USAGE.into()),
     }
@@ -138,7 +145,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
         let invocation = parse(args).map_err(|e| (2, e))?;
         if invocation == Invocation::Help {
             println!(
-                "Usage: vosux <plugin-id> <action> [json-args] [--detach] [--session <id>]\n       vosux --list\n       vosu x <plugin-id> <action> [json-args] [--detach] [--session <id>]\n       vosu x --list\nInvokes one CLI-enabled plugin action through the running vosu daemon.\nUse --list to print available CLI actions from the local broker.\nCatalog sources and installation are managed in the dashboard (install plans need review)."
+                "Usage: vosux <plugin-id|tool-id> <action> [json-args] [--detach] [--session <id>]\n       vosux --list\n       vosu x <plugin-id|tool-id> <action> [json-args] [--detach] [--session <id>]\n       vosu x --list\nInvokes one CLI-enabled plugin or tool action through the running vosu daemon.\nUse --list to print available CLI actions from the local broker.\nCatalog sources and installation are managed in the dashboard (install plans need review)."
             );
             return Ok(0);
         }
@@ -189,6 +196,15 @@ async fn read_broker(path: &Path) -> Result<Broker, Failure> {
     serde_json::from_slice(&bytes).map_err(|error| (69, format!("malformed broker file: {error}")))
 }
 
+/// Splits a full action id into what `vosux` takes: a tool id has no dot, so a
+/// backend's dotted action names stay whole.
+fn command_form(full_id: &str) -> Option<(&str, &str)> {
+    full_id
+        .strip_prefix(BACKEND_NAMESPACE)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .map_or_else(|| full_id.rsplit_once('.'), |rest| rest.split_once('.'))
+}
+
 fn format_action_list(
     actions: &std::collections::BTreeMap<String, vosu_plugin_api::ActionSessionMode>,
 ) -> String {
@@ -197,8 +213,8 @@ fn format_action_list(
     }
     actions
         .keys()
-        .map(|full_id| match full_id.rsplit_once('.') {
-            Some((plugin, action)) => format!("{plugin} {action}"),
+        .map(|full_id| match command_form(full_id) {
+            Some((provider, action)) => format!("{provider} {action}"),
             None => full_id.clone(),
         })
         .collect::<Vec<_>>()
@@ -259,7 +275,7 @@ mod tests {
         assert_eq!(arguments(args(&["vosu", "--tool", "x"])), None);
     }
     #[test]
-    fn only_the_plugin_action_form_remains() {
+    fn only_the_action_form_remains() {
         assert_eq!(parse(args(&["--help"])).unwrap(), Invocation::Help);
         assert_eq!(parse(args(&["-h"])).unwrap(), Invocation::Help);
         assert_eq!(parse(args(&["--list"])).unwrap(), Invocation::List);
@@ -267,8 +283,13 @@ mod tests {
             parse(args(&["fixture.game", "echo", "{}"])).unwrap(),
             Invocation::Action(_)
         ));
-        // Counterexample: the removed dotless tool form never runs a tool
-        // binary; it and every removed tool option are usage errors (exit 2).
+        // A dotless id is a tool's; its private backend owns the action.
+        let Invocation::Action(tool) = parse(args(&["downloader-v2", "queue.add"])).unwrap() else {
+            panic!("an action");
+        };
+        assert_eq!(tool.action(), "tool.downloader-v2.queue.add");
+        // Counterexample: the removed 1.x tool form names no action, so it
+        // and every removed tool option are usage errors (exit 2).
         for values in [
             vec![],
             vec!["demo"],
@@ -319,6 +340,7 @@ mod tests {
                 "token": "tok",
                 "actions": {
                     "fixture.game.echo": "none",
+                    "tool.downloader-v2.queue.add": "none",
                     "vosu.tools.downloader.fetch": "optional"
                 }
             }))
@@ -332,8 +354,20 @@ mod tests {
         let broker = read_broker(&valid).await.unwrap();
         assert_eq!(
             format_action_list(&broker.actions),
-            "fixture.game echo\nvosu.tools.downloader fetch"
+            "fixture.game echo\ndownloader-v2 queue.add\nvosu.tools.downloader fetch"
         );
+        // Every listed line is a command that names the same action again.
+        for (line, id) in format_action_list(&broker.actions)
+            .lines()
+            .zip(broker.actions.keys())
+        {
+            let Invocation::Action(parsed) =
+                parse(args(&line.split(' ').collect::<Vec<_>>())).unwrap()
+            else {
+                panic!("{line}");
+            };
+            assert_eq!(parsed.action(), id);
+        }
         assert_eq!(
             format_action_list(&std::collections::BTreeMap::new()),
             "No CLI actions available."

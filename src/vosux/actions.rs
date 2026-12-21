@@ -1,4 +1,4 @@
-//! Plugin action parsing and the API v1 job client; dotless tools remain verbatim.
+//! Action parsing and the API v1 job client.
 use super::{Connection, Failure};
 use serde_json::{Value, json};
 use std::{ffi::OsString, future::Future};
@@ -12,7 +12,8 @@ pub(super) struct Invocation {
     session: Option<String>,
 }
 
-pub(super) fn parse(plugin: &str, args: Vec<OsString>) -> Result<Invocation, String> {
+/// `provider` is a plugin id or a tool's `tool.<tool id>`.
+pub(super) fn parse(provider: &str, args: Vec<OsString>) -> Result<Invocation, String> {
     fn identifier(value: &str) -> bool {
         value.split('.').all(|part| {
             !part.is_empty()
@@ -21,19 +22,20 @@ pub(super) fn parse(plugin: &str, args: Vec<OsString>) -> Result<Invocation, Str
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         })
     }
-    if !identifier(plugin) {
-        return Err("invalid plugin id".into());
+    if !identifier(provider) {
+        return Err("invalid plugin or tool id".into());
     }
     let mut args = args.into_iter();
     let action = args
         .next()
         .and_then(|v| v.into_string().ok())
-        .ok_or("missing action name")?;
+        .filter(|name| !name.starts_with('-'))
+        .ok_or(super::USAGE)?;
     if !identifier(&action) {
         return Err("invalid action name".into());
     }
     let mut invocation = Invocation {
-        action: format!("{plugin}.{action}"),
+        action: format!("{provider}.{action}"),
         arguments: json!({}),
         detach: false,
         session: None,
@@ -73,6 +75,11 @@ fn path_segment(value: &str) -> String {
 }
 
 impl Invocation {
+    #[cfg(test)]
+    pub(super) fn action(&self) -> &str {
+        &self.action
+    }
+
     fn route(&self, connection: &Connection) -> Result<String, Failure> {
         let mode = connection
             .broker
