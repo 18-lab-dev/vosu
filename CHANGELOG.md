@@ -17,6 +17,18 @@ All notable user-visible changes to vosu are documented here. Older sections are
   still work. The launch URL from `POST /api/tools/<id>/launch` now opens
   `/tools/_host/v1/launch` and carries `vosu-launch` in its query instead of
   the fragment. See [Service workers](docs/tools/protocol.md#service-workers).
+- A tool can bring its own native code and is still one thing on the
+  dashboard: one entry on **Tools**, one version, one approval and one
+  **Settings** dialog. Before, such a tool needed a separate plugin with its
+  own version, approval and settings. One review shows what the page and the
+  native code may do and what an update changes. The entry shows a problem only
+  when there is one, with the one action that helps. When a version from
+  another source would take over a tool's stored data, vosu asks first.
+- **Tools** lists the data and settings that removed tools left behind.
+- **Replace with local build…** on a tool asks once: it approves exactly that
+  build and says which stored data it takes over. **Use the catalog version…**
+  goes back.
+- **Settings** dialogs say next to each password whether one is saved.
 - Linux: granting memory-reading permission no longer needs a restart. When
   vosu is running, `vosu --setup` tells it to restart itself in place with
   the new permissions and prints the result; the dashboard's **Memory reading

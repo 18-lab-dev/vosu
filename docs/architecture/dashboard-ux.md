@@ -19,6 +19,7 @@ A single region (`#attention`) under the header replaces the stacked banners. It
 | Row | When | Actions |
 | --- | --- | --- |
 | Plugins (`#plugin-attention`) | A plugin awaits approval, failed, is restarting or was refused | **Review in Plugins**; on Plugins, **Show** applies the page's *Needs attention* filter |
+| Tools (`#tool-attention`) | A tool's native code awaits approval, stopped or is restarting; stored data awaits a decision; a tool is invalid, untrusted or has an update | **Review in Tools**; on Tools, **Show them** applies the filter |
 | Memory permission (`#capability-warning`) | Core reports a capability warning | **Copy command** |
 | Failed update (`#updater-warning`) | An update was quarantined | **Clear failed update** |
 | Restart pending (`#catalog-restart`) | Revoked or removed native code is still loaded, or the catalog is unavailable | none (information) |
@@ -45,7 +46,8 @@ Overlays, Tools and Plugins share one toolbar (`dashboard-list.js`). Search stay
 A row is one line: status badge, name, version, source, and a one-line reason only when something
 is wrong. Plugin rows also name where the code runs (Inside vosu or Separate process) and, for a
 catalog plugin, its source's trust, because both are trust signals. It has **one primary
-action**, chosen by state (Review…, Start, Open, Trust…, Enable, Review in Plugins), and a
+action**, chosen by state (Review…, Choose…, Start, Restart, Reinstall…, Open, Trust…, Enable,
+Review in Plugins), and a
 **⋯ menu** (`role="menu"`, arrow keys, Escape returns focus) for
 everything else. Destructive actions (Revoke…, Uninstall…, Delete) live only in menus. Details
 (runtime, trust, provenance, full failure text, dependencies) open in one side drawer per item:
@@ -61,6 +63,26 @@ Overlays, a drawer with only the dependency sections), whose sections list Requi
 drawer is a labelled modal dialog: Escape, ✕ or the backdrop close it and focus returns to its
 opener. A link to an item on the current page closes the drawer and focuses that row; other
 links navigate.
+
+## Tools with a native backend
+
+A tool is one thing, whatever it is made of ([tool backends](../v2/tool-backends.md)). It has one
+card, one version, one approval, one settings dialog and one uninstall. It never appears on
+Plugins, and no text calls its native code a plugin.
+
+- **State.** The card shows the backend only when it stops the tool from being used
+  (`backendCard` in `dashboard-tool-backend.js`). A crash that is over is only in Details.
+- **Words.** Cards and dialogs say "its native code". "Backend" is only the title of the Details
+  section, where the two halves are told apart.
+- **Review.** Install, update, approval and local replacement use the same parts in the same order:
+  what changes, the page, the native code, what the page can tell it to do, stored data, approval.
+  A review opens with the focus on the dialog, not on a button, and Escape never answers it.
+- **Stored data.** The question names both versions, the folders, their size and whether passwords
+  may be included. No answer is selected, and the button names the chosen one.
+- **Settings.** The page's and the native code's settings are one form with one **Save**. Only the
+  half that changed is sent. The native half is marked as readable by this tool alone.
+
+`tests/dashboard_tool_backend_browser.mjs` covers every state against mocked routes.
 
 ## Rendering rules
 

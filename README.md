@@ -338,6 +338,28 @@ dependencies go with the package and refuses while another package needs
 it. Removing an in-process plugin or untrusting its source requires a
 vosu restart to take effect.
 
+**Tools with native code.** Some tools bring their own native code, which only
+they can use. Such a tool is still one entry on **Tools**, with one version,
+one approval and one **Settings** dialog. Native code runs on your computer
+with your account's access and is **not sandboxed**.
+
+- **Before it runs,** a tool from an untrusted source needs your approval. One
+  review shows what its page may do, what its native code may do, and what the
+  page can tell that code to do. An update also lists what changes. vosu asks
+  again only when the native code changes; the page can change without asking.
+- **When something is wrong,** its row says so and offers the one action that
+  helps: **Review…**, **Restart**, **Reinstall…** (its files differ from the
+  installed ones) or **Choose…**. **Logs** and **Restart** are also in its
+  **⋯** menu, and **Details** shows what the native code may use.
+- **Settings** marks the ones that only this tool can read. Saved passwords are
+  never shown: leave the field blank to keep one, or choose **Clear**.
+- **Stored data belongs to the version that wrote it.** When a version from
+  another source, or a local build, would take over a tool's data, vosu asks
+  whether it may use the data or should delete it. Nothing is preselected, and
+  the new version gets nothing until you answer.
+- **Uninstalling keeps data and settings** unless you select them. What removed
+  tools left behind is listed at the end of the **Tools** page.
+
 Catalog process plugins run in supervised hosts. A plugin from an untrusted
 source needs explicit approval in its install plan; on Linux so does any
 plugin opting into user namespaces. vosu keeps that approval with the
@@ -614,7 +636,7 @@ See the [removed-route migration guide](docs/v2/migration-from-1x.md#overlays-th
 
 The dashboard at `/` discovers counters recursively below the static root. A counter normally contains `index.html`. `metadata.txt` can set `Name`, `Author`, `AuthorLinks` (comma-separated), `Version`, and `Resolution` (`WxH`); other keys are ignored. An immediate `ignore.txt` excludes its directory from discovery, and directories named `node_modules` are never traversed. Mutation APIs accept counter names containing one normal path component.
 
-On **Overlays**, **Tools**, or **Plugins**, choose **Import .zip** or drop an archive onto the page. vosu accepts package ZIPs and GitHub-style source ZIPs with a single enclosing folder. The manifest `id` names the package; a legacy overlay with just `index.html` uses the ZIP filename without `.zip`. Imported packages appear without restarting. You can replace a local copy after confirmation, but not a catalog-managed copy. A native plugin ZIP must already include its library for your platform and use the process runtime. Approve imported native plugins on **Plugins** or trust imported web tools on **Tools**, even when replacing a previously trusted copy.
+On **Overlays**, **Tools**, or **Plugins**, choose **Import .zip** or drop an archive onto the page. vosu accepts package ZIPs and GitHub-style source ZIPs with a single enclosing folder. The manifest `id` names the package; a legacy overlay with just `index.html` uses the ZIP filename without `.zip`. Imported packages appear without restarting. You can replace a local copy after confirmation, but not a catalog-managed copy. A native plugin ZIP must already include its library for your platform and use the process runtime. Approve imported native plugins on **Plugins**, and approve or trust imported tools on **Tools**, even when replacing a previously trusted copy.
 
 Installed **Overlays**, **Tools**, and **Plugins** summarize the plugins they
 require or can use optionally in one line under each entry: one plugin by
@@ -634,7 +656,8 @@ A top-level directory symlink directly below the static root is an explicit loca
 
 **Finding things.** Anything that needs you appears once, as one line, in the
 **Needs attention** strip under the header: plugins awaiting approval or
-failing, tools that are invalid, untrusted or have an update, the
+failing, tools that need approval, a decision or a restart, that are invalid
+or untrusted, or that have an update, the
 memory-reading permission, a failed update, a pending restart and 1.x
 migration steps. **Hide** folds the strip for the browser session. Overlays,
 Tools and Plugins share a toolbar: search (press `/`), chips that filter by
@@ -644,7 +667,7 @@ on Overlays and Tools, a **Grid** or **List** view that the browser remembers
 per page. Overlays open in Grid; List shows one line per overlay and loads no
 live previews. Tools open in List. Each tool or plugin row shows its state, a
 one-line reason only when something is wrong, the one action its state calls
-for (such as **Review…**, **Start**, **Open**, **Trust…** or **Enable**) and a
+for (such as **Review…**, **Start**, **Restart**, **Open**, **Trust…** or **Enable**) and a
 **⋯** menu with the rest (**Settings**, **Logs**, **Restart**, **Stop**,
 **Trust folder…**, **Revoke…**, **Keep**, **Uninstall…**). Select a tool's
 name for its details; a plugin's **›** shows its runtime, trust and source.

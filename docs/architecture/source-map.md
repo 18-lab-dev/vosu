@@ -200,7 +200,11 @@ derives v2 tool trust from the recovered catalog's installed records.
   `/tools/_host/v1/design` ([design guide](../tools/design.md)). `homepage-settings.js` owns the overlay and tool
   settings editor; `dashboard-tools.js` owns the Tools page (`/tools`) and
   launches eligible tool deep links through the same session exchange as
-  Open. `dashboard-plugins.js` owns the Plugins page (`/plugins`), with
+  Open. `dashboard-tool-backend.js` holds how a tool's native backend is
+  shown: its card state, Details section, review and data-owner question,
+  which the install plan in `dashboard-catalog-flow.js` shares.
+  `dashboard-runtime.js` holds failure reasons and the log dialog for Tools
+  and Plugins. `dashboard-plugins.js` owns the Plugins page (`/plugins`), with
   approvals, catalog plugins, game-support offers and child runtime controls
   backed by the action broker (`runtime/plugin_management_lifecycle.rs`).
   `homepage-controls.css` follows the base stylesheet and preserves
