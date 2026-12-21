@@ -410,6 +410,11 @@ multiplier uses the map's own values under every mod, as
 osu! revision; rosu-pp uses the modded ones. The recorded C# vectors contain no
 Hard Rock or Easy. Tests: `crates/vosu-pp/tests/osu_mod_vectors.tsv`.
 
+**Reading note count.** `osu/difficulty/skills/reading.rs` gave a weight to the
+first note, which the start-of-map reduction scales to zero. osu!'s
+`HarmonicSkill.cs` leaves zeros out, and the fork now does too. The same vectors
+cover it.
+
 ## Integrity and packaging
 
 Since 2026-10-10 ([ADR 0012](decisions/0012-simplify-provenance-checks.md)),

@@ -280,15 +280,17 @@ impl Reading {
 
         difficulties.sort_unstable_by(|a, b| b.total_cmp(a));
 
-        difficulties.into_iter().enumerate().fold(
-            (0.0, 0.0),
-            |(difficulty, weight_sum), (index, value)| {
+        // The reduction scales the first note to zero, and a zero carries no weight.
+        difficulties
+            .into_iter()
+            .take_while(|&value| value > 0.0)
+            .enumerate()
+            .fold((0.0, 0.0), |(difficulty, weight_sum), (index, value)| {
                 let index = index as f64;
                 let harmonic = 1.0 / (1.0 + index);
                 let weight = (1.0 + harmonic) / (index.powf(0.9) + 1.0 + harmonic);
                 (difficulty + value * weight, weight_sum + weight)
-            },
-        )
+            })
     }
 
     pub fn cloned_difficulty_value(&self) -> f64 {
