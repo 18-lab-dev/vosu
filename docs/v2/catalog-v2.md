@@ -1397,7 +1397,10 @@ too, recursively (its own now-unreferenced dependency-only plugins are
 removed next). A `"requested"` plugin is never auto-removed regardless of its
 reference count; only an explicit uninstall of it removes it.
 
-Explicitly requesting an installed dependency promotes it to `"requested"`.
+Only the first install decides the origin. Updating or reinstalling a package,
+alone or together with others, keeps it, whichever package the user asked to
+update. `POST /api/catalog/promote`, the dashboard's **Keep**, is the one way
+to turn an installed dependency into a `"requested"` package.
 Refuse explicit removal of a provider still required by a kept consumer,
 naming the dependents; optional edges may be dropped. Count only actually
 resolved optional edges, not every matching provider. Recursive
@@ -1442,9 +1445,8 @@ whose id belongs to no bundled, installed, local or development plugin in any
 state. Saved plugin settings are never removed here.
 
 A file the operating system still holds open, such as a loaded DLL on Windows,
-can make a move fail; the whole removal then rolls back. Promoting an
-explicitly requested installed dependency publishes only its `installed_for`
-record, with a new generation.
+can make a move fail; the whole removal then rolls back. Promoting an installed
+dependency publishes only its `installed_for` record, with a new generation.
 
 ### Game detection
 

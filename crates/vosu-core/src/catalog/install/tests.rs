@@ -864,24 +864,23 @@ async fn cancellation_during_download_publishes_nothing_and_finishes_the_job() {
 }
 
 #[test]
-fn installed_for_promotes_requests_and_never_demotes() {
+fn installed_for_is_decided_by_the_first_install_and_kept_by_every_update() {
     use crate::catalog::plans::Reason;
-    assert_eq!(
-        InstalledFor::merge(None, Reason::Dependency),
-        InstalledFor::Dependency
-    );
-    assert_eq!(
-        InstalledFor::merge(None, Reason::Requested),
-        InstalledFor::Requested
-    );
-    assert_eq!(
-        InstalledFor::merge(Some(InstalledFor::Dependency), Reason::Requested),
-        InstalledFor::Requested
-    );
-    assert_eq!(
-        InstalledFor::merge(Some(InstalledFor::Requested), Reason::Dependency),
-        InstalledFor::Requested
-    );
+    for (reason, first) in [
+        (Reason::Requested, InstalledFor::Requested),
+        (Reason::Dependency, InstalledFor::Dependency),
+        (Reason::Update, InstalledFor::Dependency),
+        (Reason::Optional, InstalledFor::Dependency),
+    ] {
+        assert_eq!(InstalledFor::merge(None, reason), first, "{reason:?}");
+        for origin in [InstalledFor::Requested, InstalledFor::Dependency] {
+            assert_eq!(
+                InstalledFor::merge(Some(origin), reason),
+                origin,
+                "{reason:?}"
+            );
+        }
+    }
 }
 
 #[test]

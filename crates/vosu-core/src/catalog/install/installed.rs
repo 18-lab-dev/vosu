@@ -21,13 +21,14 @@ pub enum InstalledFor {
     Dependency,
 }
 impl InstalledFor {
-    /// An explicit request promotes an installed dependency; a later
-    /// dependency add never demotes an explicitly requested package.
+    /// The first install decides why a package is there. Any later plan that
+    /// replaces it is an update and keeps that; only the explicit promotion
+    /// (`installed::origin`) turns a dependency into a requested package.
     pub fn merge(previous: Option<Self>, reason: Reason) -> Self {
-        match (previous, reason) {
-            (Some(Self::Requested), _) | (_, Reason::Requested) => Self::Requested,
-            _ => Self::Dependency,
-        }
+        previous.unwrap_or(match reason {
+            Reason::Requested => Self::Requested,
+            Reason::Dependency | Reason::Update | Reason::Optional => Self::Dependency,
+        })
     }
 }
 

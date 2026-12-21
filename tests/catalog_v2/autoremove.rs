@@ -402,19 +402,16 @@ async fn updating_either_half_of_a_breaking_pair_installs_both_and_keeps_their_o
             .snapshot()
             .records;
         assert!(records.iter().all(|record| record.version == "2.0.0"));
-        // Asking for the provider itself promotes it, as it always has.
-        let base = if request == "acme.base" {
-            InstalledFor::Requested
-        } else {
-            InstalledFor::Dependency
-        };
         assert_eq!(
             fixture.installed(),
             [
-                ("acme.base".to_owned(), base),
+                ("acme.base".to_owned(), InstalledFor::Dependency),
                 ("acme.app".to_owned(), InstalledFor::Requested)
             ]
         );
+        // So a provider the user once updated still leaves with its last user.
+        fixture.uninstall("acme.app", false).await.unwrap();
+        assert!(fixture.ids().is_empty(), "{request}");
     }
 }
 

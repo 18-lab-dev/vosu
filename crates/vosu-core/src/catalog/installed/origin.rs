@@ -1,7 +1,8 @@
 //! Requested/dependency origin. `installed_for` is persisted with each record
-//! (I0); this is the only other writer: an explicit request for an installed
-//! dependency promotes it to requested without downloading anything. Nothing
-//! ever demotes a requested package, and no reference count is stored.
+//! (I0) at its first install; this is the only other writer: the user's
+//! explicit "keep" promotes an installed dependency to requested without
+//! downloading anything. Updates never change it, nothing ever demotes a
+//! requested package, and no reference count is stored.
 use super::UninstallError;
 use crate::catalog::{
     install::{InstallLayout, InstalledDocument, InstalledFor, InstalledKind, publish_records},

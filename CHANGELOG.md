@@ -40,6 +40,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
 - Updating a tool or its provider plugin after a breaking change now updates
   both in one reviewed plan. Before, each update was refused because of the
   other's installed version, and only uninstalling helped.
+- Updating a plugin that was installed for another package no longer marks it
+  as installed by you, so it is still removed with the last package that needs
+  it. **Keep** marks it as yours.
 - Uninstalling lists the stored data of every package it removes, with folder
   and size, and lets you choose which to delete. Before, removing a tool "with
   data" silently left its plugin's data behind. **Plugins** also lists data
