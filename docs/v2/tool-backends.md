@@ -357,6 +357,20 @@ official plugin ids for official sources has no equivalent for tools.
 - The package is one directory. Replacing it stops the backend first, even when
   the backend's digest is unchanged.
 
+## Going back to an older vosu
+
+A vosu older than 2.0.0-alpha.3 does not know backends. It never runs one, but
+it also refuses, as a whole, two files that mention them. The updater's rollback
+meets the same.
+
+| File | Written once | What the older vosu does | Way back |
+| --- | --- | --- | --- |
+| `<config>/plugins/approvals.json` | the first local backend was approved | No local process plugin starts, not even an approved one | Replace it with `approvals.before-tool-backends.json` beside it. vosu keeps that copy from just before the first backend approval; plugins approved later need approval again |
+| `<data>/catalog/catalog-installed.json` | a catalog tool with a backend was installed, or a local build replaced a catalog tool | No catalog package loads | Before going back, uninstall those tools (their data can stay), or update vosu again |
+
+Stop vosu before replacing a file. Settings, data and `backend-owners.json` can
+stay: the older vosu ignores them.
+
 ## Dashboard API
 
 Every route is on the dashboard listener, needs its CSRF header
@@ -560,9 +574,7 @@ These are fixed now because several parts of the host share them.
 `{"backend_sha256", "library_sha256", "linux_user_namespaces", "approval"}`.
 The first three are the values verified at install; `approval` is the record
 above, or absent. The tool's `target` is then a native target. Its `artifact`,
-`process_digests` and outer `approval` belong to plugins and stay empty. A vosu that does not know `backend`
-refuses the whole installed-package file. The updater's rollback must expect
-that; it is safe, but no catalog package loads until vosu is updated again.
+`process_digests` and outer `approval` belong to plugins and stay empty.
 
 **Local build.** A tool's record gains `"local_build": true` while a local
 build has replaced its files. It is written before those files become visible,

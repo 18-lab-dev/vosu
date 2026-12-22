@@ -35,6 +35,10 @@ use super::process::launcher::{ProcessHostLauncher, library_digest};
 /// already the `prerelease/` subdirectory in a prerelease build, D21).
 pub const APPROVALS_FILE: &str = "plugins/approvals.json";
 
+/// [`APPROVALS_FILE`] as it was before it first held a tool backend's approval,
+/// beside it. A vosu from before backends refuses the newer file whole.
+const BEFORE_BACKENDS_FILE: &str = "approvals.before-tool-backends.json";
+
 /// The only `version` of [`APPROVALS_FILE`] this build reads or writes.
 const FILE_VERSION: u32 = 1;
 
@@ -556,6 +560,12 @@ impl ApprovalStore {
             .clone();
         if !change(&mut next) {
             return Ok(false);
+        }
+        if let Ok(current) = records.as_ref()
+            && current.backends.is_empty()
+            && !next.backends.is_empty()
+        {
+            write(&self.path.with_file_name(BEFORE_BACKENDS_FILE), current)?;
         }
         write(&self.path, &next)?;
         *records = Ok(next);

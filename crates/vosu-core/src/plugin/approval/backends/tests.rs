@@ -482,3 +482,39 @@ fn a_replaced_folder_loses_its_approval_until_it_is_restored() {
     store.restore_revoked(revoked).unwrap();
     assert_eq!(check(&store, &loaded), Ok(()));
 }
+
+/// A vosu from before backends cannot read a file with a `backends` list, so
+/// the last one without it is kept, plugin approvals included.
+#[test]
+fn the_approvals_from_before_the_first_backend_stay_readable_by_an_older_vosu() {
+    let rig = Rig::new();
+    let plugin = |id: &str| {
+        Digests {
+            manifest_sha256: Sha256Digest([1; 32]),
+            library_sha256: Sha256Digest([2; 32]),
+        }
+        .record(id, Provenance::Development { path: "/p".into() })
+    };
+    let files = rig.store.path().parent().unwrap().to_owned();
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(files.join(name)).unwrap()).unwrap()
+    };
+    let kept = files.join("approvals.before-tool-backends.json");
+    rig.store.approve(plugin("acme.one")).unwrap();
+    assert!(!kept.exists());
+
+    write_tool(rig.root.path(), b"one", "");
+    let loaded = load(rig.root.path(), BackendSource::Local);
+    rig.store.approve_backend(approval(&loaded)).unwrap();
+    let before = read("approvals.before-tool-backends.json");
+    // Exactly the members that version knows.
+    assert_eq!(before.as_object().unwrap().len(), 2);
+    assert_eq!(before["version"], 1);
+    assert_eq!(before["approvals"][0]["id"], "acme.one");
+    assert!(read("approvals.json")["backends"].is_array());
+
+    // Later changes do not touch it.
+    rig.store.approve(plugin("acme.two")).unwrap();
+    rig.store.approve_backend(approval(&loaded)).unwrap();
+    assert_eq!(read("approvals.before-tool-backends.json"), before);
+}
