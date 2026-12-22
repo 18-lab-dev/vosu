@@ -217,14 +217,19 @@ so they have no `action:` capability and no version of their own.
 
 | Plugin or tool backend | Frozen action names |
 | --- | --- |
-| `vosu.tools.lazer-library` | `library.status`, `beatmaps.query`, `beatmapsets.query`, `skins.query`, `scores.query` |
-| `vosu.tools.map-analysis` | `calculate`, `beatmap.query`, `timeline.query`, `sections.query` |
-| `tool.server-pp-v2` | `calculate`, `servers.query` |
-| `tool.practice-v2` | `generate.start`, `generate.status`, `generate.cancel`, `profiles.list`, `profiles.save`, `profiles.delete`, `generated.list`, `generated.delete`, `generated.open`, `import` |
-| `tool.downloader-v2` | `workspace.*`, `lookup`, `search.start`, `search.status`, `search.cancel`, `library.*`, `queue.*`, `download.pause`, `download.resume`, `download.retry`, `download.cancel`, `import` (the `*` sets are fixed by T0) |
-| `tool.replay-renderer-v2` | `context.query`, `replays.list`, `replay.upload.begin`/`append`/`finish`/`abort`, `replay.open`, `sizes.list`, `sizes.save`, `sizes.last.set`, `layout.set`, `export.settings.set`, `overlay.size.set`, `sizes.delete`, `overlays.list`, `assets.open`, `presets.list`, `presets.save`, `presets.delete`, `render.start`, `render.status`, `render.cancel`, `render.plan`, `render.output`, `preview.start`, `preview.state.set`, `preview.stop`, `skin.upload.begin`/`append`/`finish`/`abort`, `skins.delete` |
-| `tool.skin-studio-v2` | `library.query`, `skin.query`, `skin.save`, `folders.add`, `folders.forget`, `build.start`/`status`/`cancel`, `export.start`/`status`/`cancel`, `export.open`, `upload.begin`/`append`/`finish`/`abort`, `uploads.remove`, `plays.last`, `rows.query`, `derive`, `review`, `apply`, `restore` (each with `.start`/`.status`/`.cancel` forms where the work is long), `applied.query`, `applied.unfinished` |
+| `vosu.tools.lazer-library` | `library.status`, `beatmaps.query`, `beatmapsets.query`, `beatmap.file.read`, `skins.query`, `skin.files.query`, `skin.file.read`, `scores.query`, `score.replay.read` |
+| `vosu.tools.map-analysis` | `beatmap.query`, `calculate`, `timeline.query`, `sections.query`, `chart.open`, `chart.upload.begin`/`append`/`finish`/`abort` |
+| `tool.server-pp-v2` | `servers.query`, `calculate`, `live.query`, `chart.upload.begin`/`append`/`finish`/`abort` |
+| `tool.practice-v2` | `current.query`, `timeline.query`, `preview.query`, `late.query`, `profiles.list`, `profiles.save`, `profiles.activate`, `profiles.delete`, `generate.start`/`status`/`cancel`, `generated.list`, `generated.delete`, `generated.open`, `generated.import` |
+| `tool.downloader-v2` | `state.query`, `lookup`, `workspace.update`, `search.start`/`status`/`cancel`, `library.scan.start`/`status`/`cancel`, `queue.add`, `queue.pause`, `queue.resume`, `queue.retry`, `queue.clear`, `download.cancel`, `download.import` |
+| `tool.replay-renderer-v2` | `context.query`, `replays.list`, `replay.open`, `replay.upload.begin`/`append`/`finish`/`abort`, `sizes.list`, `sizes.save`, `sizes.delete`, `sizes.last.set`, `layout.set`, `export.settings.set`, `overlay.size.set`, `overlays.list`, `assets.open`, `presets.list`, `presets.save`, `presets.delete`, `render.plan`, `render.start`/`status`/`cancel`, `render.output`, `preview.start`, `preview.state.set`, `preview.stop`, `skins.list`, `skins.import`, `skins.delete`, `skin.upload.begin`/`append`/`finish`/`abort` |
+| `tool.skin-studio-v2` | `library.query`, `skin.query`, `asset.open`, `animation.open`, `skin.save`, `folders.add`, `folders.forget`, `build.start`/`status`/`cancel`, `export.start`/`status`/`cancel`, `export.open`, `upload.begin`/`append`/`finish`/`abort`, `uploads.remove`, `plays.last`, `rows.query`, `derive`, `review`, `apply.start`/`status`/`cancel`, `restore.start`/`status`/`cancel`, `applied.query`, `applied.unfinished` |
 | `vosu.vosulay` | `start`, `stop`, `restart`, `status` (all `session = "none"`), plus one concrete action per editor operation routed to the existing `ManageEditor` authority; never a `message`/passthrough action |
+
+The page of a tool can't call these six, which have `page = false`:
+`generated.list`, `generated.delete` and `generated.import` of
+`tool.practice-v2`, and `presets.delete`, `skins.list` and `skins.import` of
+`tool.replay-renderer-v2`. They exist for `vosux`.
 
 The four vosulay lifecycle actions also follow the
 [Plugins dashboard convention](catalog-v2.md#process-plugin-approval-and-management-a55-approved-2026-11-24).
@@ -237,9 +242,8 @@ Session and CLI rules:
   without one: utility queries and edits are `session = "none"` (or
   `optional`), never `required`. Removing a no-game path is a regression,
   not a simplification.
-- Server pp's page gets its live results through a backend action that is added
-  with the merged package. It takes the place of the removed `current` and `pp`
-  state.
+- Server pp's page gets its live results through the backend action
+  `live.query`. It takes the place of the removed `current` and `pp` state.
 - `vosu.osu.beatmap.import` calls from practice and downloader use the
   session handle captured when the user started the operation; focus changes
   never retarget them. Stable `queued`/F5-required and lazer `submitted` are
