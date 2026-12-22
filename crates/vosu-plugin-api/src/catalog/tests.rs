@@ -298,10 +298,7 @@ fn an_unknown_provider_never_loosens_the_namespace_rules() {
         // The core namespaces are always known, and have no actions.
         assert_eq!(
             check(list, "action:vosu.play.run"),
-            Err((
-                "manifest.capability-owner".into(),
-                format!("/tools/0/{list}/0/id")
-            ))
+            Err(("manifest.capability-owner", format!("/tools/0/{list}/0/id")))
         );
     }
     let mut entry = plugin();

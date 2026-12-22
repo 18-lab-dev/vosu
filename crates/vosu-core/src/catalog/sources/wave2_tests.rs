@@ -488,7 +488,7 @@ fn an_unknown_provider_concerns_only_the_entry_that_needs_it() {
             &[Request {
                 kind: vosu_plugin_api::manifest::PackageKind::Tool,
                 id,
-                source: &candidates[0].source,
+                source: candidates[0].source,
             }],
         );
         let errors = resolution.errors.iter().map(ToString::to_string);
