@@ -1,3 +1,11 @@
+#![cfg_attr(
+    test,
+    expect(
+        clippy::disallowed_methods,
+        reason = "disposable files in the test's own temporary directory"
+    )
+)]
+
 use std::path::PathBuf;
 
 use vosu_osu_model::launch::InstanceSettings;
@@ -22,10 +30,6 @@ fn candidate(client: ClientType, folder: &Path) -> Identified {
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "disposable files in the test's own temporary directory"
-)]
 fn folder(files: &[(&str, &str)]) -> tempfile::TempDir {
     let folder = tempfile::tempdir().unwrap();
     for (name, contents) in files {

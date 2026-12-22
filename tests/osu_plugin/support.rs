@@ -385,7 +385,7 @@ impl Harness {
             pid,
             name: "osu!.exe".into(),
             path: if cfg!(windows) {
-                client_folder("stable", "bass.dll", "").join("osu!.exe")
+                stable_folder().join("osu!.exe")
             } else {
                 "/games/wine-preloader".into()
             }
@@ -433,16 +433,15 @@ impl Drop for Harness {
         }
     }
 }
-/// A folder holding the one `file` that marks an installed client.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a disposable marker file in Cargo's own test scratch directory"
-)]
-pub fn client_folder(name: &str, file: &str, contents: &str) -> std::path::PathBuf {
-    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("vosu-client-{}-{name}", std::process::id()));
+/// Records outlive any one harness, so every test shares this folder.
+fn stable_folder() -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join("vosu-test-stable-client");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(file), contents).unwrap();
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join("bass.dll"))
+        .unwrap();
     folder
 }
 pub fn eventually(predicate: impl Fn() -> bool) {

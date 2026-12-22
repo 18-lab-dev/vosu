@@ -95,7 +95,9 @@ fn windows_names_and_bitness() {
     let mut lazer = Harness::record(harness.pids[1], &[]);
     lazer.name = "OSULAZER.EXE".into();
     lazer.bitness = vosu_plugin_api::Bitness::X64;
-    lazer.path = client_folder("lazer", "osu!.deps.json", LAZER_DEPS)
+    let install = client_folder("osu!.deps.json", LAZER_DEPS);
+    lazer.path = install
+        .path()
         .join("osu!.exe")
         .to_string_lossy()
         .into_owned();
@@ -121,6 +123,17 @@ fn windows_names_and_bitness() {
 
 const LAZER_DEPS: &str = r#"{"libraries":{"osu!/2099.1.0-lazer":{}}}"#;
 
+/// A folder holding the one `file` that marks an installed client.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a disposable marker file in the test's own temporary directory"
+)]
+fn client_folder(file: &str, contents: &str) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join(file), contents).unwrap();
+    folder
+}
+
 /// Row 4: stable under Wine and a native lazer are told apart by what they
 /// are, not by which other client runs; a Wine helper is neither.
 #[cfg(target_os = "linux")]
@@ -140,10 +153,8 @@ fn linux_wine_and_native_clients_side_by_side() {
     harness.host.process_appeared(helper);
     let mut native = Harness::record(harness.pids[0], &[]);
     native.name = "osu!".into();
-    native.path = client_folder("lazer", "osu!.deps.json", LAZER_DEPS)
-        .join("osu!")
-        .to_string_lossy()
-        .into_owned();
+    let install = client_folder("osu!.deps.json", LAZER_DEPS);
+    native.path = install.path().join("osu!").to_string_lossy().into_owned();
     harness.host.process_appeared(native);
     eventually(|| harness.host.diagnostic_sessions().len() == 2);
     let sessions = harness.host.diagnostic_sessions();
@@ -166,7 +177,7 @@ fn linux_wine_and_native_clients_side_by_side() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_wrapper_script_that_becomes_the_appimage_is_one_lazer_session() {
-    let mount = client_folder("mount", "osu!.deps.json", LAZER_DEPS);
+    let mount = client_folder("osu!.deps.json", LAZER_DEPS);
     for (first_pid, seen_from_the_start) in [(0x7a00_0800, true), (0x7a00_0810, false)] {
         let harness = Harness::new("vosu.osu", first_pid, 1);
         let pid = harness.pids[0];
@@ -179,7 +190,7 @@ fn a_wrapper_script_that_becomes_the_appimage_is_one_lazer_session() {
             record.command_line = path.into();
             record
         };
-        let game = program("osu!", mount.join("osu!").to_str().unwrap());
+        let game = program("osu!", mount.path().join("osu!").to_str().unwrap());
         if seen_from_the_start {
             harness
                 .host
