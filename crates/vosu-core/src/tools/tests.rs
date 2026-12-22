@@ -192,6 +192,7 @@ async fn tool_view_has_exactly_the_2_0_fields() {
             "homepage",
             "icon_url",
             "id",
+            "manifest_sha256",
             "name",
             "optional",
             "requires",

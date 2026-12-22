@@ -150,8 +150,22 @@ impl ToolRegistry {
                 if action == "trust" && entry.inactive_fixture {
                     return Err(FIXTURE_NOT_SELECTED.into());
                 }
+                #[derive(Default, Deserialize)]
+                struct Reviewed {
+                    /// The view's, so that trust covers what was shown.
+                    manifest_sha256: Option<Sha256Digest>,
+                }
+                let reviewed: Reviewed = if action == "trust" && !body.is_empty() {
+                    serde_json::from_slice(&body).map_err(|e| format!("trust: {e}"))?
+                } else {
+                    Reviewed::default()
+                };
                 let _gate = self.gate.lock().await;
-                if action == "trust" && !entry.package.is_live() {
+                if action == "trust"
+                    && (!entry.package.is_live()
+                        || reviewed.manifest_sha256.is_some()
+                            && reviewed.manifest_sha256 != entry.manifest_sha256)
+                {
                     return Err("tool package changed; review it again".into());
                 }
                 super::replaces::edit_saved(&self.config, Some(self), |saved| {

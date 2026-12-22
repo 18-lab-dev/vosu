@@ -187,6 +187,7 @@ impl ToolRegistry {
             "requires": requires,
             "optional": optional,
             "has_settings": entry.settings.is_some() || self.backend_has_settings(entry),
+            "manifest_sha256": entry.manifest_sha256,
             "backend": self.backend_view(entry),
         });
         if self.replaced_by_local_build(entry) {

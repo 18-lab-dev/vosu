@@ -37,7 +37,7 @@ function tool(id, name, extra = {}) {
     source: 'user', update_available: false, trusted: true, enabled: true, status: 'blocked', status_detail: null,
     ui_url: `http://127.0.0.1:25150/tools/${id}/`,
     requires: [{ id: 'field:vosu.osu.beatmap', version: '^1.0.0', satisfied: true, provider: 'vosu.osu' }], optional: [],
-    has_settings: true, dependencies: [OSU], backend: null, ...extra,
+    has_settings: true, dependencies: [OSU], manifest_sha256: HEX('d'), backend: null, ...extra,
   };
 }
 
@@ -225,7 +225,7 @@ export class FakeVosu {
         if (keys !== 'generation' || body.generation !== native.generation) return refusal('generation_changed', 409);
         return json(this.ready(id));
       case 'POST backend/approval':
-        if (!['backend_sha256,library_sha256', 'backend_sha256,library_sha256,trust_folder'].includes(keys)) return refusal('invalid_request', 400);
+        if (!['backend_sha256,library_sha256,manifest_sha256', 'backend_sha256,library_sha256,manifest_sha256,trust_folder'].includes(keys)) return refusal('invalid_request', 400);
         if (body.backend_sha256 !== native.approval.backend_sha256) return refusal('approval_stale', 409);
         Object.assign(native.approval, { approved: true, trusted_folder: 'trust_folder' in body });
         return json(this.ready(id));

@@ -60,7 +60,8 @@ async fn a_backend_follows_its_tool_from_review_to_removal() {
         assert_ne!(status, StatusCode::OK);
 
         // Only what was shown can be approved, and only without a folder.
-        let stale = json!({"backend_sha256": hex([1; 32]), "library_sha256": hex([2; 32])});
+        let manifest = view["manifest_sha256"].clone();
+        let stale = json!({"manifest_sha256": manifest, "backend_sha256": hex([1; 32]), "library_sha256": hex([2; 32])});
         let (status, body) = rig
             .send(Method::POST, "/meter/backend/approval", stale)
             .await;
@@ -68,7 +69,7 @@ async fn a_backend_follows_its_tool_from_review_to_removal() {
             (status, &body["code"]),
             (StatusCode::CONFLICT, &json!("approval_stale"))
         );
-        let folder_grant = json!({"backend_sha256": hex(shown.backend_sha256),
+        let folder_grant = json!({"manifest_sha256": manifest, "backend_sha256": hex(shown.backend_sha256),
             "library_sha256": hex(shown.library_sha256), "trust_folder": folder.canonicalize().unwrap()});
         let (status, _) = rig
             .send(Method::POST, "/meter/backend/approval", folder_grant)
@@ -179,7 +180,7 @@ async fn a_status_reads_no_file_and_a_restart_reads_them_all_again() {
         // Trusting the development folder covers the next rebuild.
         let shown = &view["backend"]["approval"];
         assert_eq!(shown["folder"], json!(folder.canonicalize().unwrap()));
-        let grant = json!({"backend_sha256": shown["backend_sha256"],
+        let grant = json!({"manifest_sha256": view["manifest_sha256"], "backend_sha256": shown["backend_sha256"],
             "library_sha256": shown["library_sha256"], "trust_folder": shown["folder"]});
         let (_, view) = rig
             .send(Method::POST, "/meter/backend/approval", grant)
@@ -1150,6 +1151,61 @@ async fn a_local_build_that_lacks_something_can_be_uninstalled() {
         assert!(plan().is_err());
         rig.installed().set_local_build("meter", true).unwrap();
         assert_eq!(plan().unwrap().removals.len(), 1);
+        rig.close().await;
+    });
+}
+
+/// An approval, and trust alone, cover the page that was shown. One that asks
+/// for more meanwhile must be shown again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_covers_the_page_that_was_shown() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        let folder = tool_folder(base.path());
+        write_tool(&folder, b"one", "");
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        let ask_more = || {
+            let manifest = folder.join("manifest.toml");
+            let text = std::fs::read_to_string(&manifest).unwrap();
+            let more = "[[optional]]\nid='field:vosu.play'\nversion='*'\n[ui]";
+            std::fs::write(&manifest, text.replacen("[ui]", more, 1)).unwrap();
+        };
+        let body = |view: &Value| {
+            let shown = &view["backend"]["approval"];
+            json!({"manifest_sha256": view["manifest_sha256"],
+                "backend_sha256": shown["backend_sha256"],
+                "library_sha256": shown["library_sha256"]})
+        };
+        let shown = rig.view().await;
+        ask_more();
+        // Before and after vosu itself has noticed.
+        for _ in 0..2 {
+            let (status, answer) = rig
+                .send(Method::POST, "/meter/backend/approval", body(&shown))
+                .await;
+            assert_eq!(
+                (status, &answer["code"]),
+                (StatusCode::CONFLICT, &json!("approval_stale"))
+            );
+            rig.settle().await;
+        }
+        assert_eq!(rig.view().await["trusted"], false);
+        rig.approve().await;
+        assert_eq!(rig.state().await, "running");
+
+        rig.registry.set_trusted("meter", false).unwrap();
+        write_page_only(&folder);
+        rig.settle().await;
+        let shown = rig.view().await;
+        ask_more();
+        rig.settle().await;
+        let trust = |view: &Value| json!({"manifest_sha256": view["manifest_sha256"]});
+        let (status, _) = rig.send(Method::POST, "/meter/trust", trust(&shown)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let shown = rig.view().await;
+        assert_eq!(shown["trusted"], false);
+        let (status, _) = rig.send(Method::POST, "/meter/trust", trust(&shown)).await;
+        assert_eq!(status, StatusCode::OK);
         rig.close().await;
     });
 }

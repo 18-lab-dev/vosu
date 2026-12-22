@@ -696,7 +696,9 @@ export function mountTools({
     setBusy(button, true, BUSY_LABELS[action] ?? 'Working…');
     const name = view.name || view.id;
     try {
-      await requestJson(api(view.id, `/${action}`), { method: 'POST' });
+      // Trust covers what the dialog showed, not a page that changed since.
+      const body = action === 'trust' ? { body: JSON.stringify({ manifest_sha256: view.manifest_sha256 }) } : {};
+      await requestJson(api(view.id, `/${action}`), { method: 'POST', ...body });
       const done = { enable: 'enabled', disable: 'disabled', trust: 'trusted' };
       notify(`${name} ${done[action] ?? 'updated'}.`, 'success');
     } catch (error) {

@@ -75,6 +75,8 @@ fn parse<'a, T: Deserialize<'a>>(body: &'a [u8], expected: &str) -> Result<T, Re
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovalBody {
+    /// The approval also trusts the page, so it names what the page declared.
+    manifest_sha256: Sha256Digest,
     backend_sha256: Sha256Digest,
     library_sha256: Sha256Digest,
     #[serde(default)]
@@ -223,7 +225,7 @@ impl ToolRegistry {
     fn approve(&self, backends: &Backends, entry: &Arc<Entry>, body: &[u8]) -> Result<(), Refusal> {
         let input: ApprovalBody = parse(
             body,
-            r#"{"backend_sha256", "library_sha256", optional "trust_folder"}"#,
+            r#"{"manifest_sha256", "backend_sha256", "library_sha256", optional "trust_folder"}"#,
         )?;
         let gate = backends.gate()?;
         let slot = backends.slot(&entry.id);
@@ -240,18 +242,20 @@ impl ToolRegistry {
             .map_err(|_| Refusal::stale())?;
         let (process, backend) = package(&fresh);
         let digests = backend.digests();
-        let unchanged = slot
-            .now
-            .lock()
-            .plugin
-            .as_ref()
-            .is_some_and(|known| package(known).1.digests() == digests);
+        let manifest_sha256 = Sha256Digest(*process.manifest_sha256());
+        let unchanged = slot.now.lock().plugin.as_ref().is_some_and(|known| {
+            let (known_process, known) = package(known);
+            known.digests() == digests
+                && known_process.manifest_sha256() == process.manifest_sha256()
+        });
         if !unchanged {
             backends.stop(&slot, Condition::Stopped);
             slot.now.lock().plugin = Some(fresh.clone());
         }
         if (digests.backend_sha256, digests.library_sha256)
             != (input.backend_sha256, input.library_sha256)
+            || manifest_sha256 != input.manifest_sha256
+            || entry.manifest_sha256 != Some(manifest_sha256)
         {
             self.settle(backends, &slot, &entry.id);
             return Err(Refusal::stale());

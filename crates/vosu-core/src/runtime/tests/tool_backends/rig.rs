@@ -320,8 +320,10 @@ impl Rig {
 
     /// Approves what the dashboard shows right now.
     pub(super) async fn approve(&self) -> (StatusCode, Value) {
-        let shown = self.view().await["backend"]["approval"].clone();
-        let body = json!({"backend_sha256": shown["backend_sha256"],
+        let view = self.view().await;
+        let shown = &view["backend"]["approval"];
+        let body = json!({"manifest_sha256": view["manifest_sha256"],
+            "backend_sha256": shown["backend_sha256"],
             "library_sha256": shown["library_sha256"]});
         self.send(Method::POST, "/meter/backend/approval", body)
             .await

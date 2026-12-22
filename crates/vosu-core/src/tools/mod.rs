@@ -29,9 +29,11 @@ mod view;
 use crate::catalog::install::InstalledStore;
 use crate::catalog::resolver::{DependencyIndex, DependencySource};
 use crate::identity::ToolPackageIdentity;
+use crate::plugin::approval::Sha256Digest;
 use manifest::ToolPackage;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
@@ -97,6 +99,8 @@ struct Entry {
     /// Why discovery refused the package (`status: "invalid"`).
     error: Option<String>,
     settings: Option<settings::Schema>,
+    /// What a review of this package was about; `None` without a manifest.
+    manifest_sha256: Option<Sha256Digest>,
     fingerprint: Vec<u8>,
     package: lease::PackageRoot,
     /// Leaf cache of the `(tool_topology_gen, provider_topology_gen)` at which
@@ -236,7 +240,9 @@ struct Found {
     legacy: bool,
     error: Option<String>,
     settings: Option<settings::Schema>,
+    /// The manifest's own text comes first, `manifest_len` bytes of it.
     fingerprint: Vec<u8>,
+    manifest_len: usize,
 }
 
 fn inspect(path: &Path, version: &semver::Version) -> Found {
@@ -275,6 +281,7 @@ fn inspect(path: &Path, version: &semver::Version) -> Found {
                 } else {
                     Vec::new()
                 },
+                manifest_len: 0,
             };
         }
         Err(error) => {
@@ -285,6 +292,7 @@ fn inspect(path: &Path, version: &semver::Version) -> Found {
                 error: Some(format!("manifest.toml: {error}")),
                 settings: None,
                 fingerprint: Vec::new(),
+                manifest_len: 0,
             };
         }
     };
@@ -312,6 +320,7 @@ fn inspect(path: &Path, version: &semver::Version) -> Found {
             }
         });
     let mut fingerprint = text.into_bytes();
+    let manifest_len = fingerprint.len();
     fingerprint.extend_from_slice(schema_bytes.as_deref().unwrap_or_default());
     if let Some(error) = &error {
         fingerprint.extend_from_slice(error.as_bytes());
@@ -325,6 +334,7 @@ fn inspect(path: &Path, version: &semver::Version) -> Found {
         error,
         settings,
         fingerprint,
+        manifest_len,
     }
 }
 
@@ -806,6 +816,10 @@ impl ToolRegistry {
                         source,
                         catalog,
                         inactive_fixture,
+                        manifest_sha256: candidate.manifest.is_some().then(|| {
+                            let text = &candidate.fingerprint[..candidate.manifest_len];
+                            Sha256Digest(Sha256::digest(text).into())
+                        }),
                         manifest: candidate.manifest,
                         legacy: candidate.legacy,
                         error: candidate.error,

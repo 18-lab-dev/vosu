@@ -129,8 +129,10 @@ class Dashboard:
         return wait_for(lambda: (view := self.view())['backend']['state'] == state and view)
 
     def approve(self, **extra):
-        shown = self.view()['backend']['approval']
-        return self.call('POST', '/backend/approval', {key: shown[key] for key in ('backend_sha256', 'library_sha256')} | extra)
+        view = self.view()
+        shown = {'manifest_sha256': view['manifest_sha256']} | view['backend']['approval']
+        return self.call('POST', '/backend/approval',
+                         {key: shown[key] for key in ('manifest_sha256', 'backend_sha256', 'library_sha256')} | extra)
 
     def restart(self, expect=200):
         return self.call('POST', '/backend/restart', {'generation': self.view()['backend']['generation']}, expect)

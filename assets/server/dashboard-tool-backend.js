@@ -279,6 +279,7 @@ export function reviewBackend(view, { notice } = {}) {
   folder?.addEventListener('change', () => { scope.textContent = approvalScope(actions, folder.checked); });
   review.body.append(scope);
   return review.run(() => ({
+    manifest_sha256: view.manifest_sha256,
     backend_sha256: approval.backend_sha256,
     library_sha256: approval.library_sha256,
     ...(folder?.checked ? { trust_folder: approval.folder } : {}),

@@ -365,12 +365,14 @@ Read `error` to the user; decide on `code`.
 
 ### A tool in `GET /api/tools`
 
-A tool's view gains these members. `backend` is `null` for a web-only tool.
+A tool's view has these members besides the [common ones](../tools/protocol.md).
+`backend` is `null` for a web-only tool.
 
 ```json
 {
   "status": "blocked",
   "status_detail": "The backend needs your approval",
+  "manifest_sha256": "…",
   "has_settings": true,
   "local_build": true,
   "local_build_data": {},
@@ -406,6 +408,7 @@ A tool's view gains these members. `backend` is `null` for a web-only tool.
 | `has_settings` | The page **or** the backend has settings. Both are in one dialog. |
 | `local_build` | Present and `true` when a local build has replaced the catalog version. The tool's `source` is then `user`. `POST /api/catalog/install` for its catalog entry brings the catalog version back. |
 | `local_build_data` | Present when this vosu can replace the tool with a local build **and** that would hand over data: the question below. Show it in the replace dialog. Sizes are only in `GET /api/tools/<id>`; the list leaves them `null`, because measuring walks the whole folder. |
+| `manifest_sha256` | The manifest this view describes, for every readable tool. Send it back when approving, and with `POST /api/tools/<id>/trust`: the page may ask for more by then. |
 | `backend.reason`, `detail` | Why it is not running: a stable code and a sentence, or `null`. After a crash they stay set while it runs again. |
 | `backend.origin` | `{"kind": "catalog", "source"}` or `{"kind": "local"}`. |
 | `approval.required` | Whether this backend needs an approval at all. |
@@ -452,7 +455,7 @@ password from other text and does not promise that there is none.
 
 | Route | Body |
 | --- | --- |
-| `POST /api/tools/<id>/backend/approval` | `{"backend_sha256", "library_sha256"}`, and `"trust_folder": <approval.folder>` to trust a development folder across rebuilds |
+| `POST /api/tools/<id>/backend/approval` | `{"manifest_sha256", "backend_sha256", "library_sha256"}` as shown, and `"trust_folder": <approval.folder>` to trust a development folder across rebuilds |
 | `DELETE /api/tools/<id>/backend/approval` | none; the backend stops |
 | `POST /api/tools/<id>/backend/restart` | `{"generation"}` as shown |
 | `POST /api/tools/<id>/backend/data` | `{"choice": "hand_over"}` or `{"choice": "delete"}`, with the question's `from` and `to` |
