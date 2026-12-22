@@ -207,6 +207,57 @@ async fn optional_providers_are_offered_and_only_a_named_one_joins_a_new_plan() 
     fixture.shutdown().await;
 }
 
+/// No plan ever checked what a local build requires, so a provider it lacks is
+/// its own problem. A catalog version that lacks one still stops every plan.
+#[tokio::test]
+async fn an_unmet_local_build_does_not_block_other_installs() {
+    for local_build in [true, false] {
+        let fixture = Fixture::start_with(|base| {
+            let folder = base.join("tools/lacking");
+            std::fs::create_dir_all(folder.join("web")).unwrap();
+            std::fs::write(folder.join("web/index.html"), "<p>tool</p>").unwrap();
+            let manifest = json!({"manifest_version":1,"kind":"tool","id":"lacking",
+                "name":"Lacking","version":"1.0.0","host":format!("={}", vosu::BUNDLE.version),
+                "requires":[{"id":"action:acme.absent.run","version":"^1"}],"ui":{"root":"web"}});
+            let manifest = toml::to_string(&manifest).unwrap();
+            std::fs::write(folder.join("manifest.toml"), manifest).unwrap();
+            let records = json!({"format":1,"generation":1,"records":[{"kind":"tool",
+                "id":"lacking","version":"1.0.0","source":USER,"target":"any",
+                "sha256":"a".repeat(64),"artifact":null,"local_build":local_build,
+                "installed_for":"requested"}]});
+            std::fs::create_dir_all(base.join("catalog")).unwrap();
+            let file = base.join("catalog/catalog-installed.json");
+            std::fs::write(file, records.to_string()).unwrap();
+        })
+        .await;
+        fixture.sources(&[(USER, true)]).await;
+        let tool = fixture.packages.tool("other-tool");
+        fixture
+            .network
+            .catalogs
+            .lock()
+            .unwrap()
+            .insert(USER.into(), catalog(vec![tool], vec![]));
+        fixture
+            .json(Method::POST, "/api/catalog/refresh", Value::Null)
+            .await;
+        let body = json!({"kind":"tool","id":"other-tool","source":USER});
+        let plan = fixture
+            .json(Method::POST, "/api/catalog/install", body)
+            .await;
+        if local_build {
+            assert_eq!(plan["errors"], json!([]));
+            assert_eq!(plan["adds"].as_array().unwrap().len(), 1, "{plan}");
+            assert_eq!(plan["adds"][0]["id"], "other-tool");
+        } else {
+            let error = plan["errors"][0].as_str().unwrap();
+            assert!(error.contains("action:acme.absent.run"), "{error}");
+            assert_eq!(plan["adds"], json!([]));
+        }
+        fixture.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn uninstall_preview_start_and_promote_share_the_operation_gate() {
     let fixture = Fixture::start().await;

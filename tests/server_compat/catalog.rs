@@ -236,7 +236,13 @@ mod catalog_fixture {
 
     impl Fixture {
         pub async fn start() -> Self {
+            Self::start_with(|_| ()).await
+        }
+
+        /// `seed` writes what an earlier run left below the base folder.
+        pub async fn start_with(seed: impl FnOnce(&Path)) -> Self {
             let base = tempfile::tempdir().unwrap();
+            seed(base.path());
             let logs = tempfile::tempdir().unwrap();
             let logger = Logger::new(
                 logs.path(),
