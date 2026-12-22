@@ -64,7 +64,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 use tokio_util::sync::CancellationToken;
-use vosu_plugin_api::manifest::{PackageKind, PackageManifest, Runtime};
+use vosu_plugin_api::manifest::{PackageKind, PackageManifest, Runtime, backend_id};
 
 /// Distinct package roots plus records/journal state and private downloads.
 /// Each kind root holds its own staging and backups, so every publication
@@ -580,9 +580,15 @@ async fn execute(
             },
             |next| {
                 for record in next.iter().rev() {
-                    if let Some(id) = current
+                    // An answer may be about the data a `--tool` folder's
+                    // backend uses right now, which no record knows.
+                    let answered = record.kind == InstalledKind::Tool
+                        && data.iter().any(|answer| answer.tool == record.id);
+                    let recorded = current
                         .record(record.package_kind(), &record.id)
-                        .and_then(InstalledRecord::process_id)
+                        .and_then(InstalledRecord::process_id);
+                    if let Some(id) =
+                        recorded.or_else(|| answered.then(|| backend_id(&record.id)))
                     {
                         let resume = handoff.stop_process(&id).map_err(InstallError::Stop)?;
                         stopped.push((id, resume));

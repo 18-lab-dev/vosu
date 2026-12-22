@@ -20,7 +20,7 @@ use crate::{
         sources::{SourceIdentity, SourceInput},
     },
     plugin::{process::control::StartupStage, test_support::LaunchBehavior},
-    tools::backend_owner::BackendOwner,
+    tools::backend_owner::{BackendOwner, DataChoice},
 };
 
 #[path = "tool_backends/migration.rs"]
@@ -792,6 +792,37 @@ async fn no_plugin_route_lists_or_reaches_a_running_backend() {
             }
         }
         assert_eq!(rig.state().await, "running");
+        rig.close().await;
+    });
+}
+
+/// Whoever answers, a running backend never loses the data under it.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_answer_is_applied_while_a_backend_uses_the_data() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        let folder = base.path().join("dev/meter");
+        write_tool(&folder, b"one", "");
+        let rig = Rig::open(base.path(), vec![folder]).await;
+        rig.approve().await;
+        assert_eq!(rig.state().await, "running");
+        rig.write_data();
+        let source = SourceIdentity::parse(OFFICIAL).unwrap().identity;
+        let question = rig.registry.install_data_question("meter", &source);
+        let question = question.unwrap().unwrap();
+        let answer = || {
+            rig.registry.answer_data_question(
+                "meter",
+                question.from.as_ref(),
+                &question.to,
+                DataChoice::Delete,
+            )
+        };
+        assert!(answer().is_err());
+        assert!(rig.data().join("queue").is_file());
+        rig.registry.hold_backend("meter");
+        assert_eq!(answer(), Ok(true));
+        assert!(!rig.data().exists());
         rig.close().await;
     });
 }

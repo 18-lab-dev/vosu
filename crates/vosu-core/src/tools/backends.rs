@@ -469,9 +469,10 @@ impl ToolRegistry {
         self.data_question(tool, &BackendOwner::Local {}, None)
     }
 
-    /// Applies the answer to `question`, unless it is no longer the question.
-    /// The backend must not be running. The owner changes last: a crash while
-    /// deleting leaves the rest with its old owner.
+    /// Applies the answer to a data question, unless it is no longer the
+    /// question. Refuses while a backend with this id runs, whoever's it is:
+    /// it would keep using what is deleted or given away. The owner changes
+    /// last: a crash while deleting leaves the rest with its old owner.
     pub(crate) fn answer_data_question(
         &self,
         tool: &str,
@@ -479,6 +480,13 @@ impl ToolRegistry {
         to: &BackendOwner,
         choice: DataChoice,
     ) -> Result<bool, String> {
+        if self.backends.get().is_some_and(|backends| {
+            let slot = backends.slot(tool);
+            let now = slot.now.lock();
+            matches!(now.condition, Condition::Created)
+        }) {
+            return Err("a backend is still using it".to_owned());
+        }
         let current = self.data_question(tool, to, None)?;
         if !current.is_some_and(|question| question.asks(from, to)) {
             return Ok(false);

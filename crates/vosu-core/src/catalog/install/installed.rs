@@ -187,6 +187,8 @@ impl InstalledRecord {
         match (&self.artifact, &self.backend) {
             (Some(artifact), _) if artifact.runtime == Runtime::Process => Some(self.id.clone()),
             (None, Some(_)) => Some(backend_id(&self.id)),
+            // A local build may have a backend that this record does not know.
+            (None, None) if self.local_build => Some(backend_id(&self.id)),
             _ => None,
         }
     }

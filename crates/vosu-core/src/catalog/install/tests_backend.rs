@@ -13,6 +13,7 @@ use crate::catalog::{
 };
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use vosu_plugin_api::{catalog::Catalog, manifest::BackendDigest};
 
 const USER: &str = "acme/tools";
@@ -114,10 +115,15 @@ impl Release {
 #[derive(Default)]
 struct Host {
     calls: Mutex<Vec<String>>,
+    /// Note no version: nothing is installed when the first call comes.
+    absent: AtomicBool,
     manifest: std::sync::OnceLock<PathBuf>,
 }
 impl Host {
     fn note(&self, call: &str, id: &str) {
+        if self.absent.load(Ordering::Relaxed) {
+            return self.calls.lock().unwrap().push(format!("{call} {id}"));
+        }
         let text = std::fs::read_to_string(self.manifest.get().unwrap()).unwrap();
         let version = toml::from_str::<toml::Value>(&text).unwrap()["version"].to_string();
         let call = format!("{call} {id} at {version}");
@@ -538,4 +544,63 @@ async fn a_local_build_leaves_the_catalog_usable_and_the_catalog_version_can_ret
     let record = fixture.record();
     assert!(!record.local_build && record.backend.as_ref().unwrap().is_approved());
     assert_eq!(fixture.loaded(), record.backend.unwrap().digests());
+}
+
+/// A local build may have a backend that its web-only record does not.
+#[tokio::test]
+async fn a_local_builds_backend_stops_before_the_catalog_version_returns() {
+    let fixture = Fixture::new(record(OFFICIAL, true)).await;
+    let web = release("1.0.0", "one", "unused").web_only();
+    assert!(!fixture.install(&web).await);
+    fixture.store.set_local_build("meter", true).unwrap();
+    let folder = fixture.store.layout().tools.join("meter");
+    let local = release("9.0.0", "local", "local native");
+    std::fs::write(folder.join("manifest.toml"), local.manifest()).unwrap();
+    for (path, bytes) in &local.files {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    fixture.install(&release("1.1.0", "two", "native")).await;
+    assert_eq!(
+        fixture.calls(),
+        [
+            "stop tool.meter at \"9.0.0\"",
+            "forget tool.meter at \"1.1.0\""
+        ]
+    );
+}
+
+/// No record knows the backend of a `--tool` folder, but the answer is about
+/// the data it uses.
+#[tokio::test]
+async fn an_answer_about_data_stops_the_backend_that_no_record_knows() {
+    let fixture = Fixture::new(record(OFFICIAL, true)).await;
+    let release = release("1.0.0", "page", "library");
+    let catalog = release.publish(&fixture.server, Some(release.digest()));
+    let plan = fixture.plan(&catalog).with_data_questions(|_, source| {
+        Ok(Some(DataQuestion {
+            from: Some(BackendOwner::Local {}),
+            to: BackendOwner::Catalog {
+                source: source.clone(),
+            },
+            paths: Vec::new(),
+            settings: 1,
+            secrets: false,
+        }))
+    });
+    // There is no installed version whose number could be noted.
+    let folder = fixture.store.layout().tools.join("meter");
+    fixture.host.absent.store(true, Ordering::Relaxed);
+    let answer = BTreeMap::from([("meter".to_owned(), DataChoice::Delete)]);
+    let job = fixture
+        .confirm_with(plan, &[], Some(&answer))
+        .await
+        .unwrap();
+    assert_eq!(job.status, "completed", "{:?}", job.error);
+    assert!(folder.is_dir());
+    assert_eq!(
+        fixture.calls(),
+        ["stop tool.meter", "Delete meter", "forget tool.meter",]
+    );
 }
