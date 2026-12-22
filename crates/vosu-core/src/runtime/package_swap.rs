@@ -11,6 +11,8 @@ use vosu_net::streaming::rename_directory_no_replace;
 
 /// The hidden sibling a replaced package waits in.
 pub(super) const REPLACED_PREFIX: &str = ".replaced-";
+/// The hidden sibling of a package that did not work, until it is deleted.
+const FAILED_PREFIX: &str = ".failed-";
 
 pub(super) fn backup_path(destination: &Path, prefix: &str) -> io::Result<PathBuf> {
     let name = destination
@@ -55,15 +57,29 @@ pub(super) fn take_back(destination: &Path, backup: Option<&Path>) -> io::Result
     }
 }
 
-/// Replaces the published package with the old one.
-pub(super) fn restore(destination: &Path, backup: Option<&Path>) -> io::Result<()> {
-    remove(destination)?;
-    take_back(destination, backup)
+/// Replaces the published package with the old one. The published files get
+/// out of the way first, so that from then on a crash brings the old package
+/// back, and `before_visible` runs in between.
+pub(super) fn restore(
+    destination: &Path,
+    backup: Option<&Path>,
+    before_visible: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let failed = backup_path(destination, FAILED_PREFIX)?;
+    remove(&failed)?;
+    match rename_directory_no_replace(destination, &failed) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    before_visible()?;
+    take_back(destination, backup)?;
+    discard(Some(failed));
+    Ok(())
 }
 
 pub(super) fn discard(backup: Option<PathBuf>) {
     if let Some(backup) = backup
-        && let Err(error) = std::fs::remove_dir_all(&backup)
+        && let Err(error) = remove(&backup)
     {
         tracing::warn!(path = %backup.display(), %error, "could not remove the replaced package folder");
     }
@@ -82,6 +98,13 @@ pub(super) fn settle_interrupted(
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with(FAILED_PREFIX))
+        {
+            discard(Some(entry.path()));
+            continue;
+        }
         let Some(folder) = name
             .to_str()
             .and_then(|name| name.strip_prefix(prefix))

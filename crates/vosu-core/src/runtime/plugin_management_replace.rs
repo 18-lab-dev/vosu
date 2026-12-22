@@ -125,7 +125,7 @@ impl PluginManagement {
                 {
                     self.drop_failed(&failed);
                 }
-                if let Err(restore) = restore(destination, backup.as_deref()) {
+                if let Err(restore) = restore(destination, backup.as_deref(), || Ok(())) {
                     tracing::warn!(plugin = id, %restore, "could not restore the replaced plugin");
                     return Err(ImportError::io(restore));
                 }

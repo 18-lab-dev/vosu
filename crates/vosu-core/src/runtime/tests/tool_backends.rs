@@ -826,3 +826,42 @@ async fn no_answer_is_applied_while_a_backend_uses_the_data() {
         rig.close().await;
     });
 }
+
+/// A crash while a failed local build is undone brings the catalog version
+/// back, wherever it happens after the failed files began to go.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_while_undoing_a_local_build_keeps_the_catalog_version() {
+    for record_reset in [false, true] {
+        bounded!(async {
+            let base = tempfile::tempdir().unwrap();
+            let folder = tool_folder(base.path());
+            write_tool(&folder, b"official", "");
+            record(base.path(), OFFICIAL, false);
+            let official = digest(&folder);
+            let rig = Rig::open(base.path(), Vec::new()).await;
+            rig.installed().set_local_build("meter", true).unwrap();
+            let installed = Arc::clone(rig.installed());
+            rig.close().await;
+            let backup = base.path().join("tools/.catalog-meter");
+            std::fs::rename(&folder, &backup).unwrap();
+            write_tool(&folder, b"failed local build", "");
+            package_swap::restore(&folder, Some(&backup), || {
+                if record_reset {
+                    installed.set_local_build("meter", false).unwrap();
+                }
+                Err(std::io::Error::other("crash"))
+            })
+            .unwrap_err();
+
+            let rig = Rig::open(base.path(), Vec::new()).await;
+            assert_eq!(digest(&folder), official);
+            let view = rig.view().await;
+            assert_eq!(view["source"], "official", "{view}");
+            assert_eq!(view["backend"]["state"], "running", "{view}");
+            assert!(!rig.local_build());
+            let left = std::fs::read_dir(base.path().join("tools")).unwrap();
+            assert_eq!(left.count(), 1, "neither the backup nor the failed files");
+            rig.close().await;
+        });
+    }
+}

@@ -162,9 +162,7 @@ impl ToolImporter {
                 Ok(())
             });
         if let Err(error) = published {
-            self.undo(replacement, |destination, backup| {
-                take_back(destination, backup)
-            });
+            self.undo(replacement, false);
             return Err(if error.kind() == io::ErrorKind::AlreadyExists {
                 ImportError::conflict(
                     "package_exists",
@@ -175,7 +173,7 @@ impl ToolImporter {
             });
         }
         if approve && let Err(error) = self.accept(id, destination, approved, hand_over) {
-            self.undo(replacement, restore);
+            self.undo(replacement, true);
             return Err(ImportError::io(io::Error::other(error)));
         }
         self.tools.forget_backend(id);
@@ -209,12 +207,9 @@ impl ToolImporter {
     }
 
     /// Puts the old package back with everything that belonged to it. The
-    /// record is right again before the old files are visible. Blocking.
-    fn undo(
-        &self,
-        replacement: ToolReplacement,
-        put_back: impl FnOnce(&Path, Option<&Path>) -> io::Result<()>,
-    ) {
+    /// record is right again before the old files are visible, and not while
+    /// the new ones still are. Blocking.
+    fn undo(&self, replacement: ToolReplacement, published: bool) {
         let ToolReplacement {
             id,
             destination,
@@ -224,17 +219,25 @@ impl ToolImporter {
             owner,
             ..
         } = replacement;
+        let backup = backup.as_deref();
+        let reset_record = || match was_catalog {
+            true => self.set_local_build(&id, false),
+            false => Ok(()),
+        };
         self.tools.hold_backend(&id);
         let restored = self
             .tools
             .backend_owners()
             .set(&id, owner)
             .map_err(io::Error::other)
-            .and_then(|()| match was_catalog {
-                true => self.set_local_build(&id, false),
-                false => Ok(()),
+            .and_then(|()| {
+                if published {
+                    restore(&destination, backup, reset_record)
+                } else {
+                    reset_record()?;
+                    take_back(&destination, backup)
+                }
             })
-            .and_then(|()| put_back(&destination, backup.as_deref()))
             .and_then(|()| self.tools.restore_import(cleared));
         if let Err(error) = restored {
             tracing::warn!(tool = %id, %error, "could not restore the replaced tool completely");
@@ -260,7 +263,7 @@ impl ToolImporter {
         let had_previous = replacement.backup.is_some();
         let tools = Arc::clone(&self.tools);
         let gate = tools.lock_import().await;
-        let undone = tokio::task::spawn_blocking(move || self.undo(replacement, restore)).await;
+        let undone = tokio::task::spawn_blocking(move || self.undo(replacement, true)).await;
         drop(gate);
         tools.rescan_installed().await;
         undone.map_err(|error| ImportError::io(io::Error::other(error)))?;
