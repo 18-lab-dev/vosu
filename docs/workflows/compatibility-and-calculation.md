@@ -48,18 +48,15 @@ replaced by the maximum score's hit-result count.
 
 JSON number formatting is shared across v1, stream companion, v2, and runtime projection writers through `src/model/root/helpers.rs::write_js_json_number`. The formatter writes finite ECMAScript-compatible numbers directly to the output, emits `null` for non-finite values, normalizes signed zero to `0`, and avoids the former temporary `String` allocation; boundary tests in `src/model/root/tests.rs` cover the representation thresholds and special values. Preserve this helper when changing serializers rather than reintroducing per-value allocation.
 
-Where the upstream calculator disagrees with osu!, vosu follows osu!. Its values
-differ from upstream's in these cases:
+Where upstream disagrees with osu!, vosu follows osu!. Its values differ from
+upstream's in these cases:
 
-- Maps with long notes written `end,sample` instead of `end:sample`, as in O2Jam
-  conversions. Upstream drops those notes, so its stars and pp are too low, also
-  in `/api/calculate/pp`.
 - osu!standard and mania maps where a slider, spinner or long note ends after the
   last object. Upstream's live calculator stops at the last object's end time and
   leaves out the longer object and the ones after it.
-- osu!standard plays with a stable score total, misses or a broken combo, and Hard
-  Rock, Easy or Difficulty Adjust. vosu estimates the misses from the map's own CS,
-  OD and HP, upstream from the values after mods.
+- `/api/calculate/pp` on maps with long notes written `end,sample` instead of
+  `end:sample`, as in O2Jam conversions. Upstream's endpoint drops those notes. Its
+  live calculator reads them.
 
 Pinned calculator, map-parser, and osu! framework revisions are declared in `Cargo.toml` metadata and evidenced under `tools/oracle/`, `crates/vosu-pp/rosu-map-api/`, and `crates/vosu-pp/rosu-pp-api/`. Treat these pinned API forks and their licenses/source mappings as provenance rather than ordinary application code.
 
