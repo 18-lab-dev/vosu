@@ -23,6 +23,7 @@ mod replaces;
 mod settings;
 #[cfg(test)]
 mod tests;
+pub(crate) mod vanished;
 mod view;
 
 use crate::catalog::install::InstalledStore;
@@ -75,6 +76,9 @@ struct Saved {
     /// Catalog-authorized prior identities, retained for 1.x replacement recovery.
     #[serde(default)]
     replaces: Vec<String>,
+    /// The token of the tools folder a trusted tool was last seen in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
 }
 
 struct Entry {
@@ -145,6 +149,8 @@ pub struct ToolRegistry {
     updates: std::sync::OnceLock<UpdateSource>,
     dependencies: std::sync::OnceLock<DependencySource>,
     owners: backend_owner::BackendOwnerStore,
+    missing: Mutex<vanished::Missing>,
+    folder_token: Mutex<Option<String>>,
     /// Runs tools' native backends; unset until composition attaches it.
     backends: std::sync::OnceLock<backends::Backends>,
     /// Catalog source trust check, used to treat tools installed from a
@@ -363,6 +369,8 @@ impl ToolRegistry {
         let owners = backend_owner::BackendOwnerStore::open(&config);
         let registry = Arc::new(Self {
             owners,
+            missing: Mutex::default(),
+            folder_token: Mutex::default(),
             backends: std::sync::OnceLock::new(),
             entries: Mutex::new(BTreeMap::new()),
             saved: Mutex::new(saved),
@@ -834,6 +842,7 @@ impl ToolRegistry {
                 self.invalidate_tool(&entry.id);
             }
         }
+        self.forget_vanished(Instant::now());
         drop(_gate);
         self.publish();
     }

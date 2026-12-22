@@ -260,6 +260,17 @@ folder, an imported ZIP, or a local build that replaces a catalog tool.
   data belongs to another origin, the same dialog says so and the same
   confirmation hands the data over.
 
+### A tool deleted by hand
+
+Trust in a page is saved by tool id, and uninstalling clears it. When a tool's
+folder is deleted by hand instead, vosu clears it a minute later. It does so
+only if it can tell: the tools folder must be readable, hold no folder with a
+broken manifest, and be the very folder the tool was last seen in, which a
+token in its `.vosu-tools-folder` file proves. An unmounted drive therefore
+changes nothing. A folder deleted **and** replaced while vosu is not running
+goes unnoticed. Native code is not affected: it always needs an approval of its
+exact digest.
+
 ### What approval does not promise
 
 A backend is not sandboxed. It has the user's file and network access. The

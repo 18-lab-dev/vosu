@@ -1,7 +1,7 @@
 //! A tool's native backend from discovery to the process launch, over the real
 //! registry, catalog stores, approval gate and plugin host. Only the process
 //! itself is a recording one.
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use axum::{
     body::{Body, to_bytes},
@@ -20,7 +20,10 @@ use crate::{
         sources::{SourceIdentity, SourceInput},
     },
     plugin::{process::control::StartupStage, test_support::LaunchBehavior},
-    tools::backend_owner::{BackendOwner, DataChoice},
+    tools::{
+        backend_owner::{BackendOwner, DataChoice},
+        vanished::GRACE,
+    },
 };
 
 #[path = "tool_backends/migration.rs"]
@@ -661,7 +664,7 @@ async fn a_local_build_that_does_not_start_gives_everything_back() {
             .unwrap()
             .flatten()
             .map(|entry| entry.file_name().into_string().unwrap())
-            .filter(|name| !name.starts_with(".stage"))
+            .filter(|name| !name.starts_with(".stage") && name != ".vosu-tools-folder")
             .collect();
         assert_eq!(leftovers, ["meter"]);
         rig.close().await;
@@ -938,6 +941,141 @@ async fn a_new_local_package_asks_for_what_an_earlier_one_left() {
         assert_eq!(rig.state().await, "running");
         let init = rig.launcher.launches().last().unwrap().init.clone();
         assert!(!init.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()));
+        rig.close().await;
+    });
+}
+
+/// Trust saved by id does not outlive a folder deleted by hand. The next
+/// package may come from anywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn trust_goes_with_a_folder_deleted_by_hand() {
+    for source in [None, Some(ACME)] {
+        bounded!(async {
+            let base = tempfile::tempdir().unwrap();
+            write_tool(&tool_folder(base.path()), b"one", "");
+            let rig = Rig::open(base.path(), Vec::new()).await;
+            rig.approve().await;
+            rig.settle().await;
+            std::fs::remove_dir_all(tool_folder(base.path())).unwrap();
+            rig.settle().await;
+            rig.registry.forget_vanished(Instant::now() + GRACE);
+            rig.close().await;
+            write_page_only(&tool_folder(base.path()));
+            if let Some(source) = source {
+                std::fs::create_dir_all(base.path().join("state")).unwrap();
+                let records = json!({"format": 1, "generation": 1, "records": [{"kind": "tool",
+                    "id": "meter", "version": "3.0.0", "source": source, "target": "any",
+                    "sha256": "a".repeat(64), "artifact": null, "installed_for": "requested"}]});
+                std::fs::write(
+                    base.path().join("state/catalog-installed.json"),
+                    records.to_string(),
+                )
+                .unwrap();
+            }
+            let rig = Rig::open(base.path(), Vec::new()).await;
+            assert_eq!(rig.view().await["status"], "untrusted", "{source:?}");
+            rig.close().await;
+        });
+    }
+}
+
+/// A folder that is only out of sight keeps its trust, however long.
+#[tokio::test(flavor = "multi_thread")]
+async fn trust_stays_while_the_tools_folder_cannot_tell() {
+    type Move = fn(&std::path::Path);
+    let cases: [(&str, Move, Move); 5] = [
+        (
+            // An unmounted drive leaves an empty folder. Someone may even put
+            // another trusted tool there.
+            "unmounted",
+            |tools| {
+                std::fs::rename(tools, tools.with_file_name("drive")).unwrap();
+                std::fs::create_dir(tools).unwrap();
+            },
+            |tools| {
+                std::fs::remove_dir_all(tools).unwrap();
+                std::fs::rename(tools.with_file_name("drive"), tools).unwrap();
+            },
+        ),
+        (
+            "gone",
+            |tools| std::fs::rename(tools, tools.with_file_name("drive")).unwrap(),
+            |tools| std::fs::rename(tools.with_file_name("drive"), tools).unwrap(),
+        ),
+        (
+            "being replaced",
+            |tools| std::fs::rename(tools.join("meter"), tools.join(".replaced-meter")).unwrap(),
+            |tools| std::fs::rename(tools.join(".replaced-meter"), tools.join("meter")).unwrap(),
+        ),
+        (
+            "manifest being edited in a folder of another name",
+            |tools| {
+                std::fs::rename(tools.join("meter"), tools.join("work")).unwrap();
+                std::fs::rename(tools.join("work/manifest.toml"), tools.join("work/m")).unwrap();
+                std::fs::write(tools.join("work/manifest.toml"), "half").unwrap();
+            },
+            |tools| {
+                std::fs::rename(tools.join("work/m"), tools.join("work/manifest.toml")).unwrap();
+                std::fs::rename(tools.join("work"), tools.join("meter")).unwrap();
+            },
+        ),
+        (
+            "marker lost",
+            |tools| {
+                std::fs::rename(tools.join("meter"), tools.with_file_name("meter")).unwrap();
+                std::fs::remove_file(tools.join(".vosu-tools-folder")).unwrap();
+            },
+            |tools| std::fs::rename(tools.with_file_name("meter"), tools.join("meter")).unwrap(),
+        ),
+    ];
+    for (name, hide, back) in cases {
+        bounded!(async {
+            let base = tempfile::tempdir().unwrap();
+            let tools = base.path().join("tools");
+            write_tool(&tool_folder(base.path()), b"one", "");
+            let rig = Rig::open(base.path(), Vec::new()).await;
+            rig.approve().await;
+            rig.settle().await;
+            hide(&tools);
+            if name == "unmounted" {
+                let other = tools.join("other");
+                write_page_only(&other);
+                let manifest = other.join("manifest.toml");
+                let text = std::fs::read_to_string(&manifest).unwrap();
+                std::fs::write(&manifest, text.replace("'meter'", "'other'")).unwrap();
+                rig.registry.set_trusted("other", true).unwrap();
+            }
+            for later in [0, 1, 2] {
+                rig.settle().await;
+                rig.registry.forget_vanished(Instant::now() + GRACE * later);
+            }
+            back(&tools);
+            rig.settle().await;
+            assert_eq!(rig.view().await["trusted"], true, "{name}");
+            rig.close().await;
+        });
+    }
+}
+
+/// Deleting and copying a new build takes a moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn trust_survives_replacing_a_folder_by_hand() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        write_page_only(&tool_folder(base.path()));
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        rig.registry.set_trusted("meter", true).unwrap();
+        rig.settle().await;
+        for _ in 0..2 {
+            std::fs::remove_dir_all(tool_folder(base.path())).unwrap();
+            rig.settle().await;
+            rig.registry.forget_vanished(Instant::now() + GRACE / 2);
+            write_page_only(&tool_folder(base.path()));
+            rig.settle().await;
+            // The next absence starts counting anew.
+            rig.registry.forget_vanished(Instant::now() + GRACE * 2);
+            assert_eq!(rig.view().await["trusted"], true);
+        }
         rig.close().await;
     });
 }
