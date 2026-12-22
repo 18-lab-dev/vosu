@@ -408,7 +408,16 @@ impl ToolRegistry {
         origin: &BackendOwner,
         asked: Option<&DataQuestion>,
     ) -> Result<Option<DataQuestion>, String> {
-        let from = self.owners.owner(tool)?;
+        self.question_from(tool, self.owners.owner(tool)?, origin, asked)
+    }
+
+    fn question_from(
+        &self,
+        tool: &str,
+        from: Option<BackendOwner>,
+        origin: &BackendOwner,
+        asked: Option<&DataQuestion>,
+    ) -> Result<Option<DataQuestion>, String> {
         if from.as_ref() == Some(origin) {
             return Ok(None);
         }
@@ -462,6 +471,15 @@ impl ToolRegistry {
     ) -> Result<Option<DataQuestion>, String> {
         let source = source.clone();
         self.data_question(tool, &BackendOwner::Catalog { source }, None)
+    }
+
+    /// What a new local package must ask: vosu cannot tell whether the one that
+    /// left the data here had the same author, so its owner counts as unknown.
+    pub(crate) fn new_local_data_question(
+        &self,
+        tool: &str,
+    ) -> Result<Option<DataQuestion>, String> {
+        self.question_from(tool, None, &BackendOwner::Local {}, None)
     }
 
     /// What replacing `tool` with a local package would have to ask first.

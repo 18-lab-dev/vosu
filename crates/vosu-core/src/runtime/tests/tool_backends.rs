@@ -900,3 +900,44 @@ async fn a_failed_first_import_leaves_no_trust_and_no_approval() {
         rig.close().await;
     });
 }
+
+/// Two local packages with one id may have two authors. Only replacing a
+/// package that is still installed keeps its data without asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_local_package_asks_for_what_an_earlier_one_left() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        rig.import(b"first", true, false).await.unwrap();
+        let values = json!([{"uniqueID": "API_KEY", "value": SECRET}]);
+        rig.send(Method::POST, "/meter/settings/backend", values)
+            .await;
+        rig.import(b"first, rebuilt", true, false).await.unwrap();
+        assert_eq!(rig.state().await, "running");
+        std::fs::remove_dir_all(tool_folder(base.path())).unwrap();
+        rig.settle().await;
+
+        // With one confirmation: refused, and nothing is forgotten by asking.
+        let refused = rig.import(b"second", true, false).await.unwrap_err();
+        assert!(refused.contains("another source"), "{refused}");
+        assert!(!tool_folder(base.path()).exists());
+        let owner = || rig.registry.backend_owners().owner("meter").unwrap();
+        assert_eq!(owner(), Some(BackendOwner::Local {}));
+
+        // With a review afterwards.
+        let launches = rig.launches();
+        rig.import(b"second", false, false).await.unwrap();
+        assert_eq!(owner(), None);
+        rig.approve().await;
+        let view = rig.view().await;
+        assert_eq!(view["backend"]["state"], "data_owner", "{view}");
+        assert_eq!(view["backend"]["data_owner"]["from"], Value::Null);
+        assert_eq!(view["backend"]["data_owner"]["secrets"], true);
+        assert_eq!(rig.launches(), launches);
+        rig.answer("delete").await;
+        assert_eq!(rig.state().await, "running");
+        let init = rig.launcher.launches().last().unwrap().init.clone();
+        assert!(!init.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()));
+        rig.close().await;
+    });
+}

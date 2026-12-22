@@ -110,12 +110,16 @@ impl ToolImporter {
             .backend_owners()
             .owner(id)
             .map_err(ImportError::unavailable)?;
+        // Nothing is replaced, yet an earlier local package left data here.
+        let new_author = !exists && owner == Some(BackendOwner::Local {});
         if approved.is_some()
             && !hand_over
-            && let Some(question) = self
-                .tools
-                .local_data_question(id)
-                .map_err(ImportError::unavailable)?
+            && let Some(question) = if new_author {
+                self.tools.new_local_data_question(id)
+            } else {
+                self.tools.local_data_question(id)
+            }
+            .map_err(ImportError::unavailable)?
         {
             return Err(ImportError::data_owner(question));
         }
@@ -158,6 +162,10 @@ impl ToolImporter {
             package_swap::publish(source, destination, replacement.backup.as_deref(), || {
                 if was_catalog {
                     self.set_local_build(id, true)?;
+                }
+                if new_author {
+                    let owners = self.tools.backend_owners();
+                    owners.set(id, None).map_err(io::Error::other)?;
                 }
                 Ok(())
             });

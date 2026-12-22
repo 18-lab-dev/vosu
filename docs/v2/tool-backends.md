@@ -293,7 +293,11 @@ both in one dialog on the tool's card:
 
 A backend's settings, secrets and data folder belong to the tool id **and** its
 exact origin: the exact catalog source, or `local`. All local packages share the
-origin `local`.
+origin `local`, because vosu cannot tell their authors apart. For the same
+reason, importing a ZIP that does **not** replace an installed package forgets
+that `local` owner: data an earlier local package left behind then has no known
+owner, and vosu asks. A folder copied into the tools folder by hand is not an
+import and keeps the owner.
 
 Core records the origin before it first creates the data folder or delivers
 settings. The record survives uninstalling. It goes away when the user has
@@ -308,7 +312,7 @@ Installing or replacing stops until the user chooses:
 The choice names both origins and says whether stored secrets are included. The
 same rule applies in every direction, including from the official version to a
 local build and back. It is asked once per change of origin: a second local
-build of the same tool keeps the data without asking. If a replacement fails and
+build that replaces an installed one keeps the data without asking. If a replacement fails and
 the old version returns, the old owner returns with it.
 
 A data folder or settings key without a recorded origin counts as another
