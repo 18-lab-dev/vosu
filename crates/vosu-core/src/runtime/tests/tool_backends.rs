@@ -464,6 +464,35 @@ async fn unowned_data_asks_and_the_owner_goes_with_the_last_of_its_data() {
     });
 }
 
+/// Two dashboard tabs show the same question. The first answer starts the
+/// backend, and the second is told that the question is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_answer_learns_that_the_question_is_gone() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        write_tool(&tool_folder(base.path()), b"one", "");
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        rig.write_data();
+        rig.approve().await;
+        let question = rig.view().await["backend"]["data_owner"].clone();
+        let answer = |choice: &str| {
+            let body = json!({"choice": choice, "from": question["from"], "to": question["to"]});
+            rig.send(Method::POST, "/meter/backend/data", body)
+        };
+        let (status, view) = answer("hand_over").await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        assert_eq!(view["backend"]["state"], "running");
+        let (status, body) = answer("delete").await;
+        assert_eq!(
+            (status, &body["code"]),
+            (StatusCode::CONFLICT, &json!("data_owner_changed"))
+        );
+        assert!(rig.data().join("queue").exists());
+        assert_eq!((rig.state().await.as_str(), rig.launches()), ("running", 1));
+        rig.close().await;
+    });
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_catalog_tool_is_trusted_by_its_source_or_its_approval_and_loses_both() {
     bounded!(async {

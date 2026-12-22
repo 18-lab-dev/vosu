@@ -528,16 +528,16 @@ impl ToolRegistry {
         to: &BackendOwner,
         choice: DataChoice,
     ) -> Result<bool, String> {
+        let current = self.data_question(tool, to, Size::Skip)?;
+        if !current.is_some_and(|question| question.asks(from, to)) {
+            return Ok(false);
+        }
         if self.backends.get().is_some_and(|backends| {
             let slot = backends.slot(tool);
             let now = slot.now.lock();
             matches!(now.condition, Condition::Created)
         }) {
             return Err("a backend is still using it".to_owned());
-        }
-        let current = self.data_question(tool, to, Size::Skip)?;
-        if !current.is_some_and(|question| question.asks(from, to)) {
-            return Ok(false);
         }
         if choice == DataChoice::Delete {
             match std::fs::remove_dir_all(self.tool_data(tool)) {
