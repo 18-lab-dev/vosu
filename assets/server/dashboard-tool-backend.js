@@ -88,6 +88,12 @@ export function backendCard(view) {
       return { dot: 'error', ...failedCard(backend) };
     case 'backoff':
       return { label: 'Restarting', dot: 'warn', line: `${restartText(backend)}.`, action: { ...RESTART, label: 'Restart now' } };
+    case 'waiting':
+      // Its data from version 1. Any other wait is for a plugin, which the
+      // tool's own status explains.
+      if (backend.reason === 'migrating') return { label: 'Moving data', dot: 'busy', line: 'vosu is moving its data from version 1.', action: null };
+      if (backend.reason === 'migration_failed') return { label: 'Data not moved', dot: 'error', line: `${backend.detail}.`, action: null };
+      return null;
     case 'starting':
       return { label: 'Starting', dot: 'busy', line: '', action: null };
     case 'stopped':
@@ -327,6 +333,7 @@ export async function confirmLocalBuild({ name, file, question }) {
 
 // --------------------------------------------------------------- Details
 
+const WAIT_LABELS = { migrating: 'Waiting for its data from version 1', migration_failed: 'Waiting for its data from version 1' };
 const STATE_LABELS = {
   running: 'Running',
   starting: 'Starting',
@@ -356,7 +363,7 @@ export function backendSection(view, actions) {
     el('h4', { className: 'dep-section__title', text: 'Backend' }),
     el('p', { className: 'field-help', text: 'Native code that only this tool uses. It runs on this computer with your account’s access.' }),
     facts([
-      ['State', STATE_LABELS[backend.state] ?? backend.state],
+      ['State', (backend.state === 'waiting' && WAIT_LABELS[backend.reason]) || (STATE_LABELS[backend.state] ?? backend.state)],
       [backend.state === 'running' ? 'Last problem' : 'Reason', ['approval_required', 'data_owner'].includes(backend.state) ? null : problem],
       ['Approval', approvalText(backend.approval)],
       ['May use', native.length ? reviewList(native.map(capabilityItem)) : null],

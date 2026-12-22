@@ -42,6 +42,7 @@ function tool(id, name, extra = {}) {
 }
 
 const unapproved = { approved: false };
+export const MOVE_FAILED = 'vosu could not move its data from version 1: filesystem error while accessing tool-data (StorageFull). Nothing was lost. Fix that, then restart vosu to try again';
 
 // One tool in every state a backend can have, plus two without one.
 export function tools() {
@@ -70,7 +71,9 @@ export function tools() {
     tool('changed', 'Collection manager', { backend: backend('failed', { reason: 'backend_changed', detail: 'lib/libcollections.so differs from the installed file' }) }),
     tool('changed-local', 'My meter', { backend: backend('failed', { reason: 'backend_changed', origin: local }) }),
     tool('unreadable', 'Old mirror', { backend: backend('failed', { reason: 'backend_unverified', detail: 'lib/data is a link' }) }),
-    tool('waiting', 'Lazer browser', { status_detail: 'Waiting for Lazer library', dependencies: [OSU, LIBRARY], backend: backend('waiting', { reason: 'requirements' }) }),
+    tool('waiting', 'Lazer browser', { status_detail: 'Waiting for Lazer library', dependencies: [OSU, LIBRARY], backend: backend('waiting', { reason: 'requirement' }) }),
+    tool('moving', 'Replay queue', { backend: backend('waiting', { reason: 'migrating', detail: 'vosu is moving its data from version 1' }) }),
+    tool('not-moved', 'Practice maps', { status_detail: MOVE_FAILED, backend: backend('waiting', { reason: 'migration_failed', detail: MOVE_FAILED }) }),
     tool('replacing', 'Map feed', { backend: backend('stopped') }),
     tool('disabled', 'Chat log', { status: 'disabled', enabled: false, backend: backend('stopped') }),
     tool('disabled-unapproved', 'Chat bot', { status: 'untrusted', trusted: false, enabled: false, backend: backend('stopped', { approval: unapproved }) }),

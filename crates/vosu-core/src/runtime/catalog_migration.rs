@@ -1,5 +1,5 @@
 //! Catalog operation-gate extension for the normal-root migration journal.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -8,15 +8,16 @@ use vosu_plugin_api::manifest::PackageKind;
 
 use crate::catalog::{
     install::{
-        InstallError, InstallLayout, InstalledDocument, InstalledRecord, IntentRequest,
-        LegacyReplacement, MigrationHandoff, installed_settings_schema, read_manifest,
+        InstallError, InstallLayout, InstalledDocument, InstalledKind, InstalledRecord,
+        IntentRequest, LegacyReplacement, MigrationHandoff, installed_settings_schema,
+        read_manifest,
     },
     plans::PinnedPlan,
     sources::{SourceIdentity, SourceSnapshot},
 };
 use crate::plugin::settings::PluginSettingsService;
 use crate::tools::{
-    self, ToolRegistry,
+    self, PendingTransfer, ToolRegistry,
     backend_owner::{BackendOwner, BackendOwnerStore},
 };
 
@@ -33,9 +34,10 @@ pub(crate) struct MigrationRuntime {
     tools: OnceLock<Weak<ToolRegistry>>,
     settings: Option<Arc<PluginSettingsService>>,
     refreshed: AtomicBool,
-    /// Tools whose 1.x data has not arrived yet; `None` while the journal
-    /// cannot be read.
-    awaiting_data: parking_lot::RwLock<Option<BTreeSet<&'static str>>>,
+    /// Tools whose 1.x data has not arrived yet, or why the journal cannot say.
+    awaiting_data: parking_lot::RwLock<Result<BTreeSet<&'static str>, MigrationError>>,
+    /// Why the last attempt to give a tool its 1.x data failed, by tool id.
+    failed_transfers: parking_lot::RwLock<BTreeMap<String, String>>,
 }
 
 impl Af2Owners for BackendOwnerStore {
@@ -50,24 +52,22 @@ impl Af2Owners for BackendOwnerStore {
 }
 
 /// The tools whose backends must not start before their 1.x data arrived.
-fn awaiting_data(config: &Path) -> Option<BTreeSet<&'static str>> {
-    let journal = load_journal(config).ok()?;
+fn awaiting_data(config: &Path) -> Result<BTreeSet<&'static str>, MigrationError> {
+    let journal = load_journal(config)?;
     let intents = journal.map(|journal| journal.pending_intents);
-    Some(
-        intents
-            .iter()
-            .flatten()
-            .filter(|intent| {
-                intent.kind == IntentKind::Af2CrossKindTransfer
-                    && !matches!(
-                        intent.status,
-                        IntentStatus::Completed | IntentStatus::Collision { .. }
-                    )
-            })
-            .filter_map(|intent| af2_row_for(&intent.legacy_id, &intent.official_source))
-            .filter_map(Af2TransferRow::owned_tool)
-            .collect(),
-    )
+    Ok(intents
+        .iter()
+        .flatten()
+        .filter(|intent| {
+            intent.kind == IntentKind::Af2CrossKindTransfer
+                && !matches!(
+                    intent.status,
+                    IntentStatus::Completed | IntentStatus::Collision { .. }
+                )
+        })
+        .filter_map(|intent| af2_row_for(&intent.legacy_id, &intent.official_source))
+        .filter_map(Af2TransferRow::owned_tool)
+        .collect())
 }
 
 impl LegacyReplacement {
@@ -101,6 +101,7 @@ impl MigrationRuntime {
             settings,
             refreshed: AtomicBool::new(false),
             awaiting_data: parking_lot::RwLock::new(awaiting_data(config)),
+            failed_transfers: parking_lot::RwLock::default(),
         }
     }
 
@@ -144,21 +145,28 @@ impl MigrationRuntime {
         )
     }
 
-    /// Whether the backend of `tool` from `origin` must wait: its first start
-    /// would create the data folder that its 1.x data has yet to be copied to.
-    /// Only the row's official package gets that data. Reads no file.
-    pub(crate) fn blocks_backend(&self, tool: &str, origin: &BackendOwner) -> bool {
+    /// Why the backend of `tool` from `origin` must wait, if it must: its first
+    /// start would create the data folder that its 1.x data has yet to be
+    /// copied to. Only the row's official package gets that data. Reads no
+    /// file.
+    pub(crate) fn pending_transfer(
+        &self,
+        tool: &str,
+        origin: &BackendOwner,
+    ) -> Option<PendingTransfer> {
         let BackendOwner::Catalog { source } = origin else {
-            return false;
+            return None;
         };
-        AF2_TRANSFER_MAP
-            .iter()
-            .any(|row| row.owned_tool() == Some(tool) && row.official_source == source.as_str())
-            && self
-                .awaiting_data
-                .read()
-                .as_ref()
-                .is_none_or(|tools| tools.contains(tool))
+        let mut rows = AF2_TRANSFER_MAP.iter();
+        rows.find(|row| row.owned_tool() == Some(tool) && row.official_source == source.as_str())?;
+        match self.awaiting_data.read().as_ref() {
+            Ok(tools) if !tools.contains(tool) => None,
+            Ok(_) => {
+                let failed = self.failed_transfers.read().get(tool).cloned();
+                Some(failed.map_or(PendingTransfer::Moving, PendingTransfer::Failed))
+            }
+            Err(error) => Some(PendingTransfer::Failed(error.to_string())),
+        }
     }
 
     fn tools(&self) -> Option<Arc<ToolRegistry>> {
@@ -363,6 +371,44 @@ impl MigrationHandoff for MigrationRuntime {
         layout: &InstallLayout,
         installed: &InstalledDocument,
     ) -> Result<(), InstallError> {
+        let result = self.recover_replacement(layout, installed);
+        // The transfer to this tool is then not even tried.
+        if let Err(InstallError::MigrationRecovery {
+            kind: InstalledKind::Tool,
+            id,
+            message,
+        }) = &result
+        {
+            self.failed_transfers
+                .write()
+                .insert(id.clone(), message.clone());
+        }
+        result
+    }
+
+    fn transfer(
+        &self,
+        layout: &InstallLayout,
+        record: &InstalledRecord,
+    ) -> Result<(), InstallError> {
+        let result = self.transfer_data(layout, record);
+        if record.kind == InstalledKind::Tool {
+            let mut failed = self.failed_transfers.write();
+            match &result {
+                Ok(()) => failed.remove(&record.id),
+                Err(error) => failed.insert(record.id.clone(), error.to_string()),
+            };
+        }
+        result
+    }
+}
+
+impl MigrationRuntime {
+    fn recover_replacement(
+        &self,
+        layout: &InstallLayout,
+        installed: &InstalledDocument,
+    ) -> Result<(), InstallError> {
         let Some(mut journal) = self.load()? else {
             return Ok(());
         };
@@ -425,7 +471,7 @@ impl MigrationHandoff for MigrationRuntime {
         }
     }
 
-    fn transfer(
+    fn transfer_data(
         &self,
         layout: &InstallLayout,
         record: &InstalledRecord,

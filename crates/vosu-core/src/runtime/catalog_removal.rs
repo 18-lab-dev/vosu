@@ -597,7 +597,7 @@ mod tests {
             approvals: Arc::new(ApprovalStore::open(&config)),
             catalog: Weak::new(),
             pool: WorkerPool::new(1, 1),
-            migrating: Box::new(|_, _| false),
+            migrating: Box::new(|_, _| None),
         });
         let owner = crate::tools::backend_owner::BackendOwner::Local {};
         tools.backend_owners().set("gone", Some(owner)).unwrap();

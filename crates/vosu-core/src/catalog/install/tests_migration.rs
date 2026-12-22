@@ -548,7 +548,9 @@ async fn legacy_practice() -> Fixture {
 
 impl Fixture {
     fn waits(&self, origin: &BackendOwner) -> bool {
-        MigrationRuntime::open(&self.config(), None).blocks_backend("practice-v2", origin)
+        MigrationRuntime::open(&self.config(), None)
+            .pending_transfer("practice-v2", origin)
+            .is_some()
     }
 
     /// The backend's index, its settings and their owner.
@@ -652,7 +654,18 @@ async fn an_unreadable_journal_keeps_only_the_official_backends_waiting() {
     let fixture = legacy_practice().await;
     fs::write(crate::migration::journal_path(&fixture.config()), b"{").unwrap();
     let migration = MigrationRuntime::open(&fixture.config(), None);
-    assert!(migration.blocks_backend("practice-v2", &from_catalog(OFFICIAL)));
-    assert!(!migration.blocks_backend("practice-v2", &BackendOwner::Local {}));
-    assert!(!migration.blocks_backend("meter", &from_catalog(OFFICIAL)));
+    let official = from_catalog(OFFICIAL);
+    assert!(
+        migration
+            .pending_transfer("practice-v2", &official)
+            .is_some()
+    );
+    assert_eq!(
+        migration.pending_transfer("practice-v2", &BackendOwner::Local {}),
+        None
+    );
+    assert_eq!(
+        migration.pending_transfer("meter", &from_catalog(OFFICIAL)),
+        None
+    );
 }

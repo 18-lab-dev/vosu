@@ -2,7 +2,7 @@
 //! backend file: every digest was taken when the backend was loaded.
 use serde_json::{Value, json};
 
-use super::{Condition, package};
+use super::{Condition, PendingTransfer, package};
 use crate::{
     plugin::{
         LoadedPlugin,
@@ -91,6 +91,22 @@ impl ToolRegistry {
             Condition::Checking => "starting",
             Condition::Waiting(reason) => {
                 because("requirement".to_owned(), reason);
+                "waiting"
+            }
+            Condition::Migrating(PendingTransfer::Moving) => {
+                because(
+                    "migrating".to_owned(),
+                    "vosu is moving its data from version 1".to_owned(),
+                );
+                "waiting"
+            }
+            Condition::Migrating(PendingTransfer::Failed(error)) => {
+                because(
+                    "migration_failed".to_owned(),
+                    format!(
+                        "vosu could not move its data from version 1: {error}. Nothing was lost. Fix that, then restart vosu to try again"
+                    ),
+                );
                 "waiting"
             }
             Condition::ApprovalRequired { code, message } => {

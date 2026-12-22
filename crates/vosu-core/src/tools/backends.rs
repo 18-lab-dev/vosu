@@ -56,11 +56,20 @@ pub struct BackendParts {
     /// Holds the approvals of catalog tools and the catalog operation gate.
     pub catalog: Weak<CatalogRuntime>,
     pub pool: Arc<WorkerPool>,
-    /// Whether the 1.x data of this tool and origin is still being moved.
+    /// Whether 1.x data has yet to reach this tool from this origin.
     pub migrating: Migrating,
 }
 
-pub type Migrating = Box<dyn Fn(&str, &BackendOwner) -> bool + Send + Sync>;
+pub type Migrating = Box<dyn Fn(&str, &BackendOwner) -> Option<PendingTransfer> + Send + Sync>;
+
+/// Why a tool's 1.x data is not there yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingTransfer {
+    /// It comes as soon as the package is installed.
+    Moving,
+    /// It was tried and did not work. vosu tries again when it starts.
+    Failed(String),
+}
 
 pub(super) struct Backends {
     parts: BackendParts,
@@ -93,6 +102,7 @@ enum Condition {
     /// Its files are being read, or it is about to start.
     Checking,
     Waiting(String),
+    Migrating(PendingTransfer),
     ApprovalRequired {
         code: String,
         message: String,
@@ -301,9 +311,8 @@ impl ToolRegistry {
             return backends.unload(slot, Condition::Waiting(reason));
         }
         let created = matches!(slot.now.lock().condition, Condition::Created);
-        if !created && (backends.parts.migrating)(id, &entry.origin()) {
-            let reason = "vosu is still moving this tool's data from version 1".to_owned();
-            return backends.unload(slot, Condition::Waiting(reason));
+        if !created && let Some(transfer) = (backends.parts.migrating)(id, &entry.origin()) {
+            return backends.unload(slot, Condition::Migrating(transfer));
         }
         let Some(plugin) = self.loaded(backends, slot, &entry) else {
             return;

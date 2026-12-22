@@ -7,7 +7,7 @@
 // - local builds, uninstall and leftovers of tools;
 // - both themes, a narrow window and the keyboard alone.
 import { rowAction } from './dashboard_ux_r2_browser.mjs';
-import { FakeVosu, SECRET, SOURCE, question } from './dashboard_tool_backend_fixture.mjs';
+import { FakeVosu, MOVE_FAILED, SECRET, SOURCE, question } from './dashboard_tool_backend_fixture.mjs';
 
 const THEMES = ['dark', 'light'];
 // Card label and primary action per state.
@@ -25,6 +25,8 @@ const CARDS = {
   'changed-local': ['Files changed', 'Restart'],
   unreadable: ['Files unreadable', 'Reinstall…'],
   waiting: ['Blocked', 'Review in Plugins'],
+  moving: ['Moving data', null],
+  'not-moved': ['Data not moved', null],
   replacing: ['Updating', null],
   disabled: ['Disabled', 'Enable'],
   'disabled-unapproved': ['Disabled', 'Enable'],
@@ -99,9 +101,12 @@ export async function runToolBackendChecks({ browser, watchBrowser, diagnostics,
       }
       check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `tool backends ${theme} ${width}: the page scrolls sideways`);
       const strip = await page.locator('#tool-attention').textContent();
-      for (const part of ['6 stopped or crashed', '2 waiting for approval', '1 waiting for a decision about stored data', '1 waiting for trust']) {
+      for (const part of ['6 stopped or crashed', '2 waiting for approval', '1 waiting for a decision about stored data', '1 without its data from version 1', '1 waiting for trust']) {
         check(strip.includes(part), `tool backends: the attention strip lacks "${part}": ${strip}`);
       }
+      // A failed move says what to do, and plugins have nothing to do with it.
+      check((await card('not-moved').textContent()).includes(MOVE_FAILED), 'tool backends: a failed move does not say what to do');
+      check(await card('not-moved').locator('a[href="/plugins"], [data-tool-action="review-plugins"]').count() === 0, 'tool backends: a failed move sends the user to Plugins');
       await shot('cards', page, { fullPage: true });
       if (width > 700) {
         await page.locator('.list-view [data-view="grid"]').click();

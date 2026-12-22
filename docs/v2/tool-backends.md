@@ -437,7 +437,9 @@ A tool's view has these members besides the [common ones](../tools/protocol.md).
 | `starting` | It is being checked or started. | |
 | `backoff` | It crashed and restarts in `restart_delay_ms`. | Restart now |
 | `failed` | It does not restart by itself; `reason` says why. | Restart, which reads the files again |
-| `waiting` | A plugin it requires is missing or not running. | Fix the plugin; it then starts by itself |
+| `waiting` | `reason` says for what. `requirement`: a plugin it requires is missing or not running. | Fix the plugin; it then starts by itself |
+| | `migrating`: vosu is moving its data from 1.x. | |
+| | `migration_failed`: that did not work; `detail` says why. The 1.x data is untouched. | Fix the cause and restart vosu, which tries again |
 | `approval_required` | The native code, or the whole tool, needs one review. | Approve |
 | `data_owner` | Its data belongs to another origin; see `data_owner`. | Choose |
 | `stopped` | The tool is disabled, or its package is being replaced. | Enable the tool |

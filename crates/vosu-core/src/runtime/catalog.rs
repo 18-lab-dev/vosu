@@ -261,10 +261,8 @@ impl RootHandoff {
     pub(super) fn migration_gate(self: &Arc<Self>) -> crate::tools::Migrating {
         let handoff = Arc::downgrade(self);
         Box::new(move |tool, origin| {
-            handoff.upgrade().is_some_and(|handoff| {
-                let migration = handoff.migration.as_ref();
-                migration.is_some_and(|migration| migration.blocks_backend(tool, origin))
-            })
+            let handoff = handoff.upgrade()?;
+            handoff.migration.as_ref()?.pending_transfer(tool, origin)
         })
     }
 

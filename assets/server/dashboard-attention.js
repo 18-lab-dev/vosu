@@ -243,6 +243,7 @@ export function toolAttention(view) {
   if (view.status === 'invalid' && view.status_detail !== 'needs-2.0-update') return 'invalid';
   const backend = view.status !== 'disabled' && BACKEND_ATTENTION[view.backend?.state];
   if (backend) return backend;
+  if (view.status !== 'disabled' && view.backend?.reason === 'migration_failed') return 'migration';
   if (view.status === 'untrusted' && !view.fixture && !view.backend) return 'untrusted';
   if (view.update_available === true) return 'update';
   return null;
@@ -257,7 +258,7 @@ export function mountToolAttention({ requestJson, setCount }) {
   const row = statusRow('tool-attention');
   let lastSignature = '';
   function render(tools) {
-    const reasons = { invalid: 0, stopped: 0, approval: 0, data: 0, untrusted: 0, update: 0 };
+    const reasons = { invalid: 0, stopped: 0, approval: 0, data: 0, migration: 0, untrusted: 0, update: 0 };
     for (const view of tools) {
       const reason = toolAttention(view);
       if (reason) reasons[reason] += 1;
@@ -277,6 +278,7 @@ export function mountToolAttention({ requestJson, setCount }) {
       reasons.stopped ? `${reasons.stopped} stopped or crashed` : null,
       reasons.approval ? `${reasons.approval} waiting for approval` : null,
       reasons.data ? `${reasons.data} waiting for a decision about stored data` : null,
+      reasons.migration ? `${reasons.migration} without ${reasons.migration === 1 ? 'its' : 'their'} data from version 1` : null,
       reasons.untrusted ? `${reasons.untrusted} waiting for trust` : null,
       reasons.update ? `${reasons.update} ${reasons.update === 1 ? 'update' : 'updates'} available` : null,
     ].filter(Boolean);

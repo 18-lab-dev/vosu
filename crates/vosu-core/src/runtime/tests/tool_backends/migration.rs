@@ -129,3 +129,56 @@ async fn a_collision_asks_whose_data_it_is_and_the_2_0_data_stays() {
         rig.close().await;
     });
 }
+
+/// Its data cannot be read: the tool says so and what to do, instead of
+/// claiming that it is still being moved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_transfer_is_named_and_tried_again_at_the_next_start() {
+    bounded!(async {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        legacy_practice(base);
+        install_practice(base, OFFICIAL);
+        let settings = base.join("config/tools/settings/practice.json");
+        fs::write(&settings, "{broken").unwrap();
+
+        let rig = Rig::open(base, Vec::new()).await;
+        assert_eq!(backend(&rig).await["reason"], "migrating");
+        rig.catalog.executor().unwrap().load_committed().await;
+        rig.settle().await;
+        let view = backend(&rig).await;
+        assert_eq!(view["state"], "waiting", "{view}");
+        assert_eq!(view["reason"], "migration_failed");
+        let detail = view["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("tools/settings") && detail.contains("restart vosu"),
+            "{detail}"
+        );
+        let (_, tool) = rig.send(Method::GET, "/practice-v2", Value::Null).await;
+        assert_eq!(
+            (&tool["status"], &tool["status_detail"]),
+            (&json!("blocked"), &view["detail"])
+        );
+        assert_eq!(rig.launches(), 0);
+        rig.close().await;
+
+        fs::write(&settings, r#"{"lead_in_ms":2500}"#).unwrap();
+        let rig = Rig::open(base, Vec::new()).await;
+        rig.catalog.executor().unwrap().load_committed().await;
+        rig.settle().await;
+        assert_eq!(backend(&rig).await["state"], "running");
+        rig.close().await;
+
+        fs::write(base.join("config/migration-v2-journal.json"), "broken").unwrap();
+        let rig = Rig::open(base, Vec::new()).await;
+        let view = backend(&rig).await;
+        assert_eq!(view["reason"], "migration_failed", "{view}");
+        assert!(
+            view["detail"]
+                .as_str()
+                .unwrap()
+                .contains("migration-v2-journal.json")
+        );
+        rig.close().await;
+    });
+}
