@@ -2,16 +2,23 @@
 
 All notable user-visible changes to vosu are documented here. Older sections are retained release history and use the product names and artifact names that were current at the time.
 
-## Unreleased
+## 1.2.7 - 2026-12-22
+
+Stars and pp change in this release. They were wrong in the cases below and now match osu!'s own calculator.
 
 ### Stars and pp
 
-- Stars, pp and strain graphs with Hard Rock or Easy are right in osu!, osu!taiko and osu!catch. vosu applied the change in circle size, approach rate, accuracy and slider speed twice, which put stars off by 15% on a typical osu! map with Hard Rock. The displayed CS, AR, OD and HP were already right.
-- osu!stable: pp with misses or a broken combo no longer changes with Hard Rock, Easy or Difficulty Adjust in a way osu! does not, because misses are now estimated from the map's own values.
-- osu!: pp for plays with misses matches osu! to the last digit. It was off by up to about 0.1% because a note without reading difficulty was counted.
-- Stars, pp and maximum combo include long notes written without a colon after their end time, as in most O2Jam conversions. vosu dropped them, so such osu!mania maps showed far too few stars, and maps made only of them showed no values. This also applies to `/api/calculate/pp`.
-- Stars, pp and strain graphs include every object on osu! and osu!mania maps where a slider or long note ends after the last object. vosu left out that object and the ones after it, which lowered the values by up to 0.4 stars on real maps.
-- osu!catch: stars, pp and strain graphs match osu!'s own calculator. They were slightly off on almost every map with sliders, and with Mirror also where two objects share a position. A slider shorter than a millisecond no longer stops the calculation.
+- **Hard Rock and Easy:** stars, pp and strain graphs are now right in osu!, osu!taiko and osu!catch. vosu applied the changes these mods make to circle size, approach rate, accuracy and slider speed twice. With Hard Rock, stars were about 15% too high on a typical osu! map. The CS, AR, OD and HP shown were already right.
+- **O2Jam conversions in osu!mania:** long notes in these maps are now counted. vosu skipped them on most O2Jam conversions, so stars, pp and maximum combo were far too low, and some maps showed no values at all.
+- **Long sliders and long notes near the end of a map:** if one of them ends after the last object, vosu now counts it and everything after it in osu! and osu!mania. Leaving them out cost up to 0.4 stars on real maps.
+- **osu!catch:** stars and pp were slightly off on almost every map with sliders, by 0.03% on a typical map and 7% on the worst one checked. Very short sliders no longer stop the calculation.
+- **osu!stable plays with misses or a broken combo:** pp with Hard Rock or Easy now uses the same estimate of misses as osu!.
+- **osu! plays with misses:** pp was up to about 0.1% off, because one note too many was counted as hard to read.
+
+### Compared with tosu
+
+- On osu! and osu!mania maps where a slider or long note ends after the last object, vosu now shows higher stars and pp than tosu, which leaves those objects out.
+- `/api/calculate/pp` now counts the long notes in O2Jam conversions. tosu's version of this endpoint skips them, so its values are lower on those maps.
 
 ### Performance
 
