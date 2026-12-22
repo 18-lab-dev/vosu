@@ -42,6 +42,12 @@ pub fn backend_id(tool_id: &str) -> String {
     format!("{BACKEND_NAMESPACE}.{tool_id}")
 }
 
+/// The inverse of [`backend_id`]: what follows the reserved segment, or `None`
+/// for a plugin's id. Of an action's full id that is `<tool id>.<action name>`.
+pub fn below_backend_namespace(id: &str) -> Option<&str> {
+    id.strip_prefix(BACKEND_NAMESPACE)?.strip_prefix('.')
+}
+
 /// Whether a capability id points into some tool's private backend.
 pub(super) fn names_backend(id: &str) -> bool {
     match parse_capability(id) {

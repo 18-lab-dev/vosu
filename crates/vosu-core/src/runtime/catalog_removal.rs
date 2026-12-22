@@ -101,7 +101,7 @@ impl RootRemoval {
             return Vec::new();
         };
         let stored = handoff.host.settings().stored_plugins().unwrap_or_default();
-        let backends = stored.iter().filter_map(|id| backend_tool(id));
+        let backends = stored.iter().filter_map(|id| below_backend_namespace(id));
         let mut ids = tools.stored_ids();
         ids.extend(backends.map(str::to_owned));
         ids.into_iter()

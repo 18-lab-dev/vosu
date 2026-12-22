@@ -43,7 +43,7 @@ use std::{
     sync::{OnceLock, atomic::AtomicU64},
 };
 use vosu_plugin_api::manifest::{
-    BACKEND_NAMESPACE, HostSupport, PackageKind, PackageManifest, Runtime,
+    HostSupport, PackageKind, PackageManifest, Runtime, below_backend_namespace,
 };
 
 /// Catalog-loaded instance ids start far above bundled and `--plugin` ones.
@@ -84,11 +84,6 @@ impl CatalogRoots {
     }
 }
 
-/// The tool whose backend has the host identity `id`.
-fn backend_tool(id: &str) -> Option<&str> {
-    id.strip_prefix(BACKEND_NAMESPACE)?.strip_prefix('.')
-}
-
 /// Native load through the plugin host; web packages through their hosts.
 pub(super) struct RootHandoff {
     host: Arc<PluginHost>,
@@ -119,7 +114,7 @@ impl RuntimeHandoff for RootHandoff {
     }
 
     fn stop_process(&self, id: &str) -> Result<bool, String> {
-        if let Some(tool) = backend_tool(id) {
+        if let Some(tool) = below_backend_namespace(id) {
             return Ok(self
                 .tools
                 .get()
@@ -144,7 +139,7 @@ impl RuntimeHandoff for RootHandoff {
     }
 
     fn revoke_process(&self, id: &str) -> Result<(), String> {
-        match backend_tool(id) {
+        match below_backend_namespace(id) {
             // It lost its authority, which is what stops it.
             Some(tool) => {
                 if let Some(tools) = self.tools.get() {
@@ -157,7 +152,7 @@ impl RuntimeHandoff for RootHandoff {
     }
 
     fn resume_process(&self, id: &str) {
-        if let Some(tool) = backend_tool(id) {
+        if let Some(tool) = below_backend_namespace(id) {
             if let Some(tools) = self.tools.get() {
                 tools.release_backend(tool);
             }
@@ -170,7 +165,7 @@ impl RuntimeHandoff for RootHandoff {
         }
     }
     fn forget_process(&self, id: &str) {
-        match backend_tool(id) {
+        match below_backend_namespace(id) {
             Some(tool) => {
                 if let Some(tools) = self.tools.get() {
                     tools.forget_backend(tool);

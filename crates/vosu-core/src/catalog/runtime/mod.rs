@@ -456,10 +456,7 @@ impl CatalogRuntime {
                             Err(error) => super::install::LoadStatus::Failed(error),
                         };
                         if let Some(executor) = &executor {
-                            let backend = id
-                                .strip_prefix(vosu_plugin_api::manifest::BACKEND_NAMESPACE)
-                                .and_then(|id| id.strip_prefix('.'));
-                            match backend {
+                            match vosu_plugin_api::manifest::below_backend_namespace(id) {
                                 Some(tool) => {
                                     executor.update_report(InstalledKind::Tool, tool, Some(status));
                                 }

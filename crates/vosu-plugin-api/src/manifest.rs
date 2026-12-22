@@ -39,7 +39,7 @@ pub mod settings;
 pub use actions::{ActionDeclaration, ActionSessionMode, validate_actions};
 pub use backend::{
     BACKEND_NAMESPACE, BackendAction, BackendDigest, BackendDigestError, BackendHost,
-    BackendManifest, FIRST_BACKEND_HOST, MAX_BACKEND_ENTRIES, backend_id,
+    BackendManifest, FIRST_BACKEND_HOST, MAX_BACKEND_ENTRIES, backend_id, below_backend_namespace,
 };
 mod context;
 mod diagnostics;

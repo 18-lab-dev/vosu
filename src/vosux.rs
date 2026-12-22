@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use vosu_plugin_api::manifest::{BACKEND_NAMESPACE, backend_id};
+use vosu_plugin_api::manifest::{backend_id, below_backend_namespace};
 
 mod actions;
 
@@ -199,9 +199,7 @@ async fn read_broker(path: &Path) -> Result<Broker, Failure> {
 /// Splits a full action id into what `vosux` takes: a tool id has no dot, so a
 /// backend's dotted action names stay whole.
 fn command_form(full_id: &str) -> Option<(&str, &str)> {
-    full_id
-        .strip_prefix(BACKEND_NAMESPACE)
-        .and_then(|rest| rest.strip_prefix('.'))
+    below_backend_namespace(full_id)
         .map_or_else(|| full_id.rsplit_once('.'), |rest| rest.split_once('.'))
 }
 
