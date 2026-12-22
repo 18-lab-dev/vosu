@@ -82,11 +82,17 @@ def link_or_copy(src, dest):
 
 @contextmanager
 def target(root, name='api_v1_target'):
-    executable = root / (name + ('.exe' if os.name == 'nt' else ''))
+    """A stand-in game called `name` to the smoke's own daemon only.
+
+    The real process keeps a neutral name: a vosu the developer runs on the
+    same machine, and its osu! tools, would otherwise take it for a game.
+    """
+    suffix = '.exe' if os.name == 'nt' else ''
+    executable = root / f"smoke-target-{len(list(root.glob('smoke-target-*')))}{suffix}"
     link_or_copy(artifact('VOSU_M7_TARGET'), executable)
     with subprocess.Popen([str(executable)], cwd=root, stdin=subprocess.DEVNULL) as process:
         try:
-            yield process.pid, str(executable)
+            yield process.pid, str(root / (name + suffix))
         finally:
             if process.poll() is None:
                 process.kill()

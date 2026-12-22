@@ -2420,7 +2420,9 @@ control for a committed replay, while an independent testkit plugin publishes
 its own session and file. Both use the production ABI publication path.
 The parity ingress does not compile without `test-harness`, including with
 `bench-harness` alone. `VOSU_TEST_ISOLATED_DISCOVERY` limits candidates to
-the harness's explicit PID/path list (`1` means none); a file created at
+the harness's explicit PID/path list (`1` means none). A stand-in game runs
+under a neutral process name and is called `osu!` only in that list, so a vosu
+or osu! tool the developer runs on the same machine never sees it. A file created at
 `VOSU_TEST_STOP_FILE` triggers the real joined shutdown on either OS.
 
 **Official process fixture.** For debug `test-harness` daemons only,
