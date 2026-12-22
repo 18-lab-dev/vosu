@@ -16,8 +16,11 @@ impl SessionRegistry {
                 state: "starting reader",
             })
             .chain(
+                // A fresh offer is most likely about to be identified or
+                // declined; only one that stayed unidentified is news.
                 self.pending
                     .iter()
+                    .filter(|(_, record)| record.timeout_logged)
                     .map(|(handle, record)| DiagnosticSession {
                         session: record.public_id.clone(),
                         handle: handle.0,
@@ -25,7 +28,7 @@ impl SessionRegistry {
                         client: String::new(),
                         version: String::new(),
                         bitness: record.process.bitness,
-                        state: "starting reader",
+                        state: "found, but can't be read",
                     }),
             )
             .collect();

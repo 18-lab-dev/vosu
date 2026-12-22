@@ -167,6 +167,14 @@ fn expect_attached(events: &Receiver<SessionEvent>, pid: u32) -> SessionAttached
     }
 }
 
+/// The plugin identified `handle`: core's promised first `FOCUS_CHANGED`.
+fn expect_focus(events: &Receiver<SessionEvent>, handle: u64) {
+    expect_event(
+        events,
+        |event| matches!(event, SessionEvent::Focus(focus) if focus.handle == handle),
+    );
+}
+
 fn expect_detached(events: &Receiver<SessionEvent>, handle: u64) -> SessionDetached {
     match expect_event(
         events,
@@ -623,12 +631,11 @@ async fn in_place_rename_that_still_matches_does_not_churn_the_session() {
 
     source.appear(test_process(601, "osu!.exe"));
     let first = expect_attached(&events, 601);
+    expect_focus(&events, first.handle);
 
     // Renamed in place to another name the same matcher still accepts:
-    // `process_appeared` re-runs the match and calls
-    // `SessionRegistry::attach` again, which is a no-op for an
-    // already-pending/identified pid (`session.rs::attach`'s own no-op
-    // rule) -- no second `SESSION_ATTACHED`, and definitely no
+    // `process_changed` leaves an identified session alone and
+    // `SessionRegistry::attach` is a no-op for its pid -- no second `SESSION_ATTACHED`, and definitely no
     // `SESSION_DETACHED` (P2: an in-place rename must never send a
     // spurious exit).
     source.appear(test_process(601, "osu!stable.exe"));
@@ -679,11 +686,11 @@ async fn in_place_rename_that_stops_matching_keeps_the_session_attached() {
 
     source.appear(test_process(603, "osu!.exe"));
     let first = expect_attached(&events, 603);
+    expect_focus(&events, first.handle);
 
     // Renamed in place to a name this plugin's matcher no longer accepts
-    // (same pid, same start_time): `process_appeared`'s own
-    // `match_candidate` now finds no winner and returns before touching
-    // `SessionRegistry` at all, so the already-attached session is
+    // (same pid, same start_time): `process_changed` leaves an
+    // identified session alone, so it is
     // neither re-attached nor detached. `docs/v2/plugin-abi.md` §6.2's
     // `SESSION_DETACHED` reasons are exactly `"exited"|"lost"|
     // "superseded"|"declined"` -- "no longer matches a matcher" is none
@@ -964,3 +971,4 @@ async fn sync_prefilter_advances_last_filter_after_a_failure() {
 /// F2 cadence/exit-confirmation/stats tests (parity rows 13-17, `m1-remainder-plan.md`
 /// §7): split out to keep this file under the 1,000-line limit.
 mod cadence;
+mod changed;

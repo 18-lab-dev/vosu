@@ -35,6 +35,8 @@ contains per-folder `connections` and the existing native discovery roster,
 client type, published game version, and configured common/precise polling intervals.
 Instances without a published state show “resolving offsets” or “starting reader”,
 according to the existing lifecycle's offset readiness, rather than “not detected”.
+A process that looks like osu! but can't be checked shows “found, but can't be read”;
+one that turns out not to be osu! is not listed.
 Published instances show “reading”; this is the reader lifecycle, not a separate health probe. Dashboard
 previews are not counted: their frames carry `?vosu-preview=1`, and sockets whose Referer has it are
 left out. These are socket counts, not unique OBS sources or people.

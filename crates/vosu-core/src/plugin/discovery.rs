@@ -304,6 +304,12 @@ fn same_occurrence(a: &ProcessRecord, b: &ProcessRecord) -> bool {
     a.start_time == b.start_time
 }
 
+/// The executable `path` names: Linux marks one deleted (or replaced by an
+/// update) while it runs, which does not make it another program.
+fn program(path: &str) -> &str {
+    path.strip_suffix(" (deleted)").unwrap_or(path)
+}
+
 /// Feeds one observed `record` to `host`, first reporting an exit for
 /// whatever occurrence `tracked` already holds for this pid if the two
 /// disagree (PID-generation correctness: a reused pid is a new process,
@@ -322,14 +328,13 @@ fn same_occurrence(a: &ProcessRecord, b: &ProcessRecord) -> bool {
 /// already established this is the same running process, and the host
 /// has no detach reason for "renamed" (`docs/v2/plugin-abi.md` §6.2 lists
 /// only `"exited"|"lost"|"superseded"|"declined"` for
-/// `VOSU_OP_SESSION_DETACHED`). Instead this re-offers the updated record
-/// to [`PluginHost::process_appeared`], which is idempotent either way: a
-/// no-op for a pid `SessionRegistry` already attached (unaffected by a
-/// rename that stops matching — §6.2's detach-reason list has no "no
-/// longer matches" entry, so the already-attached session simply keeps
+/// `VOSU_OP_SESSION_DETACHED`). Instead this hands the updated record to
+/// [`PluginHost::process_changed`]: a no-op for a session already
+/// identified (unaffected by a rename that stops matching — §6.2's
+/// detach-reason list has no "no longer matches" entry, so it simply keeps
 /// running, exactly 1.x's own pid-identified session lifecycle), and a
-/// fresh attach for one whose new name/path a matcher now accepts that
-/// did not accept the old one.
+/// fresh offer for a process no plugin has identified yet, whatever was
+/// decided about it under its old name and path.
 ///
 /// A reused-pid supersede additionally drops any pending exit
 /// confirmation for the old occurrence (exit confirmation, module doc
@@ -355,8 +360,8 @@ fn apply_appeared(
 ) {
     match tracked.get(&record.pid) {
         Some(previous) if same_occurrence(previous, &record) => {
-            if previous.name != record.name || previous.path != record.path {
-                host.process_appeared(record.clone());
+            if previous.name != record.name || program(&previous.path) != program(&record.path) {
+                host.process_changed(record.clone());
             }
         }
         Some(_) => {

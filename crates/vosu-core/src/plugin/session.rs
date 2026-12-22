@@ -154,7 +154,8 @@ pub struct SessionRegistry {
     /// generation, never re-offered again"), cleared only by
     /// [`Self::forget_exited_pid`] once the real OS process behind the PID
     /// is actually gone — bounded the same way the OS bounds live PIDs,
-    /// never by an eviction policy of its own.
+    /// never by an eviction policy of its own — or by
+    /// [`Self::supersede_unidentified`] once it runs another program.
     dropped: HashMap<u32, Generation>,
 }
 
@@ -283,6 +284,25 @@ impl SessionRegistry {
     /// dropped.
     pub fn forget_exited_pid(&mut self, pid: u32) {
         self.dropped.remove(&pid);
+    }
+
+    /// Drops what this registry decided about `pid` under its old name and
+    /// path, now that the same process runs another program in place: an
+    /// unanswered offer is detached (superseded) and a decline forgotten,
+    /// so the new facts can be offered afresh. An identified session stays
+    /// (§6.2: it is its process, not its name). Returns the retired offer.
+    pub(crate) fn supersede_unidentified(
+        &mut self,
+        pid: u32,
+    ) -> Option<(SessionHandle, PluginId, SessionDetached)> {
+        self.dropped.remove(&pid);
+        let (handle, owner) = self
+            .pending
+            .iter()
+            .find(|(_, record)| record.process.pid == pid)
+            .map(|(handle, record)| (*handle, record.owner.clone()))?;
+        let detached = self.detach(handle, DetachReason::Superseded)?;
+        Some((handle, owner, detached))
     }
 
     /// Whether `pid` is currently refused by [`Self::attach`] because

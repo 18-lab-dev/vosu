@@ -13,7 +13,7 @@ use vosu_plugin_api::DetachReason;
 use super::super::error::HostError;
 use super::super::matcher::Prefilter;
 use super::super::session::SessionHandle;
-use super::{InstanceSlot, PluginHost};
+use super::{InstanceSlot, PluginHost, ProcessRecord};
 use crate::identity::PluginInstanceId;
 
 /// How [`PluginHost::retire_instance`] ends the instance itself.
@@ -250,6 +250,24 @@ impl PluginHost {
         self.notify_exited(pid);
     }
 
+    /// Discovery's entry point for a process that changed its name or
+    /// executable without exiting (an `exec`, or Wine naming its process):
+    /// an AppImage launcher becomes the game, a wrapper script becomes
+    /// something else. A session already identified is unaffected; an
+    /// unanswered or declined offer was made with facts that no longer
+    /// hold, so it is retired and the process offered again.
+    pub fn process_changed(&self, process: ProcessRecord) {
+        let retired = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .supersede_unidentified(process.pid);
+        if let Some((handle, owner, detached)) = retired {
+            self.finish_detach(handle, Some(owner), detached);
+        }
+        self.process_appeared(process);
+    }
+
     /// Discovery's foreground-window entry point (P2-9, phase (d2)): the
     /// OS foreground window changed owner (or lost one), so the Focus
     /// rule (`docs/v2/api-v1.md` "Focus rule") must be re-run — nothing
@@ -268,7 +286,7 @@ impl PluginHost {
     /// Finishes a detach once `sessions` has already removed `handle` and
     /// produced `detached` — shared by every non-`SESSION_DECLINE` detach
     /// path ([`Self::process_exited`], and a lost process instance's owned
-    /// sessions in `instance_loss.rs`; "superseded" is later wiring).
+    /// sessions in `instance_loss.rs`, [`Self::process_changed`]).
     ///
     /// P3: cancels `owner`'s outstanding read plans and scans for
     /// `handle` *before* dispatching `SESSION_DETACHED` — on serial

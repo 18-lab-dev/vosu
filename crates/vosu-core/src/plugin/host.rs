@@ -872,16 +872,23 @@ async fn identification_sweep_loop(host: Weak<PluginHost>) {
         let Some(host) = host.upgrade() else {
             return;
         };
-        let timed_out = {
-            host.sessions
+        let timed_out: Vec<_> = {
+            let mut sessions = host
+                .sessions
                 .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
+                .unwrap_or_else(|poison| poison.into_inner());
+            sessions
                 .sweep_identification_timeouts(Instant::now())
+                .into_iter()
+                .filter_map(|handle| sessions.owner_and_pid(handle))
+                .map(|(owner, pid)| (owner.clone(), pid))
+                .collect()
         };
-        for handle in timed_out {
+        for (plugin, pid) in timed_out {
             tracing::warn!(
-                ?handle,
-                "session did not identify within 5s of SESSION_ATTACHED; keeping it hidden (§6.2)"
+                pid,
+                %plugin,
+                "found a game that can't be read: its plugin did not identify it within 5s, so it stays hidden from overlays (§6.2)"
             );
         }
     }

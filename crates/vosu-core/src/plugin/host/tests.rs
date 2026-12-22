@@ -13,6 +13,10 @@ pub(super) use helpers::{test_host, test_process};
 /// recomputation, `focus_priority`, and concurrent-recomputation safety.
 mod focus;
 
+/// Unidentified processes beside a game being played, and processes that
+/// turn into another program in place.
+mod candidates;
+
 /// Session lifecycle tests: decline re-offering, a failed `create`
 /// unregistering its matcher, and the identification-timeout sweep.
 mod sessions;

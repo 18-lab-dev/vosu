@@ -174,7 +174,13 @@ fn owner_teardown_and_destroy_all_retire_pending_and_identified_sessions() {
         attached
     });
     let identified = publisher_instance(&host, "test.k4.teardown.identified", 8492, 8492);
-    assert_eq!(host.diagnostic_sessions().len(), 3);
+    let is_pending = |handle: u64| {
+        host.sessions
+            .lock()
+            .unwrap()
+            .is_pending(crate::plugin::SessionHandle(handle))
+    };
+    assert!(pending.iter().all(|session| is_pending(session.handle)));
     for attached in &pending {
         assert!(
             host.state()
@@ -187,25 +193,18 @@ fn owner_teardown_and_destroy_all_retire_pending_and_identified_sessions() {
 
     // Owner cleanup must not erase another owner's pending offer or live bus.
     host.close_bus_sessions_for("test.k4.teardown.pending-a");
+    assert!(!is_pending(pending[0].handle));
+    assert!(is_pending(pending[1].handle));
     let retained = host.diagnostic_sessions();
-    assert_eq!(retained.len(), 2);
-    assert!(
-        retained
-            .iter()
-            .any(|session| session.handle == pending[1].handle)
-    );
-    assert!(retained.iter().any(|session| session.handle == identified));
-    assert!(
-        !retained
-            .iter()
-            .any(|session| session.handle == pending[0].handle)
-    );
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].handle, identified);
     assert!(host.state().store.current(SessionKey(identified)).is_some());
 
     // Shutdown now has both a genuinely pending offer and an identified bus.
     host.destroy_all(Duration::from_secs(5));
     assert!(host.diagnostic_sessions().is_empty());
     for handle in [pending[0].handle, pending[1].handle, identified] {
+        assert!(!is_pending(handle));
         assert!(host.state().store.current(SessionKey(handle)).is_none());
     }
 }
