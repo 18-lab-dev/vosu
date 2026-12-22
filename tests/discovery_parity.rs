@@ -159,6 +159,56 @@ fn linux_wine_and_native_clients_side_by_side() {
     assert_dispatches_ok();
 }
 
+/// The owner's lazer start, all in one process: a wrapper script called
+/// `osu` sets the game up, execs the AppImage (also `osu`), whose `AppRun`
+/// script execs `osu!` from the mount. Nothing before the game is a
+/// candidate, whether discovery saw the earlier steps or only the last.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wrapper_script_that_becomes_the_appimage_is_one_lazer_session() {
+    let mount = client_folder("mount", "osu!.deps.json", LAZER_DEPS);
+    for (first_pid, seen_from_the_start) in [(0x7a00_0800, true), (0x7a00_0810, false)] {
+        let harness = Harness::new("vosu.osu", first_pid, 1);
+        let pid = harness.pids[0];
+        let program = |name: &str, path: &str| {
+            let mut record = Harness::record(pid, &[]);
+            record.name = name.into();
+            record.path = path.into();
+            record.bitness = vosu_plugin_api::Bitness::X64;
+            record.argv = Some(vec![path.into()]);
+            record.command_line = path.into();
+            record
+        };
+        let game = program("osu!", mount.join("osu!").to_str().unwrap());
+        if seen_from_the_start {
+            harness
+                .host
+                .process_appeared(program("osu", "/usr/bin/bash"));
+            harness.host.process_changed(program("osu", "/opt/osu/osu"));
+            harness
+                .host
+                .process_changed(program("AppRun", "/usr/bin/bash"));
+            assert!(ATTACHES.lock().unwrap().is_empty());
+            harness.host.process_changed(game);
+        } else {
+            harness.host.process_appeared(game);
+        }
+        let session = ready_client(&harness);
+        assert_eq!((session.pid, session.client.as_str()), (pid, "lazer"));
+        assert_eq!(session.version, "2099.1.0");
+        assert_eq!(ATTACHES.lock().unwrap().get(&pid), Some(&1));
+        harness.host.destroy_all(WAIT);
+        assert_dispatches_ok();
+    }
+}
+
+/// The one identified session, before any of its state is published.
+#[cfg(target_os = "linux")]
+fn ready_client(harness: &Harness) -> vosu_core::plugin::DiagnosticSession {
+    eventually(|| harness.host.diagnostic_sessions().len() == 1);
+    harness.host.diagnostic_sessions().remove(0)
+}
+
 /// Row 5: debug-client presence/truthiness is preserved through host decline
 /// delivery; declined generations stay dropped, while false/zero identify.
 #[test]
