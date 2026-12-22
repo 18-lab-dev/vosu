@@ -78,7 +78,7 @@ impl ToolRegistry {
         view["dependencies"] = json!(dependencies);
         if self.local_official_replacement(&entry.id)
             && entry.source != "dev"
-            && let Ok(Some(question)) = self.local_data_question(&entry.id)
+            && let Some(question) = self.listed_local_data_question(&entry.id)
         {
             view["local_build_data"] = json!(question);
         }

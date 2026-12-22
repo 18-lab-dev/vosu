@@ -405,7 +405,7 @@ A tool's view gains these members. `backend` is `null` for a web-only tool.
 | --- | --- |
 | `has_settings` | The page **or** the backend has settings. Both are in one dialog. |
 | `local_build` | Present and `true` when a local build has replaced the catalog version. The tool's `source` is then `user`. `POST /api/catalog/install` for its catalog entry brings the catalog version back. |
-| `local_build_data` | Present when this vosu can replace the tool with a local build **and** that would hand over data: the question below. Show it in the replace dialog. |
+| `local_build_data` | Present when this vosu can replace the tool with a local build **and** that would hand over data: the question below. Show it in the replace dialog. Sizes are only in `GET /api/tools/<id>`; the list leaves them `null`, because measuring walks the whole folder. |
 | `backend.reason`, `detail` | Why it is not running: a stable code and a sentence, or `null`. After a crash they stay set while it runs again. |
 | `backend.origin` | `{"kind": "catalog", "source"}` or `{"kind": "local"}`. |
 | `approval.required` | Whether this backend needs an approval at all. |

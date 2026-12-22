@@ -106,6 +106,16 @@ enum Condition {
     Created,
 }
 
+/// Whether a data question also says how large the data folder is. Measuring
+/// walks the whole tree.
+#[derive(Clone, Copy)]
+enum Size<'a> {
+    Measure,
+    Skip,
+    /// This question's, if it is still about the same data.
+    Known(&'a DataQuestion),
+}
+
 impl Condition {
     fn failed(code: &str, message: impl std::fmt::Display) -> Self {
         Self::Failed {
@@ -328,7 +338,8 @@ impl ToolRegistry {
             _ => None,
         };
         let origin = entry.origin();
-        match self.data_question(id, &origin, asked.as_ref()) {
+        let size = asked.as_ref().map_or(Size::Measure, Size::Known);
+        match self.data_question(id, &origin, size) {
             Ok(None) => {}
             Ok(Some(question)) => {
                 slot.now.lock().condition = Condition::DataOwner(question);
@@ -401,14 +412,14 @@ impl ToolRegistry {
     }
 
     /// The question to ask before `origin` may use what is stored for `tool`,
-    /// or `None` if it may. `asked` avoids measuring the same data again.
+    /// or `None` if it may.
     fn data_question(
         &self,
         tool: &str,
         origin: &BackendOwner,
-        asked: Option<&DataQuestion>,
+        size: Size<'_>,
     ) -> Result<Option<DataQuestion>, String> {
-        self.question_from(tool, self.owners.owner(tool)?, origin, asked)
+        self.question_from(tool, self.owners.owner(tool)?, origin, size)
     }
 
     fn question_from(
@@ -416,7 +427,7 @@ impl ToolRegistry {
         tool: &str,
         from: Option<BackendOwner>,
         origin: &BackendOwner,
-        asked: Option<&DataQuestion>,
+        size: Size<'_>,
     ) -> Result<Option<DataQuestion>, String> {
         if from.as_ref() == Some(origin) {
             return Ok(None);
@@ -432,9 +443,13 @@ impl ToolRegistry {
         if !exists && stored.is_empty() {
             return Ok(None);
         }
-        // Its size was measured when the question first came up.
-        let paths = match asked.filter(|asked| asked.asks(from.as_ref(), origin)) {
-            Some(asked) if asked.paths.is_empty() != exists => asked.paths.clone(),
+        let paths = match size {
+            Size::Known(asked)
+                if asked.asks(from.as_ref(), origin) && asked.paths.is_empty() != exists =>
+            {
+                asked.paths.clone()
+            }
+            Size::Skip => StoredPath::unmeasured(&folder).into_iter().collect(),
             _ => StoredPath::read(&folder).into_iter().collect(),
         };
         Ok(Some(DataQuestion {
@@ -470,7 +485,7 @@ impl ToolRegistry {
         source: &SourceIdentity,
     ) -> Result<Option<DataQuestion>, String> {
         let source = source.clone();
-        self.data_question(tool, &BackendOwner::Catalog { source }, None)
+        self.data_question(tool, &BackendOwner::Catalog { source }, Size::Measure)
     }
 
     /// What a new local package must ask: vosu cannot tell whether the one that
@@ -479,12 +494,18 @@ impl ToolRegistry {
         &self,
         tool: &str,
     ) -> Result<Option<DataQuestion>, String> {
-        self.question_from(tool, None, &BackendOwner::Local {}, None)
+        self.question_from(tool, None, &BackendOwner::Local {}, Size::Measure)
     }
 
     /// What replacing `tool` with a local package would have to ask first.
     pub(crate) fn local_data_question(&self, tool: &str) -> Result<Option<DataQuestion>, String> {
-        self.data_question(tool, &BackendOwner::Local {}, None)
+        self.data_question(tool, &BackendOwner::Local {}, Size::Measure)
+    }
+
+    /// The same for the tool list, which is read every few seconds: no size.
+    pub(super) fn listed_local_data_question(&self, tool: &str) -> Option<DataQuestion> {
+        let question = self.data_question(tool, &BackendOwner::Local {}, Size::Skip);
+        question.ok().flatten()
     }
 
     /// Applies the answer to a data question, unless it is no longer the
@@ -505,7 +526,7 @@ impl ToolRegistry {
         }) {
             return Err("a backend is still using it".to_owned());
         }
-        let current = self.data_question(tool, to, None)?;
+        let current = self.data_question(tool, to, Size::Skip)?;
         if !current.is_some_and(|question| question.asks(from, to)) {
             return Ok(false);
         }

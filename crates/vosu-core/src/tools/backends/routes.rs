@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use vosu_plugin_api::manifest::{backend_id, files, settings::SettingsSchema};
 
-use super::{Backends, CHANGE_WAIT, Condition, Slot, package};
+use super::{Backends, CHANGE_WAIT, Condition, Size, Slot, package};
 use crate::{
     catalog::{plans::CatalogOperation, runtime::CatalogRuntime},
     plugin::{
@@ -410,7 +410,7 @@ impl ToolRegistry {
         let Some(schema) = self.backend_schema(entry)? else {
             return Ok(Value::Null);
         };
-        let stored = match self.data_question(&entry.id, &entry.origin(), None)? {
+        let stored = match self.data_question(&entry.id, &entry.origin(), Size::Skip)? {
             Some(_) => serde_json::Map::new(),
             None => self.backend_settings(&entry.id)?,
         };
@@ -441,7 +441,7 @@ impl ToolRegistry {
         self.current(entry)?;
         let origin = entry.origin();
         if self
-            .data_question(&entry.id, &origin, None)
+            .data_question(&entry.id, &origin, Size::Skip)
             .map_err(Refusal::not_saved)?
             .is_some()
         {

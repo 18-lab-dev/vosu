@@ -110,7 +110,20 @@ impl ToolRegistry {
         let entry = self.entry(id)?;
         if request.method() == Method::GET {
             return match action {
-                "" => Ok(self.dashboard_view(&entry, &self.dependency_index().await?)),
+                "" => {
+                    let mut view = self.dashboard_view(&entry, &self.dependency_index().await?);
+                    if view.get("local_build_data").is_some() {
+                        // One tool is asked for when its dialog opens, which
+                        // also shows how much data it is about.
+                        let (owner, id) = (Arc::clone(self), entry.id.clone());
+                        let measured =
+                            tokio::task::spawn_blocking(move || owner.local_data_question(&id));
+                        if let Ok(Ok(Some(question))) = measured.await {
+                            view["local_build_data"] = json!(question);
+                        }
+                    }
+                    Ok(view)
+                }
                 "settings" => {
                     let values = self.settings(&entry)?;
                     let mut view = match &entry.settings {

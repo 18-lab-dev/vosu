@@ -58,10 +58,17 @@ pub struct StoredPath {
 impl StoredPath {
     /// Blocking. `None` when nothing exists at `path`.
     pub fn read(path: &Path) -> Option<Self> {
+        Some(Self {
+            bytes: measure(path),
+            ..Self::unmeasured(path)?
+        })
+    }
+    /// The same without walking the tree for its size.
+    pub fn unmeasured(path: &Path) -> Option<Self> {
         std::fs::symlink_metadata(path).ok()?;
         Some(Self {
             path: path.display().to_string(),
-            bytes: measure(path),
+            bytes: None,
         })
     }
 }

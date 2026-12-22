@@ -163,7 +163,9 @@ export function mountTools({
       notify('Choose one .zip file with the tool build.', 'error', 5000);
       return;
     }
-    await replaceWith(target, file, target.question);
+    // The list leaves out how much data there is; one tool's view has it.
+    const current = await requestJson(api(target.id)).catch(() => null);
+    await replaceWith(target, file, current ? current.local_build_data : target.question);
   });
   async function replaceWith(target, file, question) {
     if (!await confirmLocalBuild({ name: target.name, file: file.name, question })) return;

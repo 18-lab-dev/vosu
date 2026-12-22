@@ -565,6 +565,19 @@ async fn official_to_local_and_back_each_ask_once_and_never_use_the_records_trus
         rig.write_data();
         assert_eq!(rig.state().await, "running");
 
+        // Only this build's owner can replace official tools, and is told how
+        // much data that hands over. The list, read all the time, never
+        // measures it.
+        rig.registry.set_local_official(true);
+        let bytes = |view: &Value| view["local_build_data"]["paths"][0]["bytes"].clone();
+        assert_eq!(bytes(&rig.view().await), 3);
+        let (_, listed) = rig.send(Method::GET, "", Value::Null).await;
+        assert_eq!(bytes(&listed["tools"][0]), Value::Null);
+        assert_eq!(
+            listed["tools"][0]["local_build_data"]["to"],
+            json!({"kind": "local"})
+        );
+
         // Without the confirmation nothing changes.
         let refused = rig.import(b"local", true, false).await.unwrap_err();
         assert!(refused.contains("another source"), "{refused}");
