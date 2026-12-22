@@ -170,7 +170,9 @@ fn gather(inner: &Inner) -> Result<Inputs, ApiError> {
             )
         })?;
     let document = store.snapshot();
-    let graph = InstalledGraph::read(store.layout(), &document)?;
+    let graph = InstalledGraph::read(store.layout(), &document)?
+        .tolerating_local_builds(&inner.services.builtins)
+        .into_owned();
     let prerequisites = prerequisites(inner, generation, &records, &document, &snapshot, limit);
     Ok(Inputs {
         generation,

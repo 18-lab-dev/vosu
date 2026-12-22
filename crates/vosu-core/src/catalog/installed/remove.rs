@@ -71,6 +71,7 @@ pub fn plan_removal(
     id: &str,
     source: &SourceIdentity,
 ) -> Result<RemovalPlan, UninstallError> {
+    let graph = graph.tolerating_local_builds(builtins);
     let nodes = graph.nodes();
     let target = graph
         .index(kind, id)

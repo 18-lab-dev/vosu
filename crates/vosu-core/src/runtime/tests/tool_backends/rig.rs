@@ -101,6 +101,8 @@ pub(super) struct Rig {
     pub(super) handoff: Arc<RootHandoff>,
     pub(super) providers: Arc<Providers>,
     pub(super) approvals: Arc<ApprovalStore>,
+    /// More manifest tables for the next imported builds, before `[ui]`.
+    pub(super) page_requires: Mutex<&'static str>,
 }
 
 pub(super) fn write_tool(folder: &Path, library: &[u8], extra: &str) {
@@ -261,6 +263,7 @@ impl Rig {
             handoff,
             providers,
             approvals,
+            page_requires: Mutex::new(""),
         };
         rig.settle().await;
         rig
@@ -364,6 +367,7 @@ impl Rig {
         let text = std::fs::read_to_string(staged.join("manifest.toml")).unwrap();
         // A local build has its own version.
         let text = text.replacen("version='1.0.0'", "version='9.0.0'", 1);
+        let text = text.replacen("[ui]", &format!("{}[ui]", self.page_requires.lock()), 1);
         std::fs::write(staged.join("manifest.toml"), &text).unwrap();
         let PackageManifest::Tool(tool) = PackageManifest::parse(&text).unwrap() else {
             panic!("a tool");

@@ -621,6 +621,11 @@ impl ToolRegistry {
         backends.parts.approvals.approve_backend(approval)
     }
 
+    /// What `tool` requires and does not find, for its page or its backend.
+    pub(crate) fn unmet_by(&self, tool: &str) -> Option<String> {
+        self.blocked_capabilities(self.entry(tool).ok()?.as_ref())
+    }
+
     /// Why the backend of `tool` does not run although it should, once it was
     /// settled. A disabled tool's backend should not.
     pub(crate) fn backend_failure(&self, tool: &str) -> Option<String> {

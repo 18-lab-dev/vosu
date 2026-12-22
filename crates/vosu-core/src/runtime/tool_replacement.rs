@@ -62,6 +62,9 @@ pub(super) struct ToolReplacement {
     owner: Option<BackendOwner>,
     /// The import approved its backend, which must therefore start.
     must_start: bool,
+    /// It must find everything it requires. A tool that cannot run is no use in
+    /// place of one that can.
+    must_fit: bool,
 }
 
 /// Settles tool imports a crash interrupted, before anything discovers tools.
@@ -157,6 +160,7 @@ impl ToolImporter {
             cleared,
             owner,
             must_start: approved.is_some(),
+            must_fit: approve || replaces_catalog,
         };
         let published =
             package_swap::publish(source, destination, replacement.backup.as_deref(), || {
@@ -254,14 +258,18 @@ impl ToolImporter {
     }
 
     /// Discovers the published tool and keeps it, or puts the old one back if
-    /// its approved backend does not start.
+    /// it lacks something or its approved backend does not start.
     pub(super) async fn finish(self, replacement: ToolReplacement) -> Result<(), ImportError> {
         self.tools.rescan_installed().await;
-        let failure = if replacement.must_start {
-            self.tools.backend_failure(&replacement.id)
-        } else {
-            None
-        };
+        let id = &replacement.id;
+        let failure = Some(id)
+            .filter(|_| replacement.must_fit)
+            .and_then(|id| self.tools.unmet_by(id))
+            .or_else(|| {
+                Some(id)
+                    .filter(|_| replacement.must_start)
+                    .and_then(|id| self.tools.backend_failure(id))
+            });
         let Some(failure) = failure else {
             let backup = replacement.backup;
             let _ = tokio::task::spawn_blocking(move || discard(backup)).await;

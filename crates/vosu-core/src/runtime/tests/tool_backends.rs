@@ -1079,3 +1079,64 @@ async fn trust_survives_replacing_a_folder_by_hand() {
         rig.close().await;
     });
 }
+
+/// A local build that lacks what its page requires does not stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_build_that_lacks_something_gives_the_old_version_back() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        let folder = tool_folder(base.path());
+        write_tool(&folder, b"official", "");
+        record(base.path(), OFFICIAL, false);
+        let official = digest(&folder);
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        *rig.page_requires.lock() = "[[requires]]\nid='field:vosu.play'\nversion='*'\n";
+        rig.import(b"local", true, true).await.unwrap();
+        assert_eq!(rig.state().await, "running");
+        let local = digest(&folder);
+        assert_ne!(local, official);
+        *rig.page_requires.lock() = "[[requires]]\nid='action:acme.absent.run'\nversion='^1.0.0'\n";
+        for approve in [true, false] {
+            let error = rig.import(b"lacking", approve, false).await.unwrap_err();
+            assert!(error.contains("acme.absent"), "{error}");
+            assert_eq!(digest(&folder), local);
+            assert_eq!(rig.state().await, "running", "{}", rig.view().await);
+        }
+        rig.close().await;
+    });
+}
+
+/// Its provider may also go later, or its manifest change by hand. That is its
+/// own problem, not every other package's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_build_that_lacks_something_can_be_uninstalled() {
+    use crate::catalog::{
+        install::InstalledKind,
+        installed::{InstalledGraph, plan_removal},
+        resolver::BuiltinProviders,
+    };
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        let folder = tool_folder(base.path());
+        let needs = "[[backend.requires]]\nid='action:acme.other.run'\nversion='^1.0.0'";
+        write_tool(&folder, b"local", needs);
+        record(base.path(), OFFICIAL, false);
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        let manifest = folder.join("manifest.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let absent = "[[requires]]\nid='action:acme.absent.run'\nversion='^1.0.0'\n[ui]";
+        std::fs::write(&manifest, text.replacen("[ui]", absent, 1)).unwrap();
+        let plan = || {
+            let installed = rig.installed();
+            let graph = InstalledGraph::read(installed.layout(), &installed.snapshot()).unwrap();
+            let source = SourceIdentity::parse(OFFICIAL).unwrap().identity;
+            let builtins = BuiltinProviders::default();
+            plan_removal(&graph, &builtins, InstalledKind::Tool, "meter", &source)
+        };
+        // A plan checked what a catalog version requires, so there it matters.
+        assert!(plan().is_err());
+        rig.installed().set_local_build("meter", true).unwrap();
+        assert_eq!(plan().unwrap().removals.len(), 1);
+        rig.close().await;
+    });
+}

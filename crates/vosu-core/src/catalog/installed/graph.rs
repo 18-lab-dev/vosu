@@ -6,7 +6,8 @@ use crate::catalog::{
     install::{InstallLayout, InstalledDocument, InstalledKind, InstalledRecord, read_manifest},
     resolver::{self, BuiltinProviders, Installed, Node, Snapshot},
 };
-use vosu_plugin_api::manifest::{PackageManifest, Requirement};
+use std::borrow::Cow;
+use vosu_plugin_api::manifest::{Capability, PackageManifest, Requirement};
 
 /// One committed package and its current manifest.
 #[derive(Debug, Clone)]
@@ -48,6 +49,33 @@ impl InstalledGraph {
             })
             .collect::<Result<_, UninstallError>>()?;
         Ok(Self { nodes })
+    }
+    /// The same graph without what a local build requires and nothing provides.
+    /// It was never checked by a plan, and its missing provider must not keep
+    /// every other package from being installed or removed. A provider it does
+    /// use is still required.
+    pub fn tolerating_local_builds(&self, builtins: &BuiltinProviders) -> Cow<'_, Self> {
+        if !self.nodes.iter().any(|node| node.record.local_build) {
+            return Cow::Borrowed(self);
+        }
+        let everything = vec![true; self.nodes.len()];
+        let provided = |capability: &Capability| {
+            Requirement::parse(&capability.id, &capability.version).is_ok_and(|requirement| {
+                builtins.satisfies(&requirement) || self.kept_provider(&requirement, &everything)
+            })
+        };
+        let mut graph = self.clone();
+        for node in &mut graph.nodes {
+            if let PackageManifest::Tool(tool) = &mut node.manifest
+                && node.record.local_build
+            {
+                tool.shared.requires.retain(provided);
+                if let Some(backend) = &mut tool.backend {
+                    backend.requires.retain(provided);
+                }
+            }
+        }
+        Cow::Owned(graph)
     }
     pub fn nodes(&self) -> &[InstalledNode] {
         &self.nodes
