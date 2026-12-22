@@ -76,10 +76,11 @@ async function toolOutcomes(requestJson, adds) {
 }
 
 // The job envelope says whether the commit succeeded; each plugin's load
-// outcome comes from the status' `load_reports`.
-async function outcome(requestJson, job, adds) {
+// outcome comes from the status' `load_reports`. `known` are the display names
+// the caller has, by package id.
+async function outcome(requestJson, job, adds, known) {
   const ids = adds.filter((add) => !add.backend).map((add) => add.id);
-  const names = new Map(adds.map((add) => [add.id, add.name]));
+  const names = new Map(adds.map((add) => [add.id, known[add.id] ?? add.name]));
   const box = node('div', undefined, 'catalog-outcome');
   box.setAttribute('role', 'status');
   if (job.status !== 'completed') {
@@ -341,7 +342,7 @@ function renderReview({ plan, chosen, names, failure: notice, replan, dialog, bo
       const job = await pollJob(requestJson, response.job_id, (state) => { progress.textContent = `${state.phase}${state.tool ? ` ${state.tool}` : ''}…`; });
       finished(job);
       progress.textContent = '';
-      body.insertBefore(await outcome(requestJson, job, adds), progress);
+      body.insertBefore(await outcome(requestJson, job, adds, names), progress);
       if (job.status === 'completed') notify('Catalog installation finished.', 'success');
     } catch (error) {
       progress.textContent = '';

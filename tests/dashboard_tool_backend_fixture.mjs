@@ -111,6 +111,10 @@ export const plans = {
     optional: optional.length ? [] : [{ id: 'acme.library', name: 'Acme library', description: 'Lists the maps in your collection.', source: SOURCE, version: '1.0.0', used_by: ['fresh-tool'], capabilities: ['field:acme.library'] }],
     errors: [],
   }),
+  'plain-tool': () => ({
+    plan_id: 'plain', errors: [],
+    adds: [add({ id: 'plain-tool', version: '1.0.0', native: false, runtime: undefined, trust: undefined, needs_approval: false })],
+  }),
   ready: () => ({
     plan_id: 'page-update', errors: [],
     adds: [add({
@@ -257,16 +261,17 @@ export class FakeVosu {
     });
     switch (path) {
       case '/api/catalog/installed': return json({ packages: installed });
-      case '/api/catalog/sources': return json({ sources: [{ source: SOURCE, enabled: true, official: false, trusted: false, status: 'ok', entries: 3 }] });
+      case '/api/catalog/sources': return json({ sources: [{ source: SOURCE, enabled: true, official: false, trusted: false, status: 'ok', entries: 4 }] });
       case '/api/catalog/entries': return json({
         fetched: true,
         entries: [
           entry('fresh-tool', 'Fresh tool', '2.0.0'),
+          entry('plain-tool', 'Plain tool', '1.0.0', { backend: undefined, runtime: null }),
           entry('ready', 'Beatmap downloader', '1.3.0', { installed: { source: SOURCE, version: '1.2.0' } }),
           entry('recovered', 'Practice', '2.0.0', { installed: { source: SOURCE, version: '1.2.0' } }),
         ],
       });
-      case '/api/catalog/status': return json({ load_reports: [], pending_restart: [], disabled: [] });
+      case '/api/catalog/status': return json({ load_reports: [{ kind: 'tool', id: 'plain-tool', status: 'loaded' }], pending_restart: [], disabled: [] });
       case '/api/catalog/offers': return json({ offers: [] });
       case '/api/catalog/leftover-data': return json({ data: this.leftovers });
       case '/api/catalog/leftover-data/remove':

@@ -303,6 +303,14 @@ export async function runToolBackendChecks({ browser, watchBrowser, diagnostics,
     check(JSON.stringify(sent) === JSON.stringify({ approve: ['acme.library', 'fresh-tool'], data: { 'fresh-tool': 'delete' } }), `tool backends: wrong confirmation ${JSON.stringify(sent)}`);
     await press(dialog, 'Close');
 
+    // A tool without native code is named like any other.
+    await available('plain-tool').getByRole('button', { name: `Install Plain tool from ${SOURCE}` }).click();
+    dialog = await dialogOf(page, 'Install Plain tool?');
+    await press(dialog, 'Install');
+    await dialog.locator('.catalog-outcome').waitFor({ timeout: 8000 });
+    check((await dialog.locator('.catalog-outcome').textContent()).includes('Plain tool plain-tool — '), 'tool backends: the outcome of a tool without native code lacks its name');
+    await press(dialog, 'Close');
+
     await available('ready').getByRole('button', { name: `Update Beatmap downloader from ${SOURCE}` }).click();
     dialog = await dialogOf(page, 'Update Beatmap downloader?');
     const changes = await dialog.textContent();
