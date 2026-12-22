@@ -275,6 +275,44 @@ fn catalog_context_checks_cross_source_namespaces_and_officialness() {
     assert!(official.validate_context(&context, &[]).is_err());
     assert!(official.validate_context(&context, &["vosu.extra"]).is_ok());
 }
+#[test]
+fn an_unknown_provider_never_loosens_the_namespace_rules() {
+    let app = semver::Version::parse("2.1.0").unwrap();
+    let context = ValidationContext {
+        application_version: &app,
+        source: "catalog",
+        official: false,
+        registrations: &[],
+        namespace_revisions: &[],
+    };
+    let check = |list: &str, id: &str| {
+        let mut entry = web();
+        entry[list] = json!([{"id": id, "version": "^1"}]);
+        parse(&document("tools", vec![entry]))
+            .unwrap()
+            .validate_context(&context, &[])
+            .map_err(|error| (error.rule, error.pointer))
+    };
+    for list in ["requires", "optional"] {
+        assert_eq!(check(list, "action:vosu.absent.run"), Ok(()));
+        // The core namespaces are always known, and have no actions.
+        assert_eq!(
+            check(list, "action:vosu.play.run"),
+            Err((
+                "manifest.capability-owner".into(),
+                format!("/tools/0/{list}/0/id")
+            ))
+        );
+    }
+    let mut entry = plugin();
+    entry["provides"] = json!([{"id": "field:vosu.absent.value", "version": "1.0.0"}]);
+    let error = parse(&document("plugins", vec![entry]))
+        .unwrap()
+        .validate_context(&context, &[])
+        .unwrap_err();
+    assert_eq!(error.rule, "manifest.unknown-namespace");
+    assert_eq!(error.pointer, "/plugins/0/provides/0/id");
+}
 
 fn manifest() -> PackageManifest {
     PackageManifest::parse("manifest_version=1\nkind='plugin'\nid='acme.game'\nname='Plugin'\nversion='9.0.0'\nhost='>=2.0.0, <3.0.0'\nabi_version=1\nruntime='process'\n[[provides]]\nid='field:acme.game'\nversion='1.2.0'\nschema='schema.json'\n").unwrap()

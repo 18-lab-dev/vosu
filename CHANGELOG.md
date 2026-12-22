@@ -24,6 +24,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
   native code may do and what an update changes. The entry shows a problem only
   when there is one, with the one action that helps. When a version from
   another source would take over a tool's stored data, vosu asks first.
+- One package that names a plugin nobody offers no longer hides its whole
+  catalog. If the plugin is optional the package installs without it; if it is
+  required, only that package can't be installed, and its review says why.
 - **Tools** lists the data and settings that removed tools left behind.
 - **Replace with local build…** on a tool asks once: it approves exactly that
   build and says which stored data it takes over. **Use the catalog version…**

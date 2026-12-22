@@ -250,17 +250,20 @@ fn backend_requirements_resolve_against_the_same_registrations() {
         registrations: &registrations,
         namespace_revisions: &[],
     };
-    let check = |id: &str| {
+    let check = |list: &str, id: &str| {
         PackageManifest::parse(&backend(&format!(
-            "[[backend.optional]]\nid='action:{id}'\nversion='^1'\n"
+            "[[backend.{list}]]\nid='action:{id}'\nversion='^1'\n"
         )))
         .unwrap()
         .validate_context(&context)
     };
-    assert_eq!(check("acme.library.list").unwrap(), HostSupport::Supported);
-    let error = check("acme.missing.list").unwrap_err();
+    let supported = |list, id| assert_eq!(check(list, id).unwrap(), HostSupport::Supported);
+    supported("requires", "acme.library.list");
+    supported("optional", "acme.library.list");
+    supported("optional", "acme.missing.list");
+    let error = check("requires", "acme.missing.list").unwrap_err();
     assert_eq!(error.rule, "manifest.unknown-namespace");
-    assert_eq!(error.pointer, "/backend/optional/0/id");
+    assert_eq!(error.pointer, "/backend/requires/0/id");
 }
 
 #[test]

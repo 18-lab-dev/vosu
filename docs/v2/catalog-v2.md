@@ -159,6 +159,30 @@ same rule applies to `resource:` and `action:` ids, though in practice those
 are published one capability per concrete kind/action rather than as a
 covering namespace.
 
+### Unknown providers
+
+A capability may name a plugin that vosu knows from nowhere: not bundled, not
+installed and in no enabled catalog. That never invalidates a catalog, and it
+concerns only the entry that names it:
+
+- **`optional`:** the capability is unavailable. The package installs and runs
+  without it, and its dependencies list the capability as missing. When a
+  plugin that provides it appears later, the ordinary rules apply.
+- **`requires`:** only that entry can't be installed. Its plan has no `adds` and
+  names the missing capability in `errors`, for example `my-tool needs
+  action:vosu.example.run ^1, and no enabled catalog source provides it`. A
+  local package like that is `blocked` until the plugin is there.
+
+The same holds for the two lists of a tool's `[backend]`. Everything else stays
+an error for the whole catalog: a `provides` entry in an unknown namespace, a
+wrong path in a known one, and a `vosu.` plugin id from a source that isn't
+official. Naming an unknown `vosu.` plugin therefore gives nobody a claim to
+its id.
+
+The package checker follows the same rule for `optional`. For `requires` it
+still needs the provider in its registry context, so a publisher notices a
+missing or misspelled one.
+
 ### Namespace and kind parsing
 
 Plugin ids are 2–4 dotted segments, so a `field:`/`action:`/`resource:` id's

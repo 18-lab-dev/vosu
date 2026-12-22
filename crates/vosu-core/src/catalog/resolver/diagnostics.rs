@@ -20,7 +20,7 @@ pub enum Failure {
     Size(String),
     #[error("untrusted in-process runtime: {0}")]
     Runtime(String),
-    #[error("missing provider: {0:?}")]
+    #[error("{} needs {} {}, and no enabled catalog source provides it", .0.consumer, .0.capability, .0.range)]
     Missing(RequirementSite),
     #[error("conflicting requirements: {0:?}")]
     Conflict(Vec<RequirementSite>),

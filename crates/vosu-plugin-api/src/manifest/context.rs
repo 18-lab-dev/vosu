@@ -127,9 +127,22 @@ impl PackageManifest {
     }
 
     /// Context validation never silently asserts host compatibility or schema-byte verification.
+    ///
+    /// An `optional` capability of a namespace nobody registered is merely
+    /// unavailable; a required or provided one is an error.
     pub fn validate_context(
         &self,
         context: &ValidationContext<'_>,
+    ) -> Result<HostSupport, ValidationError> {
+        self.validate_in(context, false)
+    }
+
+    /// `listed`: a catalog may also list a package whose required provider
+    /// nobody registered. The resolver then refuses only that package.
+    pub(crate) fn validate_in(
+        &self,
+        context: &ValidationContext<'_>,
+        listed: bool,
     ) -> Result<HostSupport, ValidationError> {
         self.validate()?;
         let fields = self.fields();
@@ -139,19 +152,19 @@ impl PackageManifest {
         }
         validate_replacements(self, context)?;
         let mut lists = vec![
-            ("provides", fields.provides),
-            ("requires", fields.requires),
-            ("optional", fields.optional),
+            ("provides", fields.provides, false),
+            ("requires", fields.requires, listed),
+            ("optional", fields.optional, true),
         ];
         if let Self::Tool(super::ToolManifest {
             backend: Some(backend),
             ..
         }) = self
         {
-            lists.push(("backend/requires", &backend.requires));
-            lists.push(("backend/optional", &backend.optional));
+            lists.push(("backend/requires", &backend.requires, listed));
+            lists.push(("backend/optional", &backend.optional, true));
         }
-        for (list, caps) in lists {
+        for (list, caps, may_be_unknown) in lists {
             for (i, cap) in caps.iter().enumerate() {
                 let pointer = format!("/{list}/{i}");
                 let parsed = parse_capability(&cap.id).map_err(|_| {
@@ -166,9 +179,15 @@ impl PackageManifest {
                     | CapabilityId::Resource(s)
                     | CapabilityId::Action(s) => s,
                 };
-                let (namespace, rest) = index.resolve(suffix).ok_or_else(|| {
-                    ValidationError::new("manifest.unknown-namespace", format!("{pointer}/id"))
-                })?;
+                let Some((namespace, rest)) = index.resolve(suffix) else {
+                    if may_be_unknown {
+                        continue;
+                    }
+                    return Err(ValidationError::new(
+                        "manifest.unknown-namespace",
+                        format!("{pointer}/id"),
+                    ));
+                };
                 if CORE_NAMESPACES.contains(&namespace) && !matches!(parsed, CapabilityId::Field(_))
                 {
                     return Err(ValidationError::new(

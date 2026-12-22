@@ -123,9 +123,9 @@ not a capability provider: it takes no part in dependency resolution, `used_by`
 or the registrations that packages are validated against. It has no namespace,
 so a `PUBLISH_FIELD` is `permission_denied`.
 
-**A missing optional provider never blocks a backend.** The host drops an
-`optional` entry whose plugin is not installed before it validates the package,
-in the backend's list as it already does in the page's.
+**A missing optional provider never blocks a backend.** An `optional` entry
+whose plugin is unknown is only unavailable, in the backend's list as in the
+page's. See [Unknown providers](catalog-v2.md#unknown-providers).
 
 When a backend calls a plugin's action, the callee sees the ABI caller
 `{"kind": "plugin", "id": "tool.<tool id>"}`. That is the existing wire value

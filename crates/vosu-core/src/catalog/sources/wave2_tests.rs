@@ -421,6 +421,87 @@ fn snapshot_keeps_unsupported_candidates_but_redacts_invalid_documents() {
     assert_eq!(SourceFailure::InvalidCatalog.to_string(), "invalid catalog");
 }
 
+/// A provider that no source knows leaves the catalog readable: an optional
+/// one is unavailable, a required one keeps only its own tool from installing.
+#[test]
+fn an_unknown_provider_concerns_only_the_entry_that_needs_it() {
+    use crate::catalog::resolver::{BuiltinProviders, Candidate, Request, Snapshot, resolve};
+    let root = tempfile::tempdir().unwrap();
+    let store = SourceStore::open(root.path(), Arc::new(Lifecycle)).unwrap();
+    store
+        .replace(&[input("a/b", true), input("c/d", true)])
+        .unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&catalog("1.0.0")).unwrap();
+    let absent = serde_json::json!([{"id": "action:vosu.absent.run", "version": "^1"}]);
+    for list in ["optional", "requires"] {
+        let mut tool = value["tools"][0].clone();
+        tool["id"] = list.into();
+        tool[list] = absent.clone();
+        value["tools"].as_array_mut().unwrap().push(tool);
+    }
+    let text = value.to_string();
+    // Nobody but an official source may be that provider.
+    let mut claim = value["tools"][0].clone();
+    claim["id"] = "vosu.absent".into();
+    claim["runtime"] = "process".into();
+    claim["packages"] = serde_json::json!({"x86_64-unknown-linux-gnu": claim["packages"]["any"]});
+    value["plugins"] = serde_json::json!([claim]);
+    let claimed = value.to_string();
+    vosu_plugin_api::catalog::Catalog::parse(&claimed).unwrap();
+    let snapshot = complete(
+        &store,
+        store.begin_fetch().unwrap(),
+        [("a/b", text), ("c/d", claimed)]
+            .map(|(source, text)| FetchedCatalog {
+                source: id(source),
+                result: Ok(text.into_bytes()),
+            })
+            .into(),
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot.sources()[1].catalog().unwrap_err(),
+        SourceFailure::InvalidCatalog
+    );
+    let candidates: Vec<_> = snapshot
+        .candidates()
+        .map(|candidate| Candidate {
+            kind: candidate.kind,
+            entry: candidate.entry,
+            source: &candidate.source.identity,
+            source_order: candidate.source.order,
+            catalog_order: candidate.catalog_index,
+            trusted: false,
+        })
+        .collect();
+    assert_eq!(candidates.len(), 3);
+    let errors = |id| {
+        let resolution = resolve(
+            &Snapshot {
+                candidates: &candidates,
+                installed: &[],
+                builtins: &BuiltinProviders::default(),
+                application: &semver::Version::new(2, 0, 0),
+                target: "x86_64-unknown-linux-gnu",
+                max_package_bytes: 1024,
+            },
+            &[Request {
+                kind: vosu_plugin_api::manifest::PackageKind::Tool,
+                id,
+                source: &candidates[0].source,
+            }],
+        );
+        let errors = resolution.errors.iter().map(ToString::to_string);
+        errors.collect::<Vec<_>>()
+    };
+    assert!(errors("test-tool").is_empty());
+    assert!(errors("optional").is_empty());
+    assert_eq!(
+        errors("requires"),
+        ["requires needs action:vosu.absent.run ^1, and no enabled catalog source provides it"]
+    );
+}
+
 #[test]
 fn snapshot_lists_newer_host_entries_only_while_their_catalog_is_valid() {
     let root = tempfile::tempdir().unwrap();

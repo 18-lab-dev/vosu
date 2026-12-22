@@ -3,8 +3,8 @@ use std::sync::{Arc, atomic::Ordering};
 
 use crate::actions::private::in_private_namespace;
 use vosu_plugin_api::manifest::{
-    Capability, HostSupport, NamespaceIndex, NamespaceRevision, PackageKind, PackageManifest,
-    Registration, SchemaProvenance, ValidationContext, ValidationError,
+    HostSupport, NamespaceIndex, NamespaceRevision, PackageKind, PackageManifest, Registration,
+    SchemaProvenance, ValidationContext, ValidationError,
 };
 
 #[derive(Clone, Debug)]
@@ -131,11 +131,6 @@ impl ValidationSnapshot {
                 })
             }))
             .collect();
-        package.validate()?;
-        let mut index = NamespaceIndex::new(&registrations)?;
-        if package.kind() == PackageKind::Plugin {
-            index.insert(package.fields().id, official)?;
-        }
         let context = ValidationContext {
             application_version,
             source,
@@ -143,88 +138,8 @@ impl ValidationSnapshot {
             registrations: &registrations,
             namespace_revisions: &revisions,
         };
-        let backend_optional = match package {
-            PackageManifest::Tool(tool) => tool.backend.as_ref().map(|backend| &backend.optional),
-            _ => None,
-        };
-        if !package
-            .fields()
-            .optional
-            .iter()
-            .chain(backend_optional.into_iter().flatten())
-            .any(|capability| is_absent_non_core_optional(capability, &index))
-        {
-            return package.validate_context(&context);
-        }
-        let mut filtered = package.clone();
-        let mut kept = Vec::new();
-        for (pointer, optional) in optional_lists(&mut filtered) {
-            let mut indices = Vec::with_capacity(optional.len());
-            let mut position = 0;
-            optional.retain(|capability| {
-                let present = !is_absent_non_core_optional(capability, &index);
-                if present {
-                    indices.push(position);
-                }
-                position += 1;
-                present
-            });
-            kept.push((pointer, indices));
-        }
-        filtered
-            .validate_context(&context)
-            .map_err(|error| remap_optional_pointer(error, &kept))
+        package.validate_context(&context)
     }
-}
-
-fn is_absent_non_core_optional(cap: &Capability, index: &NamespaceIndex<'_>) -> bool {
-    let Some((prefix, suffix)) = cap.id.split_once(':') else {
-        return false;
-    };
-    let suffix = match (prefix, suffix) {
-        ("game", _) => return false,
-        ("resource", "chart.file" | "chart.audio" | "chart.background" | "chart.set" | "skin") => {
-            return false;
-        }
-        ("field" | "resource" | "action", s) => s,
-        _ => return false,
-    };
-    // `NamespaceIndex` includes all `CORE_NAMESPACES` plus every registered
-    // provider (and the plugin's own id). Only an optional capability whose
-    // non-core provider is not currently registered resolves to `None`.
-    index.resolve(suffix).is_none()
-}
-
-/// Every `optional` list of a package with its pointer prefix: a tool's page
-/// and its backend each have one.
-fn optional_lists(
-    package: &mut PackageManifest,
-) -> impl Iterator<Item = (&'static str, &mut Vec<Capability>)> {
-    let (own, backend) = match package {
-        PackageManifest::Plugin(plugin) => (&mut plugin.optional, None),
-        PackageManifest::Tool(tool) => (&mut tool.shared.optional, tool.backend.as_mut()),
-        PackageManifest::Overlay(overlay) => (&mut overlay.shared.optional, None),
-    };
-    std::iter::once(("/optional/", own))
-        .chain(backend.map(|backend| ("/backend/optional/", &mut backend.optional)))
-}
-
-/// Restores the manifest's own index in an error about a filtered list.
-fn remap_optional_pointer(
-    mut error: ValidationError,
-    kept: &[(&'static str, Vec<usize>)],
-) -> ValidationError {
-    for (prefix, indices) in kept {
-        if let Some(rest) = error.pointer.strip_prefix(prefix)
-            && let Some((filtered, tail)) = rest.split_once('/')
-            && let Ok(filtered) = filtered.parse::<usize>()
-            && let Some(original) = indices.get(filtered)
-        {
-            error.pointer = format!("{prefix}{original}/{tail}");
-            break;
-        }
-    }
-    error
 }
 
 impl super::PluginHost {
@@ -484,7 +399,6 @@ library = 'lib/libmeter.so'
         assert_eq!(error.rule, "manifest.unknown-namespace");
         assert_eq!(error.pointer, "/backend/requires/0/id");
 
-        // The pointer counts the entries of the manifest, not of the kept list.
         let core = "[[backend.optional]]\nid = 'action:vosu.play.illegal'\nversion = '^1.0.0'\n";
         let error = validate(&format!("{ABSENT}{core}")).unwrap_err();
         assert_eq!(error.rule, "manifest.capability-owner");

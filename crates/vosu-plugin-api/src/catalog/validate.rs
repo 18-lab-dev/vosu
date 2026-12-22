@@ -159,6 +159,7 @@ impl Catalog {
 
     /// Caller supplies the complete enabled-source/bundled/installed set and exact official IDs.
     /// This catalog is added atomically to that set, allowing sibling references but not collisions.
+    /// A provider nobody registered never fails the catalog: the resolver reports it for its entry.
     pub fn validate_context(
         &self,
         context: &ValidationContext<'_>,
@@ -189,7 +190,7 @@ impl Catalog {
                 };
                 entry
                     .package_view(kind)?
-                    .validate_context(&local)
+                    .validate_in(&local, true)
                     .map_err(|e| prefix(e, &format!("/{array}/{i}")))?;
             }
         }
