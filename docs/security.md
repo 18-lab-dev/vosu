@@ -71,11 +71,14 @@ See the [plugin ABI](v2/plugin-abi.md#7-execution-and-trust) and
 plugin-host policies, not the separately supervised vosulay runtime's policy.
 
 **Approval and restart.** Explicit process approval is available on the
-**Plugins** page (`/plugins`) or the reviewed catalog plan, never via CLI or
-noninteractive startup. It binds the ID, process runtime, SHA-256 of the
+**Plugins** page (`/plugins`), for a tool's backend on the **Tools** page
+(`/tools`), or in the reviewed catalog plan, never via CLI or noninteractive
+startup. It binds the ID, process runtime, SHA-256 of the
 exact manifest and target library, and provenance: a canonical development
 package directory, or catalog source, installed version and archive SHA-256.
-Development records live in `<config>/plugins/approvals.json`. Installed
+A backend's approval binds the digest of its whole folder instead of the
+manifest, and also trusts the tool's page as it was shown. Development records
+live in `<config>/plugins/approvals.json`. Installed
 records live only in `<data>/catalog/catalog-installed.json`, alongside
 the installed graph. These are channel-specific roots; neither record
 authorizes the other provenance. Trusted catalog packages that do not need

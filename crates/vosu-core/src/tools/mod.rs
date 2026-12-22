@@ -1,9 +1,10 @@
-//! Core's tool registry (A7.1/A7.2): discovery of web-only `kind = "tool"`
-//! packages, per-tool enabled/trust/settings state, legacy detection, launch
-//! codes, launch sessions and action authority, and the `ToolHostView` pushed
-//! to the bundled `vosu.toolhost`. Nothing here starts, proxies or reaches a
-//! tool process: 1.x `tool.toml` packages are listed as `needs-2.0-update`,
-//! never parsed, executed or served, and their files stay untouched for M8.
+//! Core's tool registry (A7.1/A7.2): discovery of `kind = "tool"` packages,
+//! per-tool enabled/trust/settings state, legacy detection, launch codes,
+//! launch sessions and action authority, and the `ToolHostView` pushed to the
+//! bundled `vosu.toolhost`. A tool's page is static files; its optional native
+//! backend (ADR 0029) runs in a plugin host process, see `backends`. 1.x
+//! `tool.toml` packages are listed as `needs-2.0-update`, never parsed,
+//! executed or served, and their files stay untouched for M8.
 pub mod action_authority;
 #[cfg(test)]
 #[path = "tests/action_authority.rs"]

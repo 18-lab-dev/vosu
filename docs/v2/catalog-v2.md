@@ -692,11 +692,10 @@ created (A7.3).
 **2026-12-21 ([ADR 0029](../decisions/0029-tool-backends.md)).** A tool may
 also carry a private native `[backend]`. [Tool backends](tool-backends.md) is
 the contract for that section, its catalog mirror and `backend_sha256`. The
-host refuses such packages until it can run them, so the web-only rules below
-describe every tool it accepts today.
+rest of this section is about the web part, which every tool has.
 
-Tools are web-only in the final 2.0 host
-([ADR 0019](../decisions/0019-plugin-runtime-and-trust.md)): the only additional
+A tool without a backend is web code only
+([ADR 0019](../decisions/0019-plugin-runtime-and-trust.md)): its only additional
 section is `[ui]`. There is no `[service]`, `[cli]`, `[api]`, or `[permissions]`
 in a v2 tool manifest. A3/MM/R9 permits the existing legacy `tool.toml` loader
 only during M3 through M7's replacement: prefer `manifest.toml` when present,
