@@ -865,3 +865,38 @@ async fn a_crash_while_undoing_a_local_build_keeps_the_catalog_version() {
         });
     }
 }
+
+/// The tool `meter` by another author, with only a page.
+fn write_page_only(folder: &std::path::Path) {
+    std::fs::create_dir_all(folder.join("web")).unwrap();
+    std::fs::write(folder.join("web/index.html"), "another author").unwrap();
+    std::fs::write(
+        folder.join("manifest.toml"),
+        "kind='tool'\nmanifest_version=1\nid='meter'\nname='Other'\nversion='3.0.0'\n\
+         host='>=2.0.0-alpha.3, <3.0.0'\n[ui]\nroot='web'\n",
+    )
+    .unwrap();
+}
+
+/// A new tool that does not start takes its trust and approval with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_first_import_leaves_no_trust_and_no_approval() {
+    bounded!(async {
+        let base = tempfile::tempdir().unwrap();
+        let rig = Rig::open(base.path(), Vec::new()).await;
+        rig.launcher
+            .set_behavior(LaunchBehavior::FailStartup(StartupStage::Create));
+        let error = rig.import(b"broken", true, false).await.unwrap_err();
+        assert!(error.contains("it was not installed"), "{error}");
+        let config = base.path().join("config");
+        let approvals = std::fs::read_to_string(config.join("plugins/approvals.json")).unwrap();
+        assert!(!approvals.contains("tool.meter"), "{approvals}");
+        let saved = std::fs::read_to_string(config.join("tools/state.json")).unwrap();
+        assert!(!saved.contains("meter"), "{saved}");
+        assert_eq!(rig.registry.backend_owners().owner("meter"), Ok(None));
+        write_page_only(&tool_folder(base.path()));
+        rig.settle().await;
+        assert_eq!(rig.view().await["status"], "untrusted");
+        rig.close().await;
+    });
+}

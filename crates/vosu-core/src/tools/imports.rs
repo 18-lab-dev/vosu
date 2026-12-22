@@ -9,9 +9,11 @@ use vosu_plugin_api::manifest::{ToolManifest, files, settings::MAX_SETTINGS_SCHE
 use super::{PackageKind, ToolRegistry, catalog, settings};
 use crate::plugin::approval::RevokedApprovals;
 
-/// What an import took from the package it replaced.
+/// What was saved about a tool id and its folder before an import: `None` for
+/// an id nothing was saved about.
 pub(crate) struct ClearedImport {
-    trust: Vec<(String, super::Saved)>,
+    trust: Vec<(String, Option<super::Saved>)>,
+    folder: PathBuf,
     approvals: RevokedApprovals,
 }
 
@@ -146,6 +148,7 @@ impl ToolRegistry {
             .collect();
         let mut cleared = ClearedImport {
             trust: self.clear_saved_trust(id, &previous)?,
+            folder: destination.to_owned(),
             approvals: RevokedApprovals::default(),
         };
         match self.revoke_local_approvals(destination) {
@@ -164,13 +167,24 @@ impl ToolRegistry {
         Ok(cleared)
     }
 
-    /// Gives a package that came back what [`Self::prepare_import`] took.
+    /// Makes trust and approvals exactly what they were before
+    /// [`Self::prepare_import`], also where there were none.
     pub(crate) fn restore_import(&self, cleared: ClearedImport) -> io::Result<()> {
         super::replaces::edit_saved(&self.config, Some(self), |saved| {
-            let changed = !cleared.trust.is_empty();
-            saved.extend(cleared.trust);
+            let mut changed = false;
+            for (id, state) in cleared.trust {
+                if saved.get(&id) != state.as_ref() {
+                    changed = true;
+                    match state {
+                        Some(state) => saved.insert(id, state),
+                        None => saved.remove(&id),
+                    };
+                }
+            }
             Ok(changed)
         })?;
+        // The import may have approved its own backend.
+        self.revoke_local_approvals(&cleared.folder)?;
         self.restore_local_approvals(cleared.approvals)
     }
 
@@ -178,26 +192,28 @@ impl ToolRegistry {
         &self,
         id: &str,
         previous: &[(bool, Arc<super::Entry>)],
-    ) -> io::Result<Vec<(String, super::Saved)>> {
-        let mut cleared = Vec::new();
+    ) -> io::Result<Vec<(String, Option<super::Saved>)>> {
+        let mut before = Vec::new();
         super::replaces::edit_saved(&self.config, Some(self), |saved| {
             let displaced = previous
                 .iter()
                 .filter(|(primary, entry)| *primary && entry.id != id)
                 .map(|(_, entry)| entry.id.as_str());
+            let mut changed = false;
             for id in std::iter::once(id).chain(displaced) {
+                before.push((id.to_owned(), saved.get(id).cloned()));
                 if let Some(state) = saved.get_mut(id)
                     && (state.trusted || state.official || state.catalog_source.is_some())
                 {
-                    cleared.push((id.to_owned(), state.clone()));
+                    changed = true;
                     state.trusted = false;
                     state.official = false;
                     state.catalog_source = None;
                 }
             }
-            Ok(!cleared.is_empty())
+            Ok(changed)
         })?;
-        Ok(cleared)
+        Ok(before)
     }
 
     pub(crate) fn validate_import(root: &Path, tool: &ToolManifest) -> Result<(), String> {
