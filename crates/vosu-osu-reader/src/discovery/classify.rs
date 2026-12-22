@@ -11,19 +11,8 @@ use vosu_plugin_api::memory::ProcessBitness;
 
 use super::StartupArgs;
 
-/// Linux candidate pre-filter: a process whose kernel `comm` contains
-/// `osu!` or `osulazer.exe`, matching 1.x's broad name rule
-/// (`src/instance/discovery.rs:45-48`).
-#[must_use]
-pub fn is_linux_candidate_name(name: &OsStr) -> bool {
-    let name = name.to_string_lossy();
-    name.contains("osu!") || name.contains("osulazer.exe")
-}
-
-/// Linux named (stable) pass: a candidate whose `comm` contains
-/// `osu!.exe` or `osulazer.exe` is stable even when the broad `osu!`
-/// lazer fallback would otherwise apply (1.x quirk,
-/// `src/instance/discovery.rs:82`).
+/// Linux names Wine gives a stable client: a `comm` containing `osu!.exe`
+/// or `osulazer.exe` (1.x quirk, `src/instance/discovery.rs:82`).
 #[must_use]
 pub fn is_linux_named_name(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
@@ -125,7 +114,6 @@ mod tests {
         assert!(is_linux_named_name(OsStr::new("osulazer.exe")));
         assert!(is_linux_named_name(OsStr::new("wine-osu!.exe")));
         assert!(!is_linux_named_name(OsStr::new("osu!")));
-        assert!(is_linux_candidate_name(OsStr::new("osu!")));
     }
 
     #[test]

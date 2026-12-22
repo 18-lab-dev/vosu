@@ -136,7 +136,7 @@ async fn bundled_registry_refuses_extra_duplicate_unexpected_and_invalid_entries
     .unwrap();
 }
 
-struct Source(Arc<AtomicBool>);
+struct Source(Arc<AtomicBool>, std::path::PathBuf);
 impl Drop for Source {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
@@ -147,7 +147,7 @@ impl ProcessSource for Source {
         Ok(vec![ProcessRecord {
             pid: 0x7c30_0001,
             name: "osu!.exe".into(),
-            path: "/missing/c3/osu!.exe".into(),
+            path: self.1.to_string_lossy().into_owned(),
             command_line: "osu!.exe".into(),
             argv: Some(vec!["osu!.exe".into()]),
             bitness: vosu_plugin_api::Bitness::X86,
@@ -166,7 +166,14 @@ async fn bundled_osu_discovery_and_real_runtime_shutdown_are_joined() {
         let mut owner = TestDaemon::new(root.path(), &BUNDLE).await;
         let stopped = Arc::new(AtomicBool::new(false));
         owner.load_all(true).unwrap();
-        owner.install_discovery(Arc::new(Source(stopped.clone())));
+        // Wine's loader proves a stable client on Linux, its files on Windows.
+        std::fs::write(root.path().join("bass.dll"), "").unwrap();
+        let client = root.path().join(if cfg!(windows) {
+            "osu!.exe"
+        } else {
+            "wine-preloader"
+        });
+        owner.install_discovery(Arc::new(Source(stopped.clone(), client)));
         loop {
             if !owner.plugins().diagnostic_sessions().is_empty() {
                 break;

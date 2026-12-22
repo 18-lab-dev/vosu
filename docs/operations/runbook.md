@@ -74,7 +74,7 @@ The dashboard’s installed cards persist pin state in browser local storage, ke
 
 ## Platform access
 
-Linux stable uses Wine process discovery and native reads; lazer requires an exposed `osu!.deps.json` layout. `VOSU_OSU_PATH` can override path discovery. If ptrace policy blocks same-user reads, use the distribution-appropriate configuration or narrowly grant `cap_sys_ptrace`; do not run the dashboard as root. Windows requires supported native process combinations and MSVC-built releases.
+Linux stable uses Wine process discovery and native reads; lazer requires an exposed `osu!.deps.json` layout. A process that is only named like osu! is [not treated as a client](../architecture/overview.md#which-processes-count-as-osu); the log has one line saying what was missing. `VOSU_OSU_PATH` can override path discovery. If ptrace policy blocks same-user reads, use the distribution-appropriate configuration or narrowly grant `cap_sys_ptrace`; do not run the dashboard as root. Windows requires supported native process combinations and MSVC-built releases.
 
 Offset resolution is automatic per discovered process: a valid versioned
 `<version>.json` cache entry wins, then matching embedded offsets, then local

@@ -2,7 +2,8 @@
 //! variant, and root resolution (R19). Reuses F8's
 //! `vosu_osu_reader::discovery` classification predicates and startup argument
 //! parser. Debug clients are declined; tournament managers are stable priority
-//! sessions. Only settle timing and facts/root plumbing are owned here.
+//! sessions. A name match is only a candidate: [`crate::confirm`] looks for the
+//! client's files when the attach facts alone don't prove a real client.
 //!
 //! [`decide`] is a pure function of [`AttachFacts`] so every row of §7 this
 //! unit owns (1, 4, 5, 6) is testable on either host OS: `platform` is a
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 use vosu_osu_model::enums::ClientType;
 use vosu_osu_model::launch::InstanceSettings;
 use vosu_osu_reader::discovery::{
-    StartupArgs, instance_settings, is_linux_candidate_name, is_linux_named_name, windows_client,
+    StartupArgs, instance_settings, is_linux_named_name, windows_client,
 };
 use vosu_plugin_api::memory::ProcessBitness;
 use vosu_plugin_api::{Bitness, SessionAttached};
@@ -35,8 +36,7 @@ pub enum Platform {
 /// `executable_root` (R19). `name`/`path`/`args` are themselves `Option`:
 /// absent means the host did not send that fact (a pre-amendment host, or
 /// Windows never sending `argv`), never an empty value standing in for it.
-/// [`decide`] identifies conservatively rather than declining when a fact a
-/// decision would consult is missing — see its doc comment.
+/// [`decide`] never declines on a missing fact — see its doc comment.
 #[derive(Debug, Clone)]
 pub struct AttachFacts {
     pub pid: u32,
@@ -51,6 +51,8 @@ pub struct AttachFacts {
     /// (`StartupArgs::parse_command_line`). `None` only when the host sent
     /// neither field.
     pub args: Option<StartupArgs>,
+    /// Whether the facts show a Windows program under Wine (Linux only).
+    pub wine: bool,
     /// The osu! data root (R19): Linux `resolve_osu_path(pid)` falling back
     /// to `path`'s parent; Windows `VOSU_OSU_PATH` or `command_line`'s
     /// `argv[0]` parent. Empty when neither `path` nor `command_line` was
@@ -87,6 +89,8 @@ impl AttachFacts {
             message.command_line.as_deref(),
         );
         let executable_root = parent_or_default(path.as_deref());
+        let argv0 = message.argv.as_ref().and_then(|argv| argv.first());
+        let wine = runs_under_wine(path.as_deref(), argv0.map(String::as_str));
         Self {
             pid: message.pid,
             generation: message.generation,
@@ -95,6 +99,7 @@ impl AttachFacts {
             name: message.name.clone(),
             path,
             args,
+            wine,
             root,
             executable_root,
         }
@@ -122,20 +127,7 @@ pub(crate) fn to_process_bitness(bitness: Bitness) -> ProcessBitness {
     }
 }
 
-/// The resolved facts a Linux fallback candidate carries into its settle
-/// timer, so `TIMER_FIRED` need not re-derive them from `AttachFacts`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PendingIdentify {
-    pub settings: InstanceSettings,
-    pub root: PathBuf,
-    pub executable_root: PathBuf,
-    pub pid: u32,
-    pub generation: u64,
-    /// Carried through to `resolve_settled`'s `Identified` (P4's
-    /// `OsuSession::process` needs the target's pointer width).
-    pub bitness: Bitness,
-}
-
+/// What a session needs once its process counts as a real client.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Identified {
     pub client: ClientType,
@@ -147,25 +139,17 @@ pub struct Identified {
     /// Carried through to P4's `OsuSession::process`
     /// (`ProcessHandle::with_scan_backend`'s pointer width).
     pub bitness: Bitness,
-    /// Whether this identification came from the Linux "named" rule
-    /// (`is_linux_named_name`: the name contains `osu!.exe`/
-    /// `osulazer.exe`). Only a named identification counts as a sibling
-    /// for a later fallback's settle check (R3; P2 review #2) — not a
-    /// settled fallback that itself resolved to stable because a sibling
-    /// was already present, a Windows client (chosen by bitness, not
-    /// name), or a Linux attach with no name fact at all.
-    pub named: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttachDecision {
     /// A truthy debug-client-id: `SESSION_DECLINE`, nothing else.
     Decline,
+    /// The attach facts alone already prove a real client.
     Identify(Identified),
-    /// A Linux fallback candidate (`osu!`, but neither `osu!.exe` nor
-    /// `osulazer.exe`): the variant is undecided until `TIMER_FIRED`
-    /// (DF/R3) re-checks `named_sibling_attached`.
-    Settle(PendingIdentify),
+    /// Only the name matched so far: [`crate::confirm`] must find the
+    /// client's own files before this may become a session.
+    Confirm(Identified),
 }
 
 fn default_settings() -> InstanceSettings {
@@ -176,85 +160,70 @@ fn default_settings() -> InstanceSettings {
     }
 }
 
-/// Classifies one attach (plan §7 rows 1, 4, 5, 6). `named_sibling_attached`
-/// is only consulted for a Linux fallback candidate: `true` means a named
-/// (`osu!.exe`/`osulazer.exe`) sibling is already attached, so the fallback
-/// resolves to stable immediately instead of waiting; `false` defers to
-/// `TIMER_FIRED` (`AttachDecision::Settle`).
+/// Whether this process is a Windows program running under Wine: the
+/// executable is a Wine loader (`wine-preloader`, `wine64-preloader`,
+/// `wine`, also Proton's), or Wine rewrote `argv[0]` to a drive path, which
+/// covers loaders started through an emulator. A native program that is
+/// merely called `osu!.exe` has neither.
+fn runs_under_wine(path: Option<&Path>, argv0: Option<&str>) -> bool {
+    path.and_then(Path::file_name).is_some_and(|name| {
+        name.to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("wine")
+    }) || argv0.is_some_and(|argv0| {
+        matches!(argv0.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+    })
+}
+
+/// Classifies one attach (plan §7 rows 1, 4, 5, 6). The matcher only looked
+/// at the process name, which any program can carry, so a name alone is
+/// never enough to identify a session.
 ///
-/// Conservative identification on missing facts (never declines on them):
-/// `args` absent skips the debug-client check: a decline needs positive
-/// evidence of a truthy `debug-client-id`, not "we can't tell", and yields
+/// Missing `args` never decline: a decline needs positive evidence of a
+/// truthy `debug-client-id`, not "we can't tell", and yields
 /// `InstanceSettings::default`-shaped settings (R10/owner note: an older
-/// host simply cannot express spectator/devserver flags). `name` absent on
-/// Linux (no `comm` fact) cannot be told apart from a lone `osu!` fallback
-/// or a named stable client, so it identifies as stable immediately rather
-/// than settling forever on a sibling signal it has no way to observe.
+/// host simply cannot express spectator/devserver flags).
 #[must_use]
-pub fn decide(
-    facts: &AttachFacts,
-    platform: Platform,
-    named_sibling_attached: bool,
-) -> AttachDecision {
+pub fn decide(facts: &AttachFacts, platform: Platform) -> AttachDecision {
     if facts.args.as_ref().is_some_and(|args| {
         args.get("debug-client-id")
             .is_some_and(|value| value.is_truthy())
     }) {
         return AttachDecision::Decline;
     }
-    let settings = facts
-        .args
-        .as_ref()
-        .map_or_else(default_settings, instance_settings);
-    if facts
-        .args
-        .as_ref()
-        .is_some_and(|args| args.get("tournament").is_some())
-    {
-        return AttachDecision::Identify(Identified {
-            client: ClientType::Stable,
-            settings,
-            root: facts.root.clone(),
-            executable_root: facts.executable_root.clone(),
-            pid: facts.pid,
-            generation: facts.generation,
-            bitness: facts.bitness,
-            named: false,
-        });
-    }
-    let (client, named) = match platform {
-        Platform::Windows => (windows_client(to_process_bitness(facts.bitness)), false),
-        Platform::Linux => match facts.name_os() {
-            Some(name) if is_linux_named_name(&name) => (ClientType::Stable, true),
-            Some(name) if is_linux_candidate_name(&name) => {
-                if named_sibling_attached {
-                    (ClientType::Stable, false)
-                } else {
-                    return AttachDecision::Settle(PendingIdentify {
-                        settings,
-                        root: facts.root.clone(),
-                        executable_root: facts.executable_root.clone(),
-                        pid: facts.pid,
-                        generation: facts.generation,
-                        bitness: facts.bitness,
-                    });
-                }
-            }
-            // No `name` fact at all (pre-amendment host): conservative
-            // identify, not an endless settle (see doc comment above).
-            _ => (ClientType::Stable, false),
-        },
-    };
-    AttachDecision::Identify(Identified {
+    let identified = |client| Identified {
         client,
-        settings,
+        settings: facts
+            .args
+            .as_ref()
+            .map_or_else(default_settings, instance_settings),
         root: facts.root.clone(),
         executable_root: facts.executable_root.clone(),
         pid: facts.pid,
         generation: facts.generation,
         bitness: facts.bitness,
-        named,
-    })
+    };
+    let tournament = facts
+        .args
+        .as_ref()
+        .is_some_and(|args| args.get("tournament").is_some());
+    let name = facts.name_os();
+    let named = name.as_deref().is_some_and(is_linux_named_name);
+    match platform {
+        Platform::Linux if facts.wine && (named || tournament || name.is_none()) => {
+            AttachDecision::Identify(identified(ClientType::Stable))
+        }
+        // The tournament manager is always the stable priority session.
+        // `osu!.exe` outside a recognizable Wine may be one an emulator
+        // hosts; the client's own folder has to show it.
+        _ if tournament || (platform == Platform::Linux && named) => {
+            AttachDecision::Confirm(identified(ClientType::Stable))
+        }
+        Platform::Linux => AttachDecision::Confirm(identified(ClientType::Lazer)),
+        Platform::Windows => AttachDecision::Confirm(identified(windows_client(
+            to_process_bitness(facts.bitness),
+        ))),
+    }
 }
 
 /// R19: Linux `resolve_osu_path(pid)` (a real `/proc` read, so gated to the
@@ -325,13 +294,10 @@ mod tests {
             name: name.map(str::to_owned),
             path: None,
             args,
+            wine: false,
             root: PathBuf::from("/osu"),
             executable_root: PathBuf::from("/osu"),
         }
-    }
-
-    fn no_args() -> Option<StartupArgs> {
-        None
     }
 
     fn args(flags: &[&str]) -> Option<StartupArgs> {
@@ -340,102 +306,130 @@ mod tests {
         ))
     }
 
-    /// §7 row 1: `windows_names_and_bitness_classify_and_btree_orders` —
-    /// this unit's share is "variants lazer/stable by bitness" (matcher
-    /// acceptance and PID ordering are P7/host concerns).
-    #[test]
-    fn windows_bitness_selects_the_variant() {
-        let lazer = facts(Some("OSULAZER.EXE"), Bitness::X64, no_args());
-        let AttachDecision::Identify(identified) = decide(&lazer, Platform::Windows, false) else {
-            panic!("expected Identify");
-        };
-        assert_eq!(identified.client, ClientType::Lazer);
-
-        let stable = facts(Some("osu!.exe"), Bitness::X86, no_args());
-        let AttachDecision::Identify(identified) = decide(&stable, Platform::Windows, false) else {
-            panic!("expected Identify");
-        };
-        assert_eq!(identified.client, ClientType::Stable);
-        // Windows identifications are never "named" (review #2): bitness
-        // decides the variant, not a name match.
-        assert!(!identified.named);
+    /// The client a candidate would become, still unconfirmed.
+    fn candidate(facts: &AttachFacts, platform: Platform) -> Identified {
+        match decide(facts, platform) {
+            AttachDecision::Confirm(identified) => identified,
+            other => panic!("expected Confirm, got {other:?}"),
+        }
     }
 
-    /// §7 row 4: `linux_named_first_pass_is_stable_and_fallback_is_lazer`.
+    /// §7 row 1: bitness picks the Windows variant; the name alone is
+    /// never proof of a real client.
     #[test]
-    fn linux_named_first_pass_is_stable_and_fallback_is_lazer() {
-        let named = facts(Some("wine-osu!.exe"), Bitness::X86, no_args());
-        let AttachDecision::Identify(identified) = decide(&named, Platform::Linux, false) else {
-            panic!("expected Identify");
-        };
-        assert_eq!(identified.client, ClientType::Stable);
-        assert!(identified.named);
-
-        let lone = facts(Some("osu!"), Bitness::X86, no_args());
+    fn windows_bitness_selects_the_variant_to_confirm() {
+        let lazer = facts(Some("OSULAZER.EXE"), Bitness::X64, None);
         assert_eq!(
-            decide(&lone, Platform::Linux, false),
-            AttachDecision::Settle(PendingIdentify {
-                settings: default_settings(),
-                root: PathBuf::from("/osu"),
-                executable_root: PathBuf::from("/osu"),
-                pid: 123,
-                generation: 1,
-                bitness: Bitness::X86,
-            })
+            candidate(&lazer, Platform::Windows).client,
+            ClientType::Lazer
         );
+        let stable = facts(Some("osu!.exe"), Bitness::X86, None);
+        assert_eq!(
+            candidate(&stable, Platform::Windows).client,
+            ClientType::Stable
+        );
+    }
 
-        // A named sibling already attached: no need to wait — but this
-        // resolution is a settled fallback, not a "named" identification
-        // (review #2): it must not itself count as a sibling later.
-        let AttachDecision::Identify(identified) = decide(&lone, Platform::Linux, true) else {
-            panic!("expected Identify");
-        };
-        assert_eq!(identified.client, ClientType::Stable);
-        assert!(!identified.named);
+    /// §7 row 4: a Wine-hosted `osu!.exe` is stable from its facts. The same
+    /// name on a native program proves nothing.
+    #[test]
+    fn linux_stable_needs_wine_and_every_other_process_is_only_a_candidate() {
+        for name in [Some("osu!.exe"), Some("wine-osu!.exe"), None] {
+            let mut attach = facts(name, Bitness::X86, None);
+            attach.wine = true;
+            assert!(
+                matches!(
+                    decide(&attach, Platform::Linux),
+                    AttachDecision::Identify(Identified {
+                        client: ClientType::Stable,
+                        ..
+                    })
+                ),
+                "{name:?}"
+            );
+        }
+        for (name, wine, client) in [
+            (Some("osu!"), false, ClientType::Lazer),
+            (Some("osu!.exe"), false, ClientType::Stable),
+            (None, false, ClientType::Lazer),
+            // Wine helpers such as the installer are not the game.
+            (Some("osu!install.exe"), true, ClientType::Lazer),
+        ] {
+            let mut attach = facts(name, Bitness::X64, None);
+            attach.wine = wine;
+            assert_eq!(
+                candidate(&attach, Platform::Linux).client,
+                client,
+                "{name:?} wine={wine}"
+            );
+        }
+    }
+
+    #[test]
+    fn wine_is_recognized_by_its_loader_or_a_drive_path() {
+        for path in [
+            "/usr/lib/wine/x86_64-unix/wine-preloader",
+            "/steam/Proton/files/bin/wine64-preloader",
+            "/opt/wine/bin/wine",
+        ] {
+            assert!(runs_under_wine(Some(Path::new(path)), None), "{path}");
+        }
+        // An emulator hosts the loader: only Wine's own argv shows it.
+        assert!(runs_under_wine(
+            Some(Path::new("/usr/bin/box64")),
+            Some(r"D:\osu!.exe")
+        ));
+        for (path, argv0) in [
+            ("/tmp/fake/osu!.exe", "osu!.exe"),
+            ("/home/user/wine/osu!.exe", "/home/user/wine/osu!.exe"),
+            ("/tmp/fake/osu!", ""),
+        ] {
+            assert!(
+                !runs_under_wine(Some(Path::new(path)), Some(argv0)),
+                "{path}"
+            );
+        }
+        assert!(!runs_under_wine(None, None));
     }
 
     /// §7 row 5: `command_filters_follow_presence_and_truthiness`.
     #[test]
     fn command_filters_decline_before_classification() {
-        let tournament = facts(Some("osu!.exe"), Bitness::X86, args(&["--tournament="]));
+        for flag in ["--debug-client-id=1", "--debug-client-id=x"] {
+            let attach = facts(Some("osu!.exe"), Bitness::X86, args(&[flag]));
+            assert_eq!(decide(&attach, Platform::Windows), AttachDecision::Decline);
+        }
+        // `0` and the literal `false` are not truthy, and absent arguments
+        // are not evidence of a debug client.
+        for arguments in [
+            args(&["--debug-client-id=0"]),
+            args(&["--debug-client-id=false"]),
+            None,
+        ] {
+            let attach = facts(Some("osu!.exe"), Bitness::X86, arguments);
+            candidate(&attach, Platform::Windows);
+        }
+    }
+
+    /// A tournament manager is stable on both platforms whatever its width.
+    #[test]
+    fn a_tournament_manager_is_stable() {
+        let mut attach = facts(Some("osu!.exe"), Bitness::X64, args(&["--tournament="]));
+        assert_eq!(
+            candidate(&attach, Platform::Windows).client,
+            ClientType::Stable
+        );
+        assert_eq!(
+            candidate(&attach, Platform::Linux).client,
+            ClientType::Stable
+        );
+        attach.wine = true;
         assert!(matches!(
-            decide(&tournament, Platform::Windows, false),
+            decide(&attach, Platform::Linux),
             AttachDecision::Identify(Identified {
                 client: ClientType::Stable,
                 ..
             })
-        ));
-
-        let truthy_debug = facts(
-            Some("osu!.exe"),
-            Bitness::X86,
-            args(&["--debug-client-id=1"]),
-        );
-        assert_eq!(
-            decide(&truthy_debug, Platform::Windows, false),
-            AttachDecision::Decline
-        );
-
-        let falsy_debug = facts(
-            Some("osu!.exe"),
-            Bitness::X86,
-            args(&["--debug-client-id=0"]),
-        );
-        assert!(matches!(
-            decide(&falsy_debug, Platform::Windows, false),
-            AttachDecision::Identify(_)
-        ));
-
-        // The literal string `"false"` (not just a falsy number) is also
-        // not truthy: `=false` never declines either (review #7 gap).
-        let falsy_debug_literal = facts(
-            Some("osu!.exe"),
-            Bitness::X86,
-            args(&["--debug-client-id=false"]),
-        );
-        assert!(matches!(
-            decide(&falsy_debug_literal, Platform::Windows, false),
-            AttachDecision::Identify(_)
         ));
     }
 
@@ -447,35 +441,13 @@ mod tests {
             Bitness::X86,
             args(&["--spectateclient=12", "--devserver=https://example.test"]),
         );
-        let AttachDecision::Identify(identified) = decide(&attach, Platform::Windows, false) else {
-            panic!("expected Identify (not declined)");
-        };
-        assert_eq!(identified.settings.tournament_ipc_id, Some(12.0));
-        assert!(identified.settings.tournament_spectator);
+        let settings = candidate(&attach, Platform::Windows).settings;
+        assert_eq!(settings.tournament_ipc_id, Some(12.0));
+        assert!(settings.tournament_spectator);
         assert_eq!(
-            identified.settings.devserver_endpoint.as_deref(),
+            settings.devserver_endpoint.as_deref(),
             Some(std::ffi::OsStr::new("https://example.test"))
         );
-    }
-
-    /// Missing `argv`/`command_line` never declines (brief: identify
-    /// conservatively on absent facts).
-    #[test]
-    fn missing_args_never_declines() {
-        let attach = facts(Some("osu!.exe"), Bitness::X86, no_args());
-        let decision = decide(&attach, Platform::Windows, false);
-        assert!(matches!(decision, AttachDecision::Identify(_)));
-    }
-
-    /// Missing `name` on Linux identifies immediately as stable rather than
-    /// settling on a sibling signal it cannot observe.
-    #[test]
-    fn missing_name_on_linux_identifies_conservatively() {
-        let attach = facts(None, Bitness::X86, no_args());
-        let AttachDecision::Identify(identified) = decide(&attach, Platform::Linux, false) else {
-            panic!("expected Identify, not an unresolvable Settle");
-        };
-        assert_eq!(identified.client, ClientType::Stable);
     }
 
     #[cfg(windows)]

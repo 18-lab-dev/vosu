@@ -4,6 +4,12 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 ## Unreleased — 2.0 authoring and migration
 
+- A program that is only named like osu!, such as a wrapper script or a test
+  stand-in, no longer appears to overlays as a game or takes the focus from the
+  one you play. vosu waits for a real client's files, then ignores the program
+  and logs one line. New lazer versions, forks and tournament clients still count.
+- Linux: osu!lazer started from an AppImage file named `osu!…` is read, and
+  lazer running beside osu!stable is no longer reported as stable.
 - A request from a device outside `ALLOWED_IPS` is refused before its `Origin`
   or `Referer` is read. Before, a crafted header could crash vosu from any
   device that could reach the port, for example with `SERVER_IP = "0.0.0.0"`.

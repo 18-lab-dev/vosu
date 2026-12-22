@@ -106,7 +106,7 @@ fn install_songs(plugin: &OsuPlugin<Host, OfflineGenerator>, root: &Path, handle
 }
 fn attach(plugin: &OsuPlugin<Host, OfflineGenerator>, root: &Path, handle: u64) {
     let mut facts = attached(handle, 917201, "osu!.exe", Bitness::X86);
-    facts.path = Some(root.join("osu!.exe").to_string_lossy().into_owned());
+    facts.path = Some(root.join("wine-preloader").to_string_lossy().into_owned());
     plugin.dispatch(Message::SessionAttached(facts), 0).unwrap();
     install_songs(plugin, root, handle);
 }
@@ -117,7 +117,7 @@ fn import_exact_route_typed_args_and_queued_terminal_once() {
         messages: tx,
         gate: Arc::default(),
     };
-    let (plugin, root) = hermetic(host, Platform::Windows);
+    let (plugin, root) = hermetic(host, Platform::Linux);
     attach(&plugin, root.path(), 917201);
     let path = source(root.path());
     let mut wrong = invoke(1, &path);
@@ -176,7 +176,7 @@ fn cancellation_and_detach_during_preparation_never_redirect_and_terminal_once()
             messages: tx,
             gate: Arc::new(Mutex::new(Some((ready_tx, release_rx)))),
         };
-        let (plugin, root) = hermetic(host, Platform::Windows);
+        let (plugin, root) = hermetic(host, Platform::Linux);
         attach(&plugin, root.path(), 917201);
         let path = source(root.path());
         plugin.dispatch(invoke(7, &path), 0).unwrap();
@@ -229,7 +229,7 @@ fn early_cancellation_is_deduplicated_bounded_and_consumed() {
         messages: tx,
         gate: Arc::default(),
     };
-    let (plugin, root) = hermetic(host, Platform::Windows);
+    let (plugin, root) = hermetic(host, Platform::Linux);
     attach(&plugin, root.path(), 917201);
     let path = source(root.path());
     for invocation in 100..164 {
@@ -278,7 +278,7 @@ fn import_worker_capacity_is_real_and_cancellation_releases_workers() {
         messages: tx,
         gate: Arc::new(Mutex::new(Some((ready_tx, release_rx)))),
     };
-    let (plugin, root) = hermetic(host, Platform::Windows);
+    let (plugin, root) = hermetic(host, Platform::Linux);
     attach(&plugin, root.path(), 917201);
     let path = source(root.path());
     plugin.dispatch(invoke(1, &path), 0).unwrap();
@@ -334,6 +334,7 @@ fn lazer_dispatch_freezes_selected_process_context_and_reports_submitted() {
     let output = root.path().join("submitted-context");
     std::fs::write(&executable, b"#!/bin/sh\nif [ \"$#\" -eq 0 ]; then echo ready; read answer; else printf '%s\\n%s\\n' \"$VOSU_I1_CLIENT\" \"$PWD\" > \"$VOSU_I1_OUTPUT\"; fi\n").unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    install_lazer(root.path(), "2099.1.0");
     let mut child = Command::new(&executable)
         .current_dir(root.path())
         .env("VOSU_I1_CLIENT", "selected-lazer-not-default")
@@ -427,7 +428,7 @@ fn action_reentering_public_identify_already_has_a_registered_session() {
         messages: tx,
         plugin: Arc::default(),
     };
-    let (plugin, _root) = hermetic(host, Platform::Windows);
+    let (plugin, _root) = hermetic(host, Platform::Linux);
     let plugin = Arc::new(plugin);
     plugin
         .host

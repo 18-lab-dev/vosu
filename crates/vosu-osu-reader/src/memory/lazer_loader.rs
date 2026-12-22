@@ -293,6 +293,7 @@ where
     }
     let pid = instance.pid();
     let cancel = instance.lifecycle_token();
+    let mut reported = String::new();
     let offsets = retry_pending_with_observer(
         {
             let loader = loader.clone();
@@ -324,10 +325,16 @@ where
         tokio_sleep,
         cancel,
         move |error| {
-            if let Some(warn) = warn.as_ref() {
+            // Retries go on for as long as the client runs; only a new
+            // reason is worth another line.
+            let error = error.to_string();
+            if let Some(warn) = warn.as_ref()
+                && reported != error
+            {
                 warn(format!(
                     "Lazer offset resolution failed for PID {pid}; retrying: {error}"
                 ));
+                reported = error;
             }
         },
     )

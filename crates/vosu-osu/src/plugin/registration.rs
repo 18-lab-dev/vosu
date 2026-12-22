@@ -130,15 +130,7 @@ where
             ClientType::Stable => ("stable", "osu!"),
             ClientType::Lazer => ("lazer", "osu!(lazer)"),
         };
-        finish_identify(
-            host.as_ref(),
-            state,
-            handle,
-            variant,
-            name,
-            version,
-            identified.named,
-        )
+        finish_identify(host.as_ref(), state, handle, variant, name, version)
     } else {
         Ok(false)
     };

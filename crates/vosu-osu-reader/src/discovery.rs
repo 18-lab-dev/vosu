@@ -4,9 +4,7 @@
 //! osu!-specific conventions rather than OS process primitives.
 
 mod classify;
-pub use classify::{
-    instance_settings, is_linux_candidate_name, is_linux_named_name, should_skip, windows_client,
-};
+pub use classify::{instance_settings, is_linux_named_name, should_skip, windows_client};
 
 mod startup_args;
 pub use startup_args::{StartupArgs, StartupValue};

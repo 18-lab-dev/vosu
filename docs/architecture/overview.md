@@ -192,7 +192,30 @@ sequenceDiagram
 
 ### Discovery and reader boundary
 
-Core's `DiscoveryService` queries a platform `ProcessSource`, matches enabled plugin manifests, and owns session generations. `vosu-osu` parses the attached process facts, declines debug clients, identifies `--tournament` stable managers as priority sessions, classifies stable/lazer, and identifies sessions. Linux fallback candidates settle once against named siblings from the discovery pass; their variant then stays fixed for that generation. Windows metadata is keyed by PID plus process start time, so reuse invalidates cached facts and detaches the old generation before attaching the new one. The upstream adapters capture core's focused session under the API-v1 Focus rule, where a tournament manager's `focus_priority` wins; no separate 1.x client selection remains.
+Core's `DiscoveryService` queries a platform `ProcessSource`, matches enabled plugin manifests, and owns session generations. `vosu-osu` parses the attached process facts, declines debug clients, identifies `--tournament` stable managers as priority sessions, classifies stable/lazer, and identifies sessions. A matching name alone never makes a session; the [confirmation rules](#which-processes-count-as-osu) below do. Windows metadata is keyed by PID plus process start time, so reuse invalidates cached facts and detaches the old generation before attaching the new one. The upstream adapters capture core's focused session under the API-v1 Focus rule, where a tournament manager's `focus_priority` wins; no separate 1.x client selection remains.
+
+#### Which processes count as osu!
+
+Discovery matches process names, and wrapper scripts, AppImage helpers and test
+stand-ins carry osu!'s name too. Such a process is only a candidate: it has no
+API session, can't be focused, and overlays see nothing of it, until
+`vosu-osu` finds a real client.
+
+| Client | What proves it |
+| --- | --- |
+| osu!lazer (AppImage, extracted, packaged, Windows) | An `osu!.deps.json` beside the executable that names osu!. A version without offsets and a fork whose version vosu can't parse both count. |
+| osu!stable on Linux | An `osu!.exe` (or `osulazer.exe`) process run by Wine. |
+| osu!stable on Windows, or under an emulated Wine | One of the libraries stable ships (`osu!auth.dll`, `osu!gameplay.dll`, `osu!ui.dll`, `bass.dll`, `OpenTK.dll`) beside the executable or in the resolved osu! folder. |
+| Tournament manager (`--tournament`) | Any of the above; it is always the stable priority session. |
+
+Memory permission is not part of the proof, so a client vosu may not read is
+still a session, and the dashboard shows it with the permission warning.
+
+vosu looks once immediately, then every 500 ms, eight times in all. After that
+it declines the process and logs one line. If the folder can't be looked at,
+the candidate stays hidden and the dashboard lists it as "found, but can't be
+read". When a process starts another program in place, as an AppImage launcher
+does, core offers it again with its new name and path.
 
 On Windows, core samples the foreground owner once every 100 ms and caches it before recomputing plugin focus. Surface captures carry that cached observation for every identified session, not a second OS query or timer.
 

@@ -883,7 +883,10 @@ Scope:
   Linux fallback candidate (a `name` containing `osu!` but neither of
   those) waits one host-minimum one-shot "settle" timer so siblings
   attached in the same discovery pass are seen before its variant is
-  fixed, matching 1.x's named-pass-first rule; `version` is the lazer
+  fixed, matching 1.x's named-pass-first rule (amended 2026-12-21: a
+  candidate is now confirmed by the client's own files instead,
+  [overview](../architecture/overview.md#which-processes-count-as-osu));
+  `version` is the lazer
   `osu!.deps.json` version, or `""` for stable (m1-remainder-plan.md §9
   R10; nothing exposes `vosu.client` before M3). `-spectateclient N`
   processes are identified as
@@ -972,8 +975,9 @@ A1b was signed off on 2026-11-23 under the owner's delegated authority:
 attached process facts (`name`, `path`, `command_line`, optional Linux `argv`),
 Linux-only `linux_name_contains` (not a change to pre-filter-only `comm_hints`),
 ascending-region/offset scan ordering, and the DA–DI decisions above are the
-implemented contract. Linux fallback identification settles once against
-same-pass siblings and is fixed for the generation; stable identifies with
+implemented contract. Linux fallback identification settled once against
+same-pass siblings until 2026-12-21, when confirmation by the client's own
+files replaced it; stable identifies with
 version `""`, lazer with its deps version. The plugin owns its runtime.
 Reader/state `vosu-sys` edges remain until M5 (DC); reader `vosu-net` owns
 hardened generator extraction (DD). Offsets now use
@@ -1006,7 +1010,7 @@ historical, not an allowed fallback.
 | `windows_names_and_bitness_classify_and_btree_orders` | `tests/discovery_parity.rs`: `manifest_matches_both_platform_name_tables`, `windows_names_and_bitness`; host diagnostics remain PID-ordered |
 | `targeted_discovery_inserts_only_the_requested_pid` | Core discovery `tests/cadence.rs`: `targeted_discovery_inserts_only_the_requested_pid` |
 | `targeted_discovery_replaces_a_dead_same_pid_generation` | Core discovery `tests/mod.rs`: `reused_pid_with_a_new_start_time_is_reported_as_exit_then_a_fresh_appearance`; `tests/discovery_parity.rs`: `explicit_exit_then_appearance_advances_plugin_generation` |
-| `linux_named_first_pass_is_stable_and_fallback_is_lazer` | `tests/discovery_parity.rs`: `linux_named_sibling_and_lone_fallback_variants` |
+| `linux_named_first_pass_is_stable_and_fallback_is_lazer` | `tests/discovery_parity.rs`: `linux_wine_and_native_clients_side_by_side` |
 | `command_filters_follow_presence_and_truthiness` | `tests/discovery_parity.rs`: `command_filters_decline_and_suppress_reoffers`; `tests/osu_plugin.rs`: `debug_clients_decline_without_publication` |
 | `spectator_and_devserver_settings_are_typed` | `tests/discovery_parity.rs`: `spectator_devserver_settings_reach_bus`; `tests/osu_plugin.rs`: `stable_session_settings_and_exit` |
 | `duplicate_discovery_and_removal_are_idempotent_and_close_once` | `tests/discovery_parity.rs`: `duplicate_discovery_and_removal_close_memory_once` |

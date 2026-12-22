@@ -23,6 +23,10 @@ pub enum LazerVersionError {
     Json(#[from] serde_json::Error),
     #[error("osu dependencies do not contain a canonical osu! version")]
     Missing,
+    /// The file belongs to osu!lazer, but its version has another form, as
+    /// in a local or forked build.
+    #[error("osu dependencies name osu! without a canonical version")]
+    Unversioned,
     #[error(transparent)]
     Invalid(#[from] LazerOffsetsError),
     #[error("target process has no executable root")]
@@ -49,6 +53,13 @@ pub fn version_from_deps(bytes: &[u8]) -> Result<String, LazerVersionError> {
         }
         validate_version(version)?;
         return Ok(version.to_owned());
+    }
+    if dependencies
+        .libraries
+        .keys()
+        .any(|key| key.starts_with("osu!/") || key.starts_with("osu.Game/"))
+    {
+        return Err(LazerVersionError::Unversioned);
     }
     Err(LazerVersionError::Missing)
 }
@@ -158,6 +169,29 @@ mod tests {
                 "fixture should fail: {}",
                 String::from_utf8_lossy(deps)
             );
+        }
+    }
+
+    /// A local or forked build is still osu!lazer; an unrelated file is not.
+    #[test]
+    fn tells_an_unversioned_client_from_an_unrelated_file() {
+        for deps in [
+            br#"{"libraries":{"osu!/1.0.0":{}}}"#.as_slice(),
+            br#"{"libraries":{"MyFork/2.0.0":{},"osu.Game/1.0.0":{}}}"#,
+        ] {
+            assert!(matches!(
+                version_from_deps(deps),
+                Err(LazerVersionError::Unversioned)
+            ));
+        }
+        for deps in [
+            br#"{"libraries":{}}"#.as_slice(),
+            br#"{"libraries":{"Other/2026.711.0-lazer":{}}}"#,
+        ] {
+            assert!(matches!(
+                version_from_deps(deps),
+                Err(LazerVersionError::Missing)
+            ));
         }
     }
 

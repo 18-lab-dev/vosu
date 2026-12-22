@@ -95,6 +95,10 @@ fn windows_names_and_bitness() {
     let mut lazer = Harness::record(harness.pids[1], &[]);
     lazer.name = "OSULAZER.EXE".into();
     lazer.bitness = vosu_plugin_api::Bitness::X64;
+    lazer.path = client_folder("lazer", "osu!.deps.json", LAZER_DEPS)
+        .join("osu!.exe")
+        .to_string_lossy()
+        .into_owned();
     harness.host.process_appeared(lazer);
     harness
         .host
@@ -115,35 +119,43 @@ fn windows_names_and_bitness() {
     assert_dispatches_ok();
 }
 
-/// Row 4: a named Wine sibling makes the Linux fallback stable. A separate
-/// discovery with only the fallback identifies lazer after its settle timer.
+const LAZER_DEPS: &str = r#"{"libraries":{"osu!/2099.1.0-lazer":{}}}"#;
+
+/// Row 4: stable under Wine and a native lazer are told apart by what they
+/// are, not by which other client runs; a Wine helper is neither.
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_named_sibling_and_lone_fallback_variants() {
-    {
-        let harness = Harness::new("vosu.osu", 0x7a00_0100, 2);
-        let mut named = Harness::record(harness.pids[1], &[]);
-        named.name = "wine-osu!.exe".into();
-        harness.host.process_appeared(named);
-        ready(&harness, 1);
-        let mut fallback = Harness::record(harness.pids[0], &[]);
-        fallback.name = "osu!".into();
-        harness.host.process_appeared(fallback);
-        let sessions = ready(&harness, 2);
-        assert!(sessions.iter().all(|s| s.client == "stable"));
-        assert_eq!(
-            sessions.iter().map(|s| s.pid).collect::<Vec<_>>(),
-            harness.pids
-        );
-        harness.host.destroy_all(WAIT);
-        assert!(harness.host.diagnostic_sessions().is_empty());
-    }
-    let harness = Harness::new("vosu.osu", 0x7a00_0200, 1);
-    let mut fallback = Harness::record(harness.pids[0], &[]);
-    fallback.name = "osu!".into();
-    harness.host.process_appeared(fallback);
-    assert_eq!(ready(&harness, 1)[0].client, "lazer");
+fn linux_wine_and_native_clients_side_by_side() {
+    let harness = Harness::new("vosu.osu", 0x7a00_0100, 3);
+    let mut named = Harness::record(harness.pids[1], &[]);
+    named.name = "wine-osu!.exe".into();
+    harness.host.process_appeared(named);
+    ready(&harness, 1);
+    let mut helper = Harness::record(harness.pids[2], &[]);
+    helper.name = "osu!install.exe".into();
+    helper.path = std::env::temp_dir()
+        .join("vosu-missing-client/wine-preloader")
+        .to_string_lossy()
+        .into_owned();
+    harness.host.process_appeared(helper);
+    let mut native = Harness::record(harness.pids[0], &[]);
+    native.name = "osu!".into();
+    native.path = client_folder("lazer", "osu!.deps.json", LAZER_DEPS)
+        .join("osu!")
+        .to_string_lossy()
+        .into_owned();
+    harness.host.process_appeared(native);
+    eventually(|| harness.host.diagnostic_sessions().len() == 2);
+    let sessions = harness.host.diagnostic_sessions();
+    assert_eq!(
+        sessions
+            .iter()
+            .map(|s| (s.pid, s.client.as_str()))
+            .collect::<Vec<_>>(),
+        [(harness.pids[0], "lazer"), (harness.pids[1], "stable")]
+    );
     harness.host.destroy_all(WAIT);
+    assert!(harness.host.diagnostic_sessions().is_empty());
     assert_dispatches_ok();
 }
 

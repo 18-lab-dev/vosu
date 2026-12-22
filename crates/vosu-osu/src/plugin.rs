@@ -1,7 +1,8 @@
 //! `OsuPlugin`: the `ConcurrentPlugin` entry point (D22, abi:408 §10). P2
-//! wires attach/detach/settle-timer handling through
-//! [`crate::classify::decide`] into `SESSION_DECLINE`/`SESSION_IDENTIFY`,
-//! and routes `VOSU_OP_SCAN_RESULT` into P3's [`crate::scan::ScanWaiters`].
+//! wires attach/detach handling through [`crate::classify::decide`] into
+//! `SESSION_DECLINE`/`SESSION_IDENTIFY`; a process that only looks like
+//! osu! stays an unidentified candidate until `confirmation` finds a real
+//! client's files. Also routes `VOSU_OP_SCAN_RESULT` into P3's [`crate::scan::ScanWaiters`].
 //! P4 adds the session map ([`crate::session::OsuSession`]) and this
 //! plugin's own single-worker Tokio runtime: every identified session gets
 //! a `ProcessHandle` backed by P3's `PlanProcessMemory`/`PlanScanBackend`,
@@ -16,8 +17,8 @@
 //! other `HostServices`/`OffsetGenerator` implementation (a recording fake
 //! host, an offline generator) directly, without going through the real
 //! ABI vtable or a real lazer install. `host` and `state` are `Arc`-wrapped
-//! (not bare fields) so a lazer version lookup can run on its own thread
-//! (see `OsuPlugin::commit_identify`) while still sharing them with the
+//! (not bare fields) so a look at a client's files can run on its own thread
+//! (see `confirmation::Lookup`) while still sharing them with the
 //! instance that spawned it; `H: Clone` lets `register_session` hand
 //! P3's backends their own owned copy, exactly as `PlanProcessMemory`/
 //! `PlanScanBackend` already require.
@@ -34,9 +35,9 @@
 //! guard, drops it, and only then calls out.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -52,15 +53,16 @@ use vosu_plugin_api::{
 };
 
 use crate::classify::{
-    self, AttachDecision, AttachFacts, Identified, PendingIdentify, Platform, RootResolver,
-    to_process_bitness,
+    self, AttachDecision, AttachFacts, Identified, Platform, RootResolver, to_process_bitness,
 };
 use crate::memory::PlanProcessMemory;
 use crate::scan::{PlanScanBackend, ScanWaiters};
 use crate::session::{OsuSession, SessionScanLifecycle};
 use crate::settings::OsuSettings;
+mod confirmation;
 mod registration;
 mod resources;
+use confirmation::Candidate;
 use registration::register_session;
 
 /// abi:82's destroy grace: `destroy` shuts every still-live session down
@@ -80,28 +82,18 @@ struct PendingControls {
 #[derive(Default)]
 struct PluginState {
     /// Handles currently attached (inserted at `SESSION_ATTACHED`, removed
-    /// at `SESSION_DETACHED`): consulted so a detach racing a concurrent
-    /// identify never leaves a stale entry in `named_stable_handles`
-    /// (review #3), and so [`register_session`] never registers a session
-    /// for a handle that already detached (P4's analogous race).
+    /// at `SESSION_DETACHED`): consulted so [`register_session`] never
+    /// registers a session for a handle that already detached.
     live_handles: HashSet<u64>,
     attached_facts: HashMap<u64, SessionAttached>,
-    /// Handles identified through the Linux "named" rule specifically
-    /// (`Identified::named`/review #2), consulted so a later fallback
-    /// attach's settle sees a named sibling (DF/R3) — never a settled
-    /// fallback, a Windows client, or a nameless Linux attach, none of
-    /// which are "named" even when they resolved to stable.
-    named_stable_handles: HashSet<u64>,
-    /// Linux fallback candidates waiting for `TIMER_FIRED`, keyed by this
-    /// plugin's own timer id; the stored handle lets `SESSION_DETACHED`
-    /// cancel one before its timer fires.
-    pending_settle: HashMap<u64, (u64, PendingIdentify)>,
-    next_timer: u64,
-    /// Lazer version lookups handed off to their own thread (§4; review
+    /// Attached handles that only look like osu! so far. Removed once
+    /// confirmed, given up on, or detached.
+    candidates: HashMap<u64, Candidate>,
+    /// Looks at a candidate's files, each on its own thread (§4; review
     /// #6), joined on `Drop` so none outlives this plugin instance's
     /// borrowed `VtableHostServices`, whose raw pointers the ABI
     /// documents as valid only until `destroy` returns (abi:82).
-    lazer_lookups: Vec<JoinHandle<()>>,
+    lookups: Vec<JoinHandle<()>>,
     /// Handles whose `SESSION_DETACHED` arrived before their own
     /// `SESSION_ATTACHED` (P3 review #4): `WorkerPool`'s concurrent
     /// dispatch does not preserve per-handle order, so this reordering is
@@ -146,7 +138,7 @@ pub struct OsuPlugin<
     /// This plugin's own single-worker Tokio runtime, created in `create`
     /// and shut down (bounded, abi:82) in `destroy`. A cheap `Handle`
     /// clone lets a dispatch thread (which has no runtime context of its
-    /// own) or the lazer-version-lookup OS thread enqueue work on it
+    /// own) or a candidate lookup's OS thread enqueue work on it
     /// without ever locking `runtime` itself; only `Drop` takes the owned
     /// `Runtime` back out, to shut it down.
     runtime_handle: Handle,
@@ -274,7 +266,10 @@ impl<H: HostServices + Send + Sync + Clone + 'static, G: OffsetGenerator + 'stat
                 self.handle_detached(&detached);
                 Ok(())
             }
-            Message::TimerFired(fired) => self.handle_timer_fired(&fired),
+            Message::TimerFired(fired) => {
+                self.look_again(&fired);
+                Ok(())
+            }
             Message::ScanResult(result) => {
                 self.scan_waiters.deliver(correlation_id, result);
                 Ok(())
@@ -389,7 +384,7 @@ impl<H: HostServices + Send + Sync + Clone + 'static, G: OffsetGenerator + 'stat
 
     fn handle_attached(&self, message: &SessionAttached) -> Result<(), PluginError> {
         let facts = AttachFacts::from_attached_with(message, self.root_resolver);
-        let named_sibling_attached = {
+        {
             let mut state = self.state.lock().expect("plugin state mutex poisoned");
             // A `SESSION_DETACHED` that raced this very attach and arrived
             // first (P3 review #4): this handle already detached, so it
@@ -400,30 +395,43 @@ impl<H: HostServices + Send + Sync + Clone + 'static, G: OffsetGenerator + 'stat
                 state.live_handles.insert(facts.handle);
                 state.attached_facts.insert(facts.handle, message.clone());
             }
-            !state.named_stable_handles.is_empty()
-        };
-        match classify::decide(&facts, self.platform, named_sibling_attached) {
-            AttachDecision::Decline => self.send_decline(facts.handle),
-            AttachDecision::Identify(identified) => self.commit_identify(facts.handle, identified),
-            AttachDecision::Settle(pending) => self.schedule_settle(facts.handle, pending),
+        }
+        match classify::decide(&facts, self.platform) {
+            AttachDecision::Decline => send_decline(self.host.as_ref(), facts.handle),
+            AttachDecision::Identify(identified) => register_session(
+                &self.host,
+                &self.state,
+                &self.scan_waiters,
+                &self.loader,
+                &self.runtime_handle,
+                facts.handle,
+                &identified,
+                String::new(),
+            ),
+            AttachDecision::Confirm(identified) => {
+                self.start_confirming(facts.handle, facts.name.unwrap_or_default(), identified);
+                Ok(())
+            }
         }
     }
 
     fn handle_detached(&self, detached: &SessionDetached) {
-        let session = {
+        let (session, candidate) = {
             let mut state = self.state.lock().expect("plugin state mutex poisoned");
             let was_live = state.live_handles.remove(&detached.handle);
-            state.named_stable_handles.remove(&detached.handle);
             state.pending_controls.remove(&detached.handle);
             state.attached_facts.remove(&detached.handle);
-            state
-                .pending_settle
-                .retain(|_, (handle, _)| *handle != detached.handle);
             if !was_live {
                 state.detached_before_attached.insert(detached.handle);
             }
-            state.sessions.remove(&detached.handle)
+            (
+                state.sessions.remove(&detached.handle),
+                state.candidates.remove(&detached.handle),
+            )
         };
+        if candidate.is_some_and(|candidate| candidate.is_repeating()) {
+            let _ = self.host.cancel_timer(detached.handle);
+        }
         self.scan_waiters.detach(detached.handle);
         if let Some(session) = session {
             // Synchronous and non-blocking (`CancellationToken::cancel`):
@@ -442,183 +450,18 @@ impl<H: HostServices + Send + Sync + Clone + 'static, G: OffsetGenerator + 'stat
         }
     }
 
-    fn handle_timer_fired(&self, fired: &TimerFired) -> Result<(), PluginError> {
-        let pending = {
-            let mut state = self.state.lock().expect("plugin state mutex poisoned");
-            state.pending_settle.remove(&fired.timer)
-        };
-        let Some((handle, pending)) = pending else {
-            // Already detached (or a stale/foreign timer id): nothing to do.
-            return Ok(());
-        };
-        self.resolve_settled(handle, pending)
-    }
-
-    /// The final client for a settled Linux fallback, against the sibling
-    /// state known right now: used both when `TIMER_FIRED` actually fires
-    /// and when `set_timer` itself was refused (review #5) and this handle
-    /// must still be identified immediately instead of waiting forever.
-    fn resolve_settled(&self, handle: u64, pending: PendingIdentify) -> Result<(), PluginError> {
-        let named_sibling_attached = {
-            let state = self.state.lock().expect("plugin state mutex poisoned");
-            !state.named_stable_handles.is_empty()
-        };
-        let client = if named_sibling_attached {
-            ClientType::Stable
-        } else {
-            ClientType::Lazer
-        };
-        self.commit_identify(
-            handle,
-            Identified {
-                client,
-                settings: pending.settings,
-                root: pending.root,
-                executable_root: pending.executable_root,
-                pid: pending.pid,
-                generation: pending.generation,
-                bitness: pending.bitness,
-                // A settled fallback is never "named" (review #2), whether
-                // it resolved to stable or lazer.
-                named: false,
-            },
-        )
-    }
-
-    fn send_decline(&self, handle: u64) -> Result<(), PluginError> {
-        match self
-            .host
-            .send(&Message::SessionDecline(SessionDecline { handle }), 0)
-        {
-            // Discovery can retire the handle before this concurrent attach
-            // callback runs. No decline or session work remains in that case.
-            vosu_status::VOSU_ERR_TARGET_GONE => Ok(()),
-            status => status_to_result(status),
-        }
-    }
-
-    fn schedule_settle(&self, handle: u64, pending: PendingIdentify) -> Result<(), PluginError> {
-        let timer = {
-            let mut state = self.state.lock().expect("plugin state mutex poisoned");
-            let timer = state.next_timer;
-            state.next_timer += 1;
-            state.pending_settle.insert(timer, (handle, pending));
-            timer
-        };
-        if self.host.set_timer(timer, None) == vosu_status::VOSU_OK {
-            return Ok(());
-        }
-        // `set_timer` was refused (e.g. the 64-timer cap): remove the entry
-        // just inserted and resolve immediately with the sibling state
-        // known right now, rather than leaving this handle unidentified
-        // forever (§6.2; review #5).
-        let removed = {
-            let mut state = self.state.lock().expect("plugin state mutex poisoned");
-            state.pending_settle.remove(&timer)
-        };
-        match removed {
-            Some((handle, pending)) => self.resolve_settled(handle, pending),
-            // Raced with a detach between the insert above and here:
-            // nothing left to resolve.
-            None => Ok(()),
-        }
-    }
-
-    /// Sends `SESSION_IDENTIFY` and, once it succeeds, records this handle
-    /// as a named sibling if (and only if) `identified.named` and the
-    /// handle is still live (review #2, #3), then registers this handle's
-    /// session (P4; see [`register_session`]) — again only if the handle
-    /// is still live, closing the same race one step later.
-    ///
-    /// Stable resolves and sends inline — no lazer version to look up.
-    /// Lazer hands off to its own thread (see `resolve_lazer_version`):
-    /// §4 says a `TIMER_FIRED`/`SESSION_ATTACHED` dispatch must hand off
-    /// blocking work rather than do it inline on the host's worker pool,
-    /// and the up-to-4 MiB `osu!.deps.json` read/parse, while bounded,
-    /// still is blocking I/O (review #6). The spawned thread calls
-    /// `finish_identify`/`register_session` itself, preserving per-handle
-    /// identify ordering (nothing else ever identifies this handle again).
-    fn commit_identify(&self, handle: u64, identified: Identified) -> Result<(), PluginError> {
-        match identified.client {
-            ClientType::Stable => register_session(
-                &self.host,
-                &self.state,
-                &self.scan_waiters,
-                &self.loader,
-                &self.runtime_handle,
-                handle,
-                &identified,
-                String::new(),
-            ),
-            ClientType::Lazer => {
-                let host = Arc::clone(&self.host);
-                let state = Arc::clone(&self.state);
-                let scan_waiters = Arc::clone(&self.scan_waiters);
-                let loader = Arc::clone(&self.loader);
-                let runtime_handle = self.runtime_handle.clone();
-                let executable_root = identified.executable_root.clone();
-                let pid = identified.pid;
-                // The session is installed before the host publishes identify.
-                let identified_for_session = identified.clone();
-                let spawned = thread::Builder::new()
-                    .name("vosu-osu-lazer-version".to_owned())
-                    .spawn(move || {
-                        let version = resolve_lazer_version(host.as_ref(), pid, &executable_root);
-                        let _ = register_session(
-                            &host,
-                            &state,
-                            &scan_waiters,
-                            &loader,
-                            &runtime_handle,
-                            handle,
-                            &identified_for_session,
-                            version,
-                        );
-                    });
-                match spawned {
-                    Ok(join_handle) => {
-                        let mut state = self.state.lock().expect("plugin state mutex poisoned");
-                        state.lazer_lookups.retain(|lookup| !lookup.is_finished());
-                        state.lazer_lookups.push(join_handle);
-                        Ok(())
-                    }
-                    Err(_) => {
-                        // Spawning the OS thread itself failed (resource
-                        // exhaustion): fall back to resolving inline rather
-                        // than dropping the identify entirely.
-                        let version = resolve_lazer_version(
-                            self.host.as_ref(),
-                            identified.pid,
-                            &identified.executable_root,
-                        );
-                        register_session(
-                            &self.host,
-                            &self.state,
-                            &self.scan_waiters,
-                            &self.loader,
-                            &self.runtime_handle,
-                            handle,
-                            &identified,
-                            version,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    /// Test-only: blocks until every lazer-version lookup spawned so far
-    /// has sent its identify and returned, so a test can assert on a fake
-    /// host's recorded messages deterministically instead of racing a
-    /// background thread.
+    /// Test-only: blocks until every candidate lookup spawned so far has
+    /// acted on what it found, so a test can assert on a fake host's
+    /// recorded messages deterministically instead of racing a background
+    /// thread.
     #[cfg(test)]
-    fn join_background_lazer_lookups(&self) {
+    fn join_background_lookups(&self) {
         let lookups = std::mem::take(
             &mut self
                 .state
                 .lock()
                 .expect("plugin state mutex poisoned")
-                .lazer_lookups,
+                .lookups,
         );
         for lookup in lookups {
             let _ = lookup.join();
@@ -667,26 +510,27 @@ impl<H: HostServices + Send + Sync + Clone + 'static, G: OffsetGenerator + 'stat
         let deadline = Instant::now() + (DESTROY_GRACE - Duration::from_millis(500));
 
         // `live_handles` is cleared in the very same critical section
-        // that takes `sessions` (review #2): a lazer-version-lookup
-        // thread that only finishes later (joined below, before anything
-        // else) calls `register_session`, whose own live check now sees
-        // an empty `live_handles` and registers nothing — closing the
-        // race where such a lookup would otherwise hand a fresh,
+        // that takes `sessions` (review #2): a candidate lookup thread
+        // that only finishes later (joined below, before anything else)
+        // calls `register_session`, whose own live check now sees an
+        // empty `live_handles` and registers nothing — closing the race
+        // where such a lookup would otherwise hand a fresh,
         // never-cancelled session to nobody.
-        let (sessions, detach_joins, lazer_lookups) = {
+        let (sessions, detach_joins, lookups) = {
             let mut state = self.state.lock().expect("plugin state mutex poisoned");
             state.live_handles.clear();
+            state.candidates.clear();
             (
                 std::mem::take(&mut state.sessions),
                 std::mem::take(&mut state.session_detach_joins),
-                std::mem::take(&mut state.lazer_lookups),
+                std::mem::take(&mut state.lookups),
             )
         };
         for session in sessions.values() {
             session.cancel();
         }
         self.imports.shutdown();
-        // Resource callbacks borrow the host context. Like version lookups,
+        // Resource callbacks borrow the host context. Like candidate lookups,
         // never detach a blocked resource worker when our local grace expires;
         // the host's DestroyTimedOut path retains the whole context instead.
         for session in sessions.values() {
@@ -705,7 +549,7 @@ impl<H: HostServices + Send + Sync + Clone + 'static, G: OffsetGenerator + 'stat
         // filesystem can still hang. In that case the host's DestroyTimedOut
         // path retains the context rather than freeing it; we must not
         // bypass that protection by detaching the lookup here.
-        for lookup in lazer_lookups {
+        for lookup in lookups {
             let _ = lookup.join();
         }
 
@@ -739,11 +583,17 @@ impl<H: HostServices + Send + Sync + Clone + 'static, G: OffsetGenerator + 'stat
     }
 }
 
-/// Sends `SESSION_IDENTIFY` and records a named sibling, shared by the
-/// inline (stable) and spawned-thread (lazer) paths of
-/// [`OsuPlugin::commit_identify`] so both apply review #2/#3's rules
-/// identically. Free (not a method) so the spawned thread can call it with
-/// only the `Arc`s it captured, without borrowing `OsuPlugin` itself.
+fn send_decline(host: &impl HostServices, handle: u64) -> Result<(), PluginError> {
+    match host.send(&Message::SessionDecline(SessionDecline { handle }), 0) {
+        // Discovery can retire the handle before this concurrent attach
+        // callback runs. No decline or session work remains in that case.
+        vosu_status::VOSU_ERR_TARGET_GONE => Ok(()),
+        status => status_to_result(status),
+    }
+}
+
+/// Sends `SESSION_IDENTIFY`. Free (not a method) so a lookup thread can call
+/// it with only the `Arc`s it captured, without borrowing `OsuPlugin` itself.
 fn finish_identify<H: HostServices>(
     host: &H,
     state: &Mutex<PluginState>,
@@ -751,7 +601,6 @@ fn finish_identify<H: HostServices>(
     variant: &str,
     name: &str,
     version: String,
-    named: bool,
 ) -> Result<bool, PluginError> {
     let priority = state
         .lock()
@@ -765,12 +614,6 @@ fn finish_identify<H: HostServices>(
         // a reader for an identification the host never accepted.
         vosu_status::VOSU_ERR_TARGET_GONE => return Ok(false),
         status => status_to_result(status)?,
-    }
-    if named {
-        let mut state = state.lock().expect("plugin state mutex poisoned");
-        if state.live_handles.contains(&handle) {
-            state.named_stable_handles.insert(handle);
-        }
     }
     Ok(true)
 }
@@ -790,71 +633,6 @@ fn log_error<H: HostServices + Send + Sync + 'static>(host: &Arc<H>) -> LogWarn 
     Arc::new(move |message: String| {
         let _ = host.log(LogLevel::Error, &message, CborValue::Map(Vec::new()));
     })
-}
-
-/// DF: lazer's version comes from `osu!.deps.json`. On Linux this first
-/// tries the target's own filesystem view
-/// (`vosu_osu_reader::memory::lazer_version::discover_for_process`, which
-/// reads the attach `path` fact's directory through `/proc/<pid>/root/...`)
-/// so a sandboxed/Flatpak lazer is still found exactly as 1.x did (review
-/// #4); it falls back to the daemon-view `executable_root` fact itself
-/// only when that lookup failed and `executable_root` is non-empty — an
-/// empty `executable_root` never falls back to a relative, cwd-dependent
-/// read (review #1). A read failure (missing/corrupt file, unknown root)
-/// identifies with `""` rather than failing the attach (R10). Both steps
-/// use only core's attach facts; neither queries the target process.
-type LazerVersionError = vosu_osu_reader::memory::lazer_version::LazerVersionError;
-/// Injectable process-view lazer version lookup (P3 review #1's test
-/// seam): production always passes `discover_for_process`.
-type DiscoverForProcess = fn(u32, &Path) -> Result<String, LazerVersionError>;
-/// Injectable root-based lazer version lookup, the same seam's other
-/// half: production always passes `discover_from_root`.
-type DiscoverFromRoot = fn(&Path) -> Result<String, LazerVersionError>;
-
-fn resolve_lazer_version(host: &impl HostServices, pid: u32, executable_root: &Path) -> String {
-    use vosu_osu_reader::memory::lazer_version::{discover_for_process, discover_from_root};
-    resolve_lazer_version_with(
-        host,
-        pid,
-        executable_root,
-        discover_for_process,
-        discover_from_root,
-    )
-}
-
-/// Like [`resolve_lazer_version`], with both discovery steps injectable
-/// (P3 review #1): a test proves the empty-`executable_root` guard itself
-/// — not just that the (also empty, cwd-dependent) real result happens to
-/// match — by injecting a process lookup that always fails and a root
-/// lookup that panics if it is ever called with an empty path.
-fn resolve_lazer_version_with(
-    host: &impl HostServices,
-    pid: u32,
-    executable_root: &Path,
-    discover_for_process: DiscoverForProcess,
-    discover_from_root: DiscoverFromRoot,
-) -> String {
-    let result = discover_for_process(pid, executable_root).or_else(|process_error| {
-        if executable_root.as_os_str().is_empty() {
-            Err(process_error)
-        } else {
-            discover_from_root(executable_root)
-        }
-    });
-    match result {
-        Ok(version) => version,
-        Err(error) => {
-            let _ = host.log(
-                LogLevel::Warn,
-                "osu!lazer version discovery failed; identifying without a version",
-                CborValue::Map(vec![(
-                    CborValue::Text("error".to_owned()),
-                    CborValue::Text(error.to_string()),
-                )]),
-            );
-            String::new()
-        }
-    }
 }
 
 impl ConcurrentPlugin for OsuPlugin<VtableHostServices> {

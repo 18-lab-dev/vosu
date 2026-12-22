@@ -3,7 +3,7 @@ use vosu_plugin_api::{DemandChanged, FieldSelector, FocusChanged};
 
 #[test]
 fn selected_error_subtrees_enable_collection_without_an_effective_precise_lane() {
-    let (plugin, _data) = hermetic(RecordingHost::default(), Platform::Windows);
+    let (plugin, _data) = hermetic(RecordingHost::default(), Platform::Linux);
     plugin
         .dispatch(
             Message::SessionAttached(attached(61105, 61105, "osu!.exe", Bitness::X86)),
@@ -81,7 +81,7 @@ impl HostServices for ReentrantHost {
 #[test]
 fn identify_reentrant_controls_are_retained_until_session_registration() {
     let host = ReentrantHost::default();
-    let (plugin, _data) = hermetic(host.clone(), Platform::Windows);
+    let (plugin, _data) = hermetic(host.clone(), Platform::Linux);
     let plugin = Arc::new(plugin);
     host.plugin.set(Arc::downgrade(&plugin)).unwrap();
     plugin
@@ -105,7 +105,7 @@ fn identify_reentrant_controls_are_retained_until_session_registration() {
 
 #[test]
 fn precise_only_demand_does_not_opt_in_to_error_collection() {
-    let (plugin, _data) = hermetic(RecordingHost::default(), Platform::Windows);
+    let (plugin, _data) = hermetic(RecordingHost::default(), Platform::Linux);
     plugin
         .dispatch(
             Message::SessionAttached(attached(61107, 61107, "osu!.exe", Bitness::X86)),

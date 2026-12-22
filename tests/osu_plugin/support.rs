@@ -378,11 +378,19 @@ impl Harness {
             .unwrap();
         (events, commands)
     }
+    /// A running stable client: under Wine on Linux, beside the client's own
+    /// files on Windows.
     pub fn record(pid: u32, args: &[&str]) -> ProcessRecord {
         ProcessRecord {
             pid,
             name: "osu!.exe".into(),
-            path: "/games/osu!.exe".into(),
+            path: if cfg!(windows) {
+                client_folder("stable", "bass.dll", "").join("osu!.exe")
+            } else {
+                "/games/wine-preloader".into()
+            }
+            .to_string_lossy()
+            .into_owned(),
             command_line: std::iter::once("osu!.exe")
                 .chain(args.iter().copied())
                 .collect::<Vec<_>>()
@@ -424,6 +432,18 @@ impl Drop for Harness {
             plugin::test_support::clear_session_memory(pid);
         }
     }
+}
+/// A folder holding the one `file` that marks an installed client.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a disposable marker file in Cargo's own test scratch directory"
+)]
+pub fn client_folder(name: &str, file: &str, contents: &str) -> std::path::PathBuf {
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("vosu-client-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(file), contents).unwrap();
+    folder
 }
 pub fn eventually(predicate: impl Fn() -> bool) {
     let deadline = Instant::now() + WAIT;

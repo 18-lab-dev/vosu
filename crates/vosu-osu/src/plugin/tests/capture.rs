@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn b2_settings_update_existing_and_future_sessions() {
-    let (plugin, _data_dir) = hermetic(RecordingHost::default(), Platform::Windows);
+    let (plugin, _data_dir) = hermetic(RecordingHost::default(), Platform::Linux);
     plugin
         .dispatch(
             Message::SessionAttached(attached(61059, 61059, "osu!.exe", Bitness::X86)),
@@ -49,7 +49,7 @@ fn b2_settings_update_existing_and_future_sessions() {
 
 #[test]
 fn settings_update_holds_ordering_lock_through_watch_publication() {
-    let (plugin, _data_dir) = hermetic(RecordingHost::default(), Platform::Windows);
+    let (plugin, _data_dir) = hermetic(RecordingHost::default(), Platform::Linux);
     plugin
         .dispatch(
             Message::SessionAttached(attached(61069, 61069, "osu!.exe", Bitness::X86)),

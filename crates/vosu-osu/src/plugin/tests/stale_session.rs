@@ -25,7 +25,6 @@ fn stale_identify_is_benign_and_never_registers_a_reader() {
         .unwrap();
     let state = plugin.state.lock().unwrap();
     assert!(state.sessions.is_empty());
-    assert!(state.named_stable_handles.is_empty());
 }
 
 #[test]
@@ -35,7 +34,7 @@ fn stale_decline_is_benign_but_other_lifecycle_errors_propagate() {
         vosu_status::VOSU_ERR_INVALID_ARGUMENT,
         vosu_status::VOSU_ERR_PERMISSION_DENIED,
     ] {
-        let (plugin, _data_dir) = hermetic(RefusingHost(status), Platform::Windows);
+        let (plugin, _data_dir) = hermetic(RefusingHost(status), Platform::Linux);
         let mut decline = attached(8702, 0, "osu!.exe", Bitness::X86);
         decline.argv = None;
         decline.command_line = Some("osu!.exe --tournament".into());

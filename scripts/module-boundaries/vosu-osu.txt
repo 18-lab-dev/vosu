@@ -1,4 +1,6 @@
 plugin -> classify
+plugin -> confirm
+confirm -> classify
 plugin -> memory
 plugin -> scan
 plugin -> session

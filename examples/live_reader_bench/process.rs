@@ -433,6 +433,18 @@ pub(super) fn run(args: &Args) -> Result<()> {
         // the graph lives in a separate real native process.
         target.name = "osu!.exe".into();
         target.bitness = vosu_plugin_api::Bitness::X86;
+        // A stable client: Wine's loader on Linux, its own files on Windows.
+        let client = rig.root.path().join("client");
+        std::fs::create_dir(&client)?;
+        write_file(&client.join("bass.dll"), b"")?;
+        target.path = client
+            .join(if cfg!(windows) {
+                "osu!.exe"
+            } else {
+                "wine-preloader"
+            })
+            .to_string_lossy()
+            .into_owned();
     }
     rig.host.process_appeared(target);
     let client = if args.client == vosu_osu_model::enums::ClientType::Stable {

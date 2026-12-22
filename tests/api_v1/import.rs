@@ -89,10 +89,16 @@ fn real_osu_import_action_http_registry_schema_and_terminal() {
     assert!(h.host.get("vosu.osu.beatmap.export").is_none());
     assert_eq!(descriptor.version, semver::Version::new(1, 0, 0));
     let mut process = record(917311, "osu!.exe");
+    // Wine's loader proves a stable client on Linux, its files on Windows.
+    std::fs::write(h.root.path().join("bass.dll"), "").unwrap();
     process.path = h
         .root
         .path()
-        .join("osu!.exe")
+        .join(if cfg!(windows) {
+            "osu!.exe"
+        } else {
+            "wine-preloader"
+        })
         .to_string_lossy()
         .into_owned();
     process.argv = Some(vec![process.path.clone()]);

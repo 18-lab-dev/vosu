@@ -3,7 +3,7 @@
 //! identity: its `manifest.toml` (embedded as [`MANIFEST`]), its
 //! `settings.schema.json` (embedded as [`SETTINGS_SCHEMA`]), and the D19
 //! settings shape ([`settings::OsuSettings`]). P2 adds attach
-//! classification/decline/identify ([`classify`]) and the
+//! classification/decline/identify ([`classify`], [`confirm`]) and the
 //! `ConcurrentPlugin` entry point ([`plugin::OsuPlugin`]).
 //! [`memory::PlanProcessMemory`] and
 //! [`scan::PlanScanBackend`]/[`scan::ScanWaiters`] (P3) are the
@@ -35,6 +35,7 @@ pub mod actions;
 pub mod bench_capture;
 pub mod capture;
 pub mod classify;
+pub mod confirm;
 pub mod demand;
 #[cfg(feature = "bench-harness")]
 pub mod fixtures;
