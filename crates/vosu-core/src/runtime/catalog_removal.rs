@@ -615,6 +615,29 @@ mod tests {
             kind: InstalledKind::Tool,
             id: id.into(),
         };
+        // The next package with this id is not trusted for the removed one.
+        let trusted = || {
+            let saved = fs::read(config.join("tools/state.json")).unwrap();
+            let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+            saved["gone"]["trusted"].clone()
+        };
+        tools.set_trusted("gone", true).unwrap();
+        assert_eq!(trusted(), true);
+        let plan = RemovalPlan {
+            removals: vec![crate::catalog::installed::Removal {
+                kind: InstalledKind::Tool,
+                id: "gone".into(),
+                version: "1.0.0".into(),
+                source: crate::catalog::sources::SourceIdentity::parse("acme/tools")
+                    .unwrap()
+                    .identity,
+                fixture: false,
+                reason: crate::catalog::installed::RemovalReason::Explicit,
+            }],
+            dropped_optional: Vec::new(),
+        };
+        removal.removed(&plan).await;
+        assert_eq!(trusted(), false);
         // No `tool.` settings are offered as a removed plugin's.
         assert_eq!(
             removal.leftovers().await,

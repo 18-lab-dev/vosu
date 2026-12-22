@@ -5,12 +5,14 @@ use super::commit::{FaultPoint, Faults};
 use super::tests::{OFFICIAL, Plaintext, Server, TARGET, prerequisites, record, sha, zip};
 use super::*;
 use crate::catalog::{
+    approvals::BackendArtifact,
     data_owner::{BackendOwner, DataChoice},
     installed::InstalledGraph,
     plans::{self, CatalogJob, Confirmation, PinnedPlan, PlanError, PlanRegistry},
     resolver::{BuiltinProviders, Candidate, Installed, Request, Snapshot},
     sources::SourceRecord,
 };
+use crate::plugin::approval::Sha256Digest;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -342,6 +344,51 @@ async fn any_change_below_the_backend_drops_the_approval_and_so_does_going_back(
         ..first
     };
     assert!(fixture.install(&back).await);
+}
+
+/// The plan binds an approval to the reviewed digest. The commit does not rely
+/// on that: it records an approval only for the backend it installs.
+#[tokio::test]
+async fn the_commit_itself_ignores_an_approval_of_another_backend() {
+    let approved = |tool: &str, source: &str, digest| {
+        Approval::Backend(BackendArtifact {
+            tool: tool.into(),
+            source: record(source, false).identity,
+            backend_sha256: Sha256Digest(digest),
+        })
+    };
+    let right = release("1.0.0", "one", "native one");
+    let digest = right.digest().backend_sha256;
+    for (approval, expected) in [
+        (approved("meter", USER, digest), true),
+        (approved("meter", USER, [7; 32]), false),
+        (approved("other", USER, digest), false),
+        (approved("meter", "acme/other", digest), false),
+    ] {
+        let fixture = Fixture::new(record(USER, false)).await;
+        let plan = fixture.plan(&right.publish(&fixture.server, Some(right.digest())));
+        let schemas = crate::state::schema::SchemaRegistry::with_core().unwrap();
+        let context = prepare::PrepareContext {
+            layout: fixture.store.layout(),
+            transport: &Plaintext(PublicPackageTransport::new(fixture.server.client())),
+            common_defs: &Arc::new(schemas.common_defs().clone()),
+            cancel: &CancellationToken::new(),
+        };
+        let prepared = prepare::prepare(&context, &plan.adds()[0]).await.unwrap();
+        let Ok(committed) = commit::commit(
+            fixture.store.layout(),
+            &fixture.store.snapshot(),
+            vec![prepared],
+            std::slice::from_ref(&approval),
+            Faults::default(),
+            |_, _| false,
+            |_| Ok(()),
+        ) else {
+            panic!("the package itself is fine");
+        };
+        let backend = committed.records[0].backend.as_ref().unwrap();
+        assert_eq!(backend.is_approved(), expected, "{approval:?}");
+    }
 }
 
 #[tokio::test]
