@@ -59,6 +59,7 @@ fn tool(id: &str, servable: bool) -> Arc<ToolPresentation> {
         ("web/app.js", "export {}"),
         ("web/sub/index.html", "sub"),
         ("web/api/x", "must never be served"),
+        ("web/engine.wasm", "\0asm"),
         ("art/icon.svg", "<svg/>"),
     ]
     .into_iter()
@@ -147,6 +148,10 @@ async fn static_ui_art_settings_and_deleted_proxy_paths() {
     assert_eq!(response.status, 200);
     assert!(body.is_empty());
     assert_eq!(header(&response, "content-length"), Some("9"));
+    // `WebAssembly.compileStreaming` rejects any other value, a charset included.
+    let (response, body) = respond(&routes, "GET", "/tools/demo/engine.wasm").await;
+    assert_eq!((response.status, &body[..]), (200, &b"\0asm"[..]));
+    assert_eq!(header(&response, "content-type"), Some("application/wasm"));
     let (response, _) = respond(&routes, "GET", "/tools/demo").await;
     assert_eq!(response.status, 302);
     assert_eq!(header(&response, "location"), Some("/tools/demo/"));

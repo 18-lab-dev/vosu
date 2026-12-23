@@ -147,7 +147,9 @@ pub fn content_type(path: &std::path::Path) -> &'static str {
         "ttf" => "application/font-ttf; charset=utf-8",
         "eot" => "application/vnd.ms-fontobject; charset=utf-8",
         "otf" => "application/font-otf; charset=utf-8",
-        "wasm" => "application/wasm; charset=utf-8",
+        // No charset, unlike the rest of upstream's table: browsers compile WebAssembly while it
+        // downloads only when the type is exactly this.
+        "wasm" => "application/wasm",
         "aac" => "audio/aac; charset=utf-8",
         "abw" => "application/x-abiword; charset=utf-8",
         "apng" => "image/apng; charset=utf-8",

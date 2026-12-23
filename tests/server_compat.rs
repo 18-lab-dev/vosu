@@ -610,6 +610,8 @@ fn file_range_mime_and_path_security_matrix_is_strict() {
         content_type(Path::new("x.mp3")),
         "audio/mpeg; charset=utf-8"
     );
+    // Upstream adds a charset here too, but browsers then refuse to compile while streaming.
+    assert_eq!(content_type(Path::new("x.wasm")), "application/wasm");
     assert_eq!(trailing_slash_location("/counter?x=1"), "/counter/?x=1");
 
     let root = TempDir::new().unwrap();

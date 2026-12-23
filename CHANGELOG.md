@@ -23,6 +23,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
   still work. The launch URL from `POST /api/tools/<id>/launch` now opens
   `/tools/_host/v1/launch` and carries `vosu-launch` in its query instead of
   the fragment. See [Service workers](docs/tools/protocol.md#service-workers).
+- Tools and overlays that use WebAssembly start faster: the browser can now
+  compile the code while it downloads, and no longer logs a warning about its
+  type.
 - A tool can bring its own native code and is still one thing on the
   dashboard: one entry on **Tools**, one version, one approval and one
   **Settings** dialog. Before, such a tool needed a separate plugin with its
