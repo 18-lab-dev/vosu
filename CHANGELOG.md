@@ -134,7 +134,7 @@ All notable user-visible changes to vosu are documented here. Older sections are
   values. This also applies to maps that cannot be calculated.
 - Maps with hundreds of thousands of timing points load in under a second
   instead of more than half a minute.
-- Stars, pp and object counts now include long notes written without a colon
+- Stars, pp and maximum combo now include long notes written without a colon
   after their end time, as in most O2Jam conversions. vosu dropped them, so
   such maps showed far too few stars. This also applies to
   `/api/calculate/pp`.
@@ -149,7 +149,7 @@ All notable user-visible changes to vosu are documented here. Older sections are
   Easy or Difficulty Adjust in a way osu! does not, because misses are now
   estimated from the map's own values.
 - osu!: pp for plays with misses now matches osu! to the last digit. It was off
-  by up to 0.03% because a note without reading difficulty was counted.
+  by up to about 0.1% because a note without reading difficulty was counted.
 - osu!catch: stars, pp and strain graphs now match osu!'s own calculator. They
   were slightly off on almost every map with sliders, and far too high on maps
   with objects outside the playfield. A slider shorter than a millisecond no
@@ -730,6 +730,38 @@ Plugin manifests, the plugin ABI and API v1 may still change before 2.0.0.
   read boundary, and batch lazer's forty visualizer amplitudes in one plan.
 - Finish shutdown cleanup after a background task panics, joining the config
   and log writers before returning the original error instead of hanging on exit.
+
+## 1.2.7 - 2026-12-22
+
+Stars and pp change in this release. They were wrong in the cases below and now match osu!'s own calculator.
+
+### Stars and pp
+
+- **Hard Rock and Easy:** stars, pp and strain graphs are now right in osu!, osu!taiko and osu!catch. vosu applied the changes these mods make to circle size, approach rate, accuracy and slider speed twice. With Hard Rock, stars were about 15% too high on a typical osu! map. The CS, AR, OD and HP shown were already right.
+- **O2Jam conversions in osu!mania:** long notes in these maps are now counted. vosu skipped them on most O2Jam conversions, so stars, pp and maximum combo were far too low, and some maps showed no values at all.
+- **Long sliders and long notes near the end of a map:** if one of them ends after the last object, vosu now counts it and everything after it in osu! and osu!mania. Leaving them out cost up to 0.4 stars on real maps.
+- **osu!catch:** stars and pp were slightly off on almost every map with sliders, by 0.03% on a typical map and 7% on the worst one checked. Very short sliders no longer stop the calculation.
+- **osu!stable plays with misses or a broken combo:** pp with Hard Rock or Easy now uses the same estimate of misses as osu!.
+- **osu! plays with misses:** pp was up to about 0.1% off, because one note too many was counted as hard to read.
+
+### Compared with tosu
+
+- On osu! and osu!mania maps where a slider or long note ends after the last object, vosu now shows higher stars and pp than tosu, which leaves those objects out.
+- `/api/calculate/pp` now counts the long notes in O2Jam conversions. tosu's version of this endpoint skips them, so its values are lower on those maps.
+
+### Performance
+
+- Maps with hundreds of thousands of timing points load in about a second instead of more than half a minute.
+
+## 1.2.6 - 2026-11-24
+
+### Updater
+
+- Report and compare the running version correctly. vosu 1.2.5 identified itself as 0.1.0, the version of an internal library, so its update check offered 1.2.5 itself as a major update, and accepting it reinstalled the same version. The dashboard and **Settings / About** also showed 0.1.0, as did console log lines and the User-Agent of update and community-catalog requests. All of them now use the executable's own version.
+
+### Windows
+
+- Retry transient module-snapshot failures while osu! is loading or unloading modules, avoiding failed attachment at startup. Retries are limited to eight attempts for Windows errors 24 and 299; other snapshot failures still return immediately.
 
 ## 1.2.5 - 2026-11-22
 
