@@ -396,6 +396,33 @@ ApproachRate:9
         assert_eq!(signed_zero.effects, vec![(0.0, false)]);
     }
 
+    /// Comparing every time with all earlier ones takes over a minute here. The bound leaves a
+    /// slow machine more than ten times what the indexed lookup needs.
+    #[test]
+    fn many_timing_points_load_in_linear_time() {
+        use std::fmt::Write;
+        const POINTS: usize = 150_000;
+        let mut source = String::from("[TimingPoints]\n");
+        for index in 0..POINTS {
+            writeln!(source, "{index},500,4,2,1,80,1,{}", index % 2).unwrap();
+        }
+        // The first and last time again, which must not replace the earlier points.
+        source += "0,400,4,2,1,80,1,1\n149999,400,4,2,1,80,1,0\n";
+
+        let started = std::time::Instant::now();
+        let data = source_timing_data(&source);
+        let control_points = source_slider_control_points(&source, 200_000.0);
+        let elapsed = started.elapsed();
+
+        assert_eq!(data.beat_lengths.len(), POINTS);
+        assert_eq!(data.effects.len(), POINTS);
+        assert!(data.beat_lengths.iter().all(|point| point.beat_len == 500.0));
+        assert_eq!(data.effects[0], (0.0, false));
+        assert_eq!(data.effects[POINTS - 1], (149_999.0, true));
+        assert_eq!(control_points, (500.0, 1.0));
+        assert!(elapsed.as_secs() < 10, "{elapsed:?}");
+    }
+
     #[test]
     fn raw_prefix_tokens_drive_reported_objects_timing_kiai_and_breaks() {
         let content = OSU
