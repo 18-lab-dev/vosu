@@ -70,6 +70,9 @@ pub struct Replay {
     assets: Materialized,
     _dirs: TempDir,
     _serial: MutexGuard<'static, ()>,
+    /// Last, so that it also covers dropping the runtime.
+    #[cfg(windows)]
+    _stall: super::stall::Watch,
 }
 
 impl Replay {
@@ -117,6 +120,8 @@ impl Replay {
         // attach. Another selected session needs `focus_priority`.
         let priority = selected.filter(|s| *s != foreground.unwrap_or(0));
         let serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(windows)]
+        let stall = super::stall::Watch::start();
         let (events, attached) = mpsc::sync_channel(recorded.roster.len().max(1));
         *game::SETUP.lock().unwrap() = Some(game::Plan {
             sessions: recorded
@@ -176,6 +181,8 @@ impl Replay {
             assets: materialized,
             _dirs: dirs,
             _serial: serial,
+            #[cfg(windows)]
+            _stall: stall,
         };
         if !created {
             return Err("the composition did not create the replay game".into());

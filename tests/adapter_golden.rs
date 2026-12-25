@@ -44,6 +44,9 @@ mod replay_cases;
 mod routes;
 #[path = "adapter_golden/source.rs"]
 mod source;
+#[cfg(windows)]
+#[path = "adapter_golden/stall.rs"]
+mod stall;
 #[path = "adapter_golden/synthetic.rs"]
 mod synthetic;
 #[path = "adapter_golden/websocket.rs"]
