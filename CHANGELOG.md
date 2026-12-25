@@ -18,6 +18,7 @@ These changes match osu!lazer 2026.1223.1.
 - osu! stars and pp match osu! on long maps in the last digits too. They were off by at most 0.0002%.
 - Objects placed outside the playfield are moved to its edge, as osu! does. This changes stars and pp of such maps in all modes.
 - Maps saved in osu!lazer's editor keep the decimals of object positions, so their stars match osu!.
+- osu!stable plays: pp estimates misses from the score as osu! does now. This changes pp on a few maps where osu! got stable's score multiplier wrong before, and for plays with a score of 0, as with Relax.
 
 ## 1.2.7 - 2026-12-22
 

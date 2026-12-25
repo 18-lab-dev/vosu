@@ -181,6 +181,13 @@ fn committed_csharp_custom_scores_replay_every_signed_counter_and_nan_input() {
             .iter()
             .find(|contract| contract.id == format!("custom-score-{name}"))
             .expect("missing custom score contract");
+        let mut expected = contract.expected.clone();
+        if mode == Ruleset::Osu {
+            // The recorded calculator estimates misses from any stable total score. osu! has since
+            // limited that to positive ones and counts the 16 misses of this score instead.
+            assert!(expected["score"]["totalScore"].as_i64().unwrap() < 0);
+            expected["performance"]["effectiveMissCount"] = json!(16.0);
+        }
         let mut score_json = contract.expected["score"].clone();
         score_json["accuracy"] = json!(0.0);
         let mut score: ScoreInfoData = serde_json::from_value(score_json).unwrap();
@@ -207,7 +214,7 @@ fn committed_csharp_custom_scores_replay_every_signed_counter_and_nan_input() {
         });
         compare_oracle(
             &actual,
-            &contract.expected,
+            &expected,
             &format!("/{}", contract.id),
             &mut mismatches,
         );

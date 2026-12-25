@@ -133,7 +133,7 @@ pub const SOURCE_PORTS: &[SourcePort] = &[
         scope: "osu.performance-reading-legacy-misses",
         authority: SourceAuthority::MitUpstream,
         upstream: Some(
-            "MaxOhn/rosu-pp@27a67242 src/osu/performance; ppy/osu@97e94bab osu.Game.Rulesets.Osu/Difficulty/{OsuPerformanceCalculator.cs,OsuLegacyScoreMissCalculator.cs}; ppy/osu@fe30ae7e OsuPerformanceCalculator.cs accuracy/miss-penalty clamps",
+            "MaxOhn/rosu-pp@27a67242 src/osu/performance; ppy/osu@97e94bab osu.Game.Rulesets.Osu/Difficulty/{OsuPerformanceCalculator.cs,OsuLegacyScoreMissCalculator.cs}; ppy/osu@fe30ae7e OsuPerformanceCalculator.cs accuracy/miss-penalty clamps; ppy/osu@fbbb469a OsuPerformanceCalculator.cs positive legacy total score and osu.Game/Rulesets/Objects/Legacy/LegacyRulesetExtensions.cs",
         ),
         specification: None,
         implementation: "crates/vosu-pp/rosu-pp-api/src/osu/performance",

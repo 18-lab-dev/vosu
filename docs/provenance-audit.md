@@ -446,6 +446,12 @@ decoding, since `beee8ebe` (2026-09-24), and keeps decimals from format 128 on
 (`ConvertHitObjectParser.cs`). `model/beatmap/decode.rs` now does both.
 `/api/calculate/pp` uses the published rosu-pp crate and does neither.
 
+**Misses estimated from a stable score.** `CalculateDifficultyPeppyStars` uses
+stable's float arithmetic since ppy/osu#39172 (`util/ruleset_ext.rs`), and
+`OsuPerformanceCalculator` ignores a stable total score that is not positive
+(`osu/performance/calculator.rs`). One recorded score has a negative total; its
+test takes the new estimate.
+
 ## Integrity and packaging
 
 Since 2026-10-10 ([ADR 0012](decisions/0012-simplify-provenance-checks.md)),
