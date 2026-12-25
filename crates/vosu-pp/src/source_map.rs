@@ -322,7 +322,7 @@ pub const SOURCE_PORTS: &[SourcePort] = &[
         scope: "wrapper.play-beatmap-parse-convert-mods",
         authority: SourceAuthority::Mixed,
         upstream: Some(
-            "MaxOhn/rosu-pp@27a67242 Beatmap conversion and Difficulty APIs and src/util/random/csharp.rs; rosu-mods 0.4.0 MIT public API; ppy/osu@97e94bab osu.Game.Rulesets.{Osu,Taiko,Mania}/Mods/*Random.cs, OsuHitObjectGenerationUtils.cs, ManiaMod{Mirror,HoldOff,Invert}.cs, TaikoModSimplifiedRhythm.cs, ModDifficultyAdjust.cs, osu.Game/Rulesets/Mods/{ModHardRock,ModEasy}.cs and mode-specific subclasses; osu.Game/Rulesets/Objects/Legacy/ConvertHitObjectParser.cs number and sample-info leniency; dotnet/runtime@15872212 Random.CompatImpl.cs",
+            "MaxOhn/rosu-pp@27a67242 Beatmap conversion and Difficulty APIs and src/util/random/csharp.rs; rosu-mods 0.4.0 MIT public API; ppy/osu@97e94bab osu.Game.Rulesets.{Osu,Taiko,Mania}/Mods/*Random.cs, OsuHitObjectGenerationUtils.cs, ManiaMod{Mirror,HoldOff,Invert}.cs, TaikoModSimplifiedRhythm.cs, ModDifficultyAdjust.cs, osu.Game/Rulesets/Mods/{ModHardRock,ModEasy}.cs and mode-specific subclasses; osu.Game/Rulesets/Objects/Legacy/ConvertHitObjectParser.cs number and sample-info leniency; ppy/osu@fbbb469a ConvertHitObjectParser.cs object positions; dotnet/runtime@15872212 Random.CompatImpl.cs",
         ),
         specification: Some(BLACK_BOX_SPEC),
         implementation: "crates/vosu-pp/src/{beatmap.rs,beatmap/random.rs,mods.rs}; crates/vosu-pp/rosu-pp-api/src/model/beatmap/decode.rs",

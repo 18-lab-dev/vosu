@@ -57,6 +57,9 @@ upstream's in these cases:
 - `/api/calculate/pp` on maps with long notes written `end,sample` instead of
   `end:sample`, as in O2Jam conversions. Upstream's endpoint drops those notes. Its
   live calculator reads them.
+- Maps with objects outside the playfield. vosu moves them to its edge, as osu!
+  has done since September 2026. Upstream's live calculator uses an older osu!
+  revision, and `/api/calculate/pp` leaves them where they are on both sides.
 
 Pinned calculator, map-parser, and osu! framework revisions are declared in `Cargo.toml` metadata and evidenced under `tools/oracle/`, `crates/vosu-pp/rosu-map-api/`, and `crates/vosu-pp/rosu-pp-api/`. Treat these pinned API forks and their licenses/source mappings as provenance rather than ordinary application code.
 

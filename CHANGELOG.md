@@ -16,6 +16,8 @@ All notable user-visible changes to vosu are documented here. Older sections are
 These changes match osu!lazer 2026.1223.1.
 
 - osu! stars and pp match osu! on long maps in the last digits too. They were off by at most 0.0002%.
+- Objects placed outside the playfield are moved to its edge, as osu! does. This changes stars and pp of such maps in all modes.
+- Maps saved in osu!lazer's editor keep the decimals of object positions, so their stars match osu!.
 
 ## 1.2.7 - 2026-12-22
 

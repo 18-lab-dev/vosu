@@ -441,6 +441,11 @@ without dropping another, since `2655426e` (2026-07-07), and counts exact sectio
 lengths towards the limit although it stores rounded ones.
 `osu/difficulty/skills/aim.rs` now does both.
 
+**Object positions.** osu! moves objects to positions between 0 and 512 while
+decoding, since `beee8ebe` (2026-09-24), and keeps decimals from format 128 on
+(`ConvertHitObjectParser.cs`). `model/beatmap/decode.rs` now does both.
+`/api/calculate/pp` uses the published rosu-pp crate and does neither.
+
 ## Integrity and packaging
 
 Since 2026-10-10 ([ADR 0012](decisions/0012-simplify-provenance-checks.md)),

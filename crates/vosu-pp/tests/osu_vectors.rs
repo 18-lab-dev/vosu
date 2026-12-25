@@ -1,7 +1,7 @@
 //! Charts that each hold one rule of osu!'s calculator, with values from its 2026.1223.1 release.
 use std::fmt::Write;
 
-use vosu_pp::{DifficultyConfig, LiveLazerEngine, ParsedBeatmap, StructuredMod};
+use vosu_pp::{DifficultyConfig, LiveLazerEngine, ParsedBeatmap, Ruleset, StructuredMod};
 
 fn chart(version: u8, mode: u8, objects: &str) -> String {
     format!(
@@ -58,5 +58,40 @@ fn a_long_map_keeps_as_many_sections_as_osu() {
     ] {
         engine.apply_mods(&mut map, &mods).unwrap();
         close(stars(&map), expected, &format!("{mods:?}"));
+    }
+}
+
+/// osu! moves objects outside the playfield to its edge while it reads the map.
+#[test]
+fn objects_outside_the_playfield_are_moved_to_its_edge() {
+    let objects = "60,60,1000,1,0\n-90,200,1300,1,0\n600,420,1600,1,0\n640,-50,1900,2,0,L|400:100,1,150\n300,700,2500,1,0\n-40,100,2700,2,0,L|200:300,1,140\n512,512,3300,1,0\n256,192,3600,1,0\n";
+    let engine = LiveLazerEngine;
+    for (source, mode, expected) in [
+        (0, Ruleset::Osu, 1.874_604_061_856_343_8),
+        (0, Ruleset::Taiko, 0.381_374_337_040_917_3),
+        (0, Ruleset::Catch, 1.176_669_651_614_866),
+        (0, Ruleset::Mania, 0.478_270_092_239_694_3),
+        (1, Ruleset::Taiko, 0.458_817_057_759_104_36),
+        (2, Ruleset::Catch, 1.176_669_651_614_866),
+        (3, Ruleset::Mania, 0.405_330_800_808_532_95),
+    ] {
+        let map = engine.parse_str(&chart(14, source, objects)).unwrap();
+        let map = engine.convert(&map, mode).unwrap();
+        close(stars(&map), expected, &format!("{source} as {mode:?}"));
+    }
+}
+
+/// Maps saved by osu!lazer keep the decimals of a position. Older formats drop them.
+#[test]
+fn only_lazer_formats_keep_decimals_of_positions() {
+    let objects = "60.5,60.75,1000,1,0\n140.25,200.5,1300,1,0\n400.875,320.125,1600,1,0\n200.5,50.25,1900,2,0,L|400.5:100.75,1,150\n300.375,300.625,2500,1,0\n40.5,100.5,2700,2,0,L|200.25:300.5,1,140\n";
+    for (version, expected) in [
+        (14, 1.040_440_097_360_780_1),
+        (128, 1.040_426_277_358_137_2),
+    ] {
+        let map = LiveLazerEngine
+            .parse_str(&chart(version, 0, objects))
+            .unwrap();
+        close(stars(&map), expected, &format!("format {version}"));
     }
 }
