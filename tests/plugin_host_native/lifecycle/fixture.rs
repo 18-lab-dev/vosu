@@ -10,6 +10,8 @@
 //!   constructor saw it, so it records the confinement before any plugin
 //!   code beyond the constructor ran.
 //! - `create`, `destroy`: written when each runs.
+//! - `worker`: written by the [`Mode::WorkerOutlivesDestroy`] thread once
+//!   the test wrote the file `release` into the marker directory.
 //! - `dispatch`: written by the first `dispatch`, holding the status each
 //!   probe `send` returned (see [`SENDS`]).
 
@@ -31,6 +33,8 @@ pub enum Mode {
     WrongAbi = 4,
     /// No `vosu_plugin_entry_v1` export.
     NoEntry = 5,
+    /// `create` starts a thread that `destroy` does not stop.
+    WorkerOutlivesDestroy = 6,
 }
 
 /// The probe sends the first `dispatch` makes, in marker order.
@@ -51,11 +55,14 @@ const SOURCE: &str = r#"
 #define FIXTURE_EXPORT __declspec(dllexport)
 static unsigned long fixture_pid(void) { return (unsigned long)GetCurrentProcessId(); }
 static void pause_forever(void) { for (;;) Sleep(1000); }
+static void pause_briefly(void) { Sleep(1); }
 #else
+#include <pthread.h>
 #include <unistd.h>
 #define FIXTURE_EXPORT __attribute__((visibility("default")))
 static unsigned long fixture_pid(void) { return (unsigned long)getpid(); }
 static void pause_forever(void) { for (;;) sleep(1); }
+static void pause_briefly(void) { usleep(1000); }
 #endif
 
 static void marker(const char *probe, const char *text) {
@@ -79,6 +86,27 @@ __attribute__((constructor)) static void fixture_constructor(void) {
     if (file) { used = fread(status, 1, sizeof status - 1, file); fclose(file); }
     status[used] = 0;
     marker("constructor", status);
+}
+#endif
+
+static void run_worker(void) {
+    FILE *release;
+    while (!(release = fopen(FIXTURE_DIR "/release", "rb"))) pause_briefly();
+    fclose(release);
+    marker("worker", "ran\n");
+}
+
+#ifdef _WIN32
+static DWORD WINAPI worker(LPVOID unused) { (void)unused; run_worker(); return 0; }
+static int start_worker(void) {
+    HANDLE thread = CreateThread(NULL, 0, worker, NULL, 0, NULL);
+    return thread && CloseHandle(thread);
+}
+#else
+static void *worker(void *unused) { (void)unused; run_worker(); return NULL; }
+static int start_worker(void) {
+    pthread_t thread;
+    return !pthread_create(&thread, NULL, worker, NULL) && !pthread_detach(thread);
 }
 #endif
 
@@ -110,6 +138,7 @@ static void *fixture_create(const vosu_host_services *host, void *host_ctx, vosu
     (void)init;
     if (FIXTURE_MODE == 1) { marker("create", "null\n"); return NULL; }
     if (FIXTURE_MODE == 2) { marker("create", "hang\n"); pause_forever(); }
+    if (FIXTURE_MODE == 6 && !start_worker()) return NULL;
     fixture *self = calloc(1, sizeof *self);
     if (!self) return NULL;
     self->host = host;

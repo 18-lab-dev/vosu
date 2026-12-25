@@ -103,6 +103,7 @@ then cancels/closes/notifies after unlock.
   Plugin destroy joins lookup workers unconditionally, within a 4.5-second
   budget; a worker is not left running merely because its lookup is still
   pending (A2b).
+- Core never unmaps an in-process library once it loaded it, not even after `destroy` or a refused load. A thread the plugin started may therefore still run its own code after `destroy` returned, but it must not use `host` or `host_ctx` any more.
 
 ## 5. Error model
 

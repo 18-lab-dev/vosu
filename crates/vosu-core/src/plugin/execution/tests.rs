@@ -222,12 +222,9 @@ fn bundled_packages_stay_local_with_bundled_provenance() {
     )
     .unwrap();
     assert_eq!(loaded[0].origin(), PackageOrigin::Bundled);
-    let Execution::Local(code) = loaded[0].execution() else {
-        panic!("a bundled plugin must stay in-process");
-    };
     assert!(
-        code.library.is_none(),
-        "bundled code is linked, never dlopened"
+        matches!(loaded[0].execution(), Execution::Local(_)),
+        "a bundled plugin must stay in-process"
     );
 }
 

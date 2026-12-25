@@ -99,8 +99,7 @@ impl LoadedPlugin {
     }
 
     /// How this package runs: local code, or a process package core never
-    /// enters. A local development library stays mapped for as long as
-    /// either this value or an instance built from it is alive.
+    /// enters.
     pub fn execution(&self) -> &Execution {
         &self.execution
     }
@@ -210,10 +209,7 @@ pub fn load_bundled(
             Ok(LoadedPlugin {
                 manifest,
                 origin: PackageOrigin::Bundled,
-                execution: Execution::Local(LocalCode {
-                    vtable,
-                    library: None,
-                }),
+                execution: Execution::Local(LocalCode { vtable }),
                 settings_schema,
                 action_schemas,
                 compiled_action_schemas,

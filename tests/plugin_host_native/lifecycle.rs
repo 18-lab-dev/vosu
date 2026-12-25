@@ -386,6 +386,28 @@ fn lifecycle_send_statuses_match_the_in_process_runtime() {
     assert_eq!(observed[0], observed[1], "in-process vs process statuses");
 }
 
+/// A thread an in-process plugin leaves behind keeps running its library's
+/// code after `destroy` and after core dropped the package.
+#[test]
+fn lifecycle_an_in_process_library_stays_mapped_for_threads_that_outlive_destroy() {
+    let scenario = Scenario::package("worker", Mode::WorkerOutlivesDestroy, "in-process");
+    scenario.create().unwrap();
+    scenario.destroy();
+    let Scenario {
+        root: _root,
+        markers,
+        loaded,
+        host,
+        runtime,
+    } = scenario;
+    drop((loaded, host, runtime));
+
+    std::fs::write(markers.join("release"), "").unwrap();
+    let (pid, _) = fixture::wait_marker(&markers, "worker", BOUND)
+        .expect("the plugin's thread still runs after destroy");
+    assert_eq!(pid, std::process::id());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn lifecycle_library_constructor_runs_only_after_the_privilege_drop() {

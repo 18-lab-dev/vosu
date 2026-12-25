@@ -187,7 +187,9 @@ pub(super) fn run(endpoint: Endpoint) -> i32 {
         return EXIT_CHANNEL_LOST;
     }
 
-    let status = match runtime.wait() {
+    // Plugin threads may outlive `destroy` until this process exits;
+    // `load_library` never unmaps the code they run.
+    match runtime.wait() {
         services::Outcome::Destroy(runtime) => {
             // Every queued dispatch finished and the worker is joined.
             let destroy = vtable.destroy.expect("check_descriptor verified destroy");
@@ -202,11 +204,7 @@ pub(super) fn run(endpoint: Endpoint) -> i32 {
             }
         }
         services::Outcome::Lost => EXIT_CHANNEL_LOST,
-    };
-    // Plugin threads may outlive `destroy` until this process exits; they
-    // must never find the library unmapped.
-    std::mem::forget(code);
-    status
+    }
 }
 
 /// The stage and code of a failed load (§7.6: `library` or `abi`).

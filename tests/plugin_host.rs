@@ -231,11 +231,8 @@ fn development_plugin_instance_outlives_a_dropped_loaded_plugin() {
     .expect("creating the dlopen'd echo plugin instance");
 
     // Drop the `LoadedPlugin` (and the temp directory it was `dlopen`ed
-    // from) right away: the P0 finding had `PluginInstance` hold no
-    // reference to the library at all, so the next `dispatch`/`destroy`
-    // ran unmapped code the moment the loader value went out of scope.
-    // `PluginInstance` now clones `LoadedPlugin`'s `Arc<Library>`, so it
-    // must keep working regardless.
+    // from) right away: the library stays mapped, so the instance must keep
+    // working.
     drop(loaded);
     drop(dir);
 

@@ -14,6 +14,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
   or `Referer` is read. Before, a crafted header could crash vosu from any
   device that could reach the port, for example with `SERVER_IP = "0.0.0.0"`.
   `Origin` is now limited to 1 KiB and `Referer` to 8 KiB.
+- vosu can no longer crash while it stops, or after a plugin failed to start,
+  because a plugin that runs inside vosu, such as vosulay, still has a thread
+  running.
 - Crafted JSON that nests past the depth limit is refused instead of crashing
   vosu. JSON `mods` for `/api/calculate/pp` are limited to 8 KiB.
 - A removed tool can no longer take over the next tool installed under the

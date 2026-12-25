@@ -5,8 +5,8 @@
 //! "validates `abi_version`/`struct_size` exactly as an in-process load
 //! would").
 
+use std::mem::ManuallyDrop;
 use std::path::Path;
-use std::sync::Arc;
 
 use libloading::{Library, Symbol};
 use vosu_plugin_api::{VOSU_PLUGIN_ABI_MAJOR, VosuPluginEntryFn, vosu_plugin_vtable};
@@ -49,7 +49,11 @@ pub(crate) fn check_descriptor(vtable: &vosu_plugin_vtable) -> Result<(), HostEr
 }
 
 /// Maps `path`, resolves `vosu_plugin_entry_v1`, and returns its validated
-/// vtable together with the library handle that keeps it mapped.
+/// vtable.
+///
+/// The library stays mapped until this process exits, even when a later
+/// check refuses it. Its constructors or `create` may have started threads,
+/// which can outlive `destroy`; unmapping their code would crash the process.
 ///
 /// # Safety
 ///
@@ -63,13 +67,13 @@ pub(crate) fn check_descriptor(vtable: &vosu_plugin_vtable) -> Result<(), HostEr
 pub(crate) unsafe fn load_library(path: &Path) -> Result<LocalCode, HostError> {
     // SAFETY: the caller holds the trust to run this library's code in the
     // current process (this function's own contract).
-    let library = unsafe { Library::new(path) }?;
+    let library = ManuallyDrop::new(unsafe { Library::new(path) }?);
     // SAFETY: a null-terminated symbol name, looked up on a freshly opened
     // library before any plugin entry point has run.
     let entry: Symbol<VosuPluginEntryFn> = unsafe { library.get(b"vosu_plugin_entry_v1\0") }?;
     // SAFETY: `vosu_plugin_entry_v1` takes no arguments and is documented
-    // to return a pointer valid for the library's whole lifetime, which
-    // `library` (kept in the returned `LocalCode`) outlives this call.
+    // to return a pointer valid for the library's whole lifetime, and
+    // `library` is never unmapped.
     let vtable_ptr = unsafe { entry() };
     if vtable_ptr.is_null() {
         return Err(HostError::MissingEntry);
@@ -93,8 +97,5 @@ pub(crate) unsafe fn load_library(path: &Path) -> Result<LocalCode, HostError> {
     // producer's real descriptor.
     let vtable = unsafe { *vtable_ptr };
     check_descriptor(&vtable)?;
-    Ok(LocalCode {
-        vtable,
-        library: Some(Arc::new(library)),
-    })
+    Ok(LocalCode { vtable })
 }

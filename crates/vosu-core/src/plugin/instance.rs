@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
-use libloading::Library;
 use vosu_plugin_api::{vosu_bytes, vosu_plugin_vtable, vosu_status};
 
 use super::dispatch::{
@@ -59,13 +58,6 @@ enum Backend {
         // teardown leaks this (`leak_on_timeout`) instead of freeing it
         // while a stuck plugin thread may still read it.
         host_ctx: Option<Box<HostContext>>,
-        // Co-owned, not just held: unloading the library while this
-        // instance's `plugin_ctx` still points into it would be immediate
-        // undefined behavior the next `dispatch`/`destroy` call makes.
-        // `None` for a bundled plugin, which is linked into this
-        // executable rather than `dlopen`ed. Leaked alongside `host_ctx`
-        // on a `destroy` timeout for the same reason.
-        library: Option<Arc<Library>>,
     },
     Process {
         endpoint: Arc<dyn ProcessEndpoint>,
@@ -220,7 +212,6 @@ impl PluginInstance {
             vtable,
             ctx: PluginCtx(plugin_ctx),
             host_ctx: Some(host_ctx),
-            library: code.library.clone(),
         })
     }
 
@@ -357,10 +348,10 @@ impl PluginInstance {
     /// Stops accepting new dispatch work, waits for every already queued
     /// or running job to finish, then calls `destroy`, giving the whole
     /// sequence up to `grace` (§4). A local timeout leaves the plugin's own
-    /// internal state running, and leaks `host_ctx` and the library
-    /// reference rather than freeing them while a stuck plugin thread may
-    /// still use them: the accepted cost of the in-process trust grant. A
-    /// process timeout terminates the child instead.
+    /// internal state running, and leaks `host_ctx` rather than freeing it
+    /// while a stuck plugin thread may still use it: the accepted cost of
+    /// the in-process trust grant. A process timeout terminates the child
+    /// instead.
     pub fn destroy(mut self, grace: Duration) -> Result<(), HostError> {
         let result = self.destroy_inner(grace);
         self.destroyed = true;
@@ -424,8 +415,7 @@ impl PluginInstance {
         if !drained {
             // A job for this instance is still queued or running past the
             // grace period: calling the plugin's own `destroy` now would
-            // free state (and, for `--plugin <dir>`, unmap the library)
-            // that job may still be touching.
+            // free state that job may still be touching.
             self.leak_on_timeout();
             return Err(HostError::DestroyTimedOut);
         }
@@ -454,26 +444,18 @@ impl PluginInstance {
         }
     }
 
-    /// On a local `destroy` timeout, leaks `host_ctx` and the library
-    /// reference instead of dropping them: the detached `destroy` thread
-    /// (or a job this instance gave up waiting for) may still be running
-    /// past the grace period and touch either through the ABI's `host`/
-    /// `host_ctx` pointers or the library's own code (`include/
-    /// vosu_plugin.h`'s lifetime contract; §4 already treats a stuck
-    /// in-process plugin as an accepted cost, and a stuck plugin's thread
-    /// dereferencing freed memory or calling into an unmapped library
-    /// would turn that accepted cost into undefined behavior instead).
+    /// On a local `destroy` timeout, leaks `host_ctx` instead of dropping
+    /// it: the detached `destroy` thread (or a job this instance gave up
+    /// waiting for) may still be running past the grace period and use it
+    /// (`include/vosu_plugin.h`'s lifetime contract; §4 already treats a
+    /// stuck in-process plugin as an accepted cost, and a stuck plugin's
+    /// thread dereferencing freed memory would turn that accepted cost into
+    /// undefined behavior instead).
     fn leak_on_timeout(&mut self) {
-        if let Backend::Local {
-            host_ctx, library, ..
-        } = &mut self.backend
+        if let Backend::Local { host_ctx, .. } = &mut self.backend
+            && let Some(host_ctx) = host_ctx.take()
         {
-            if let Some(host_ctx) = host_ctx.take() {
-                std::mem::forget(host_ctx);
-            }
-            if let Some(library) = library.take() {
-                std::mem::forget(library);
-            }
+            std::mem::forget(host_ctx);
         }
     }
 }

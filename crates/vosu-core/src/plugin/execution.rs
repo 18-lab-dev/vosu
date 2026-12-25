@@ -25,7 +25,6 @@ mod process;
 
 use std::sync::Arc;
 
-use libloading::Library;
 use vosu_plugin_api::{vosu_bytes, vosu_message, vosu_plugin_vtable, vosu_status};
 
 use super::dispatch::PluginCtx;
@@ -81,9 +80,8 @@ impl PackageOrigin {
     }
 }
 
-/// The one way a validated package is allowed to run. Cloning shares a
-/// local library mapping; supervision keeps a clone of a process package
-/// to start its next generation.
+/// The one way a validated package is allowed to run. Supervision keeps a
+/// clone of a process package to start its next generation.
 #[derive(Clone)]
 pub enum Execution {
     /// In-process code: bundled, or granted the local development trust.
@@ -92,13 +90,12 @@ pub enum Execution {
     Process(ProcessPackage),
 }
 
-/// A validated local vtable. `library` keeps a `dlopen`ed development
-/// library mapped for as long as any instance still calls into it; `None`
-/// for a bundled plugin linked into this executable.
+/// A validated local vtable, callable until this process exits: a bundled
+/// plugin is linked into this executable, and [`descriptor::load_library`]
+/// never unmaps a library.
 #[derive(Clone)]
 pub struct LocalCode {
     pub(crate) vtable: vosu_plugin_vtable,
-    pub(crate) library: Option<Arc<Library>>,
 }
 
 /// Where one instance's host → plugin messages go: its local vtable or its
