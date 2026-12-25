@@ -383,7 +383,8 @@ fn structured_mods(mode: GameMode, mods: &[StructuredMod]) -> Result<GameMods, L
 
     GameModsSeed::Mode {
         mode,
-        deny_unknown_fields: true,
+        // A newer osu! can send settings that this version does not know.
+        deny_unknown_fields: false,
     }
     .deserialize(&mut deserializer)
     .map(Into::into)
@@ -649,6 +650,24 @@ SliderTickRate:1
     fn maps_without_such_long_notes_are_not_copied() {
         let map = with_hold_separators(MAP);
         assert!(matches!(map, std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn settings_of_a_newer_osu_are_ignored() {
+        let calculate = |mods: &str| {
+            let request = LegacyPerformanceRequest {
+                mods: serde_json::from_str(mods).unwrap(),
+                ..Default::default()
+            };
+            LegacyRosuEngine.calculate(MAP, &request)
+        };
+        let relax = calculate(r#"[{"acronym":"RX"}]"#).unwrap();
+        let newer = calculate(r#"[{"acronym":"RX","settings":{"perfect_timing":true}}]"#).unwrap();
+        assert_eq!(
+            (newer.pp, newer.difficulty.stars),
+            (relax.pp, relax.difficulty.stars)
+        );
+        assert!(calculate(r#"[{"acronym":"DT","settings":{"speed_change":"fast"}}]"#).is_err());
     }
 
     #[test]

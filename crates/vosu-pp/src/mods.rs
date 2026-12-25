@@ -19,8 +19,36 @@ pub(crate) fn decode_mods<'a>(
     if iter.peek().is_none() {
         return Ok(rosu_mods::GameMods::new());
     }
-    let values = iter.map(normalized_mod).collect::<Vec<_>>();
-    let json = serde_json::to_string(&values).map_err(|err| Error::Mods(err.to_string()))?;
+    let mut values = iter.map(normalized_mod).collect::<Vec<_>>();
+    if let Ok(mods) = decode_values(mode, &values) {
+        return Ok(mods);
+    }
+    values.retain_mut(|value| keep_readable(mode, value));
+    decode_values(mode, &values)
+}
+
+/// Like osu!, uses the default of a setting whose value it cannot read, and leaves out a mod that
+/// it cannot read at all. Returns whether the mod stays.
+fn keep_readable(mode: Ruleset, value: &mut Value) -> bool {
+    if decode_values(mode, std::slice::from_ref(value)).is_ok() {
+        return true;
+    }
+    let Value::Object(settings) = value["settings"].take() else {
+        return false;
+    };
+    let mut readable = Map::new();
+    for (name, setting) in settings {
+        value["settings"] = serde_json::json!({ &name: &setting });
+        if decode_values(mode, std::slice::from_ref(value)).is_ok() {
+            readable.insert(name, setting);
+        }
+    }
+    value["settings"] = Value::Object(readable);
+    decode_values(mode, std::slice::from_ref(value)).is_ok()
+}
+
+fn decode_values(mode: Ruleset, values: &[Value]) -> Result<rosu_mods::GameMods, Error> {
+    let json = serde_json::to_string(values).map_err(|err| Error::Mods(err.to_string()))?;
     let mut deserializer = serde_json::Deserializer::from_str(&json);
     GameModsSeed::Mode {
         mode: mode.mods_mode(),
@@ -35,6 +63,8 @@ fn normalized_mod(game_mod: &StructuredMod) -> Value {
     for (name, value) in &game_mod.settings {
         let name = camel_to_snake(name);
         let value = match value {
+            // `rosu_mods` reads this enum as text, osu! writes its number.
+            ModValue::Number(value) if name == "reflection" => Value::from(value.to_string()),
             ModValue::Number(value) if value.is_finite() => Value::from(*value),
             ModValue::Bool(value) => Value::from(*value),
             ModValue::String(value) if value.eq_ignore_ascii_case("true") => Value::Bool(true),

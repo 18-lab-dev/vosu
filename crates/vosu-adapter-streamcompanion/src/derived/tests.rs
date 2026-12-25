@@ -88,10 +88,11 @@ impl ResourceRequester for Requester {
             if self.0.fail.swap(0, Ordering::Relaxed) != 0 {
                 return Err(FileError::NotReady);
             }
-            let content = if token == "b" {
-                MAP.replace("500,4", "600,4")
-            } else {
-                MAP.into()
+            let content = match token.as_str() {
+                "b" => MAP.replace("500,4", "600,4"),
+                // An object later than any supported map.
+                "uncalculable" => MAP.replace("448,64,4200", "448,64,10000001"),
+                _ => MAP.into(),
             };
             let bytes = content.into_bytes();
             Ok(PublishedResource {
@@ -436,14 +437,7 @@ async fn calculation_failure_clears_output_and_cannot_poison_the_success_cache()
     let a_key = worker.select(&view(Some("a"))).unwrap().unwrap();
     ready(&worker, &mut notices).await;
     assert!(worker.current_for(&a_key).is_some());
-    let mut invalid = view(Some("a"));
-    invalid.play.mods.array = vec![vosu_osu_model::states::Mod {
-        acronym: "DT".into(),
-        settings: Some(indexmap::IndexMap::from([(
-            "speed_change".into(),
-            json!("not-a-number"),
-        )])),
-    }];
+    let invalid = view(Some("uncalculable"));
     worker.select(&invalid).unwrap();
     failed(&worker, &mut notices).await;
     assert!(worker.current_for(&a_key).is_none());

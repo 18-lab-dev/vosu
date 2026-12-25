@@ -343,7 +343,7 @@ fn osu_reflection(mods: &GameMods) -> OsuReflection {
             .find_map(|m| match m {
                 GameMod::HardRockOsu(_) => Some(OsuReflection::Vertical),
                 GameMod::MirrorOsu(mr) => match mr.reflection.as_deref() {
-                    None => Some(OsuReflection::Horizontal),
+                    None | Some("0") => Some(OsuReflection::Horizontal),
                     Some("1") => Some(OsuReflection::Vertical),
                     Some("2") => Some(OsuReflection::Both),
                     Some(_) => Some(OsuReflection::None),

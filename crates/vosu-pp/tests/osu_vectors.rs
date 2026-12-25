@@ -2,7 +2,8 @@
 use std::fmt::Write;
 
 use vosu_pp::{
-    DifficultyConfig, LiveLazerEngine, ParsedBeatmap, Ruleset, ScoreInfoData, StructuredMod,
+    DifficultyConfig, LiveLazerEngine, ModValue, ParsedBeatmap, Ruleset, ScoreInfoData,
+    StructuredMod,
 };
 
 const OSU: &[u8] =
@@ -135,4 +136,83 @@ fn a_stable_score_of_zero_is_not_used_to_estimate_misses() {
             close(pp, expected, &format!("{mods:?} with score {total_score}"));
         }
     }
+}
+
+/// osu! ignores mods and settings that it does not know, and uses the default of a setting whose
+/// value it cannot read. None of them may cost the user the whole calculation.
+#[test]
+fn unknown_mods_and_settings_do_not_stop_the_calculation() {
+    let with = |acronym: &str, settings: &[(&str, ModValue)]| StructuredMod {
+        settings: settings
+            .iter()
+            .map(|(name, value)| ((*name).into(), value.clone()))
+            .collect(),
+        ..game_mod(acronym)
+    };
+    let text = |value: &str| ModValue::String(value.into());
+    let engine = LiveLazerEngine;
+    let mut map = engine.parse(OSU).unwrap();
+    let hard_rock = 6.981_870_372_803_871;
+    for (mods, expected) in [
+        (vec![game_mod("ZZ"), game_mod("HR")], hard_rock),
+        (vec![game_mod("X"), game_mod("HR")], hard_rock),
+        (vec![game_mod("BRANDNEW"), game_mod("HR")], hard_rock),
+        (
+            vec![with("HR", &[("new_setting", ModValue::Number(3.5))])],
+            hard_rock,
+        ),
+        (
+            vec![with("MR", &[("reflection", ModValue::Number(7.0))])],
+            6.524_323_005_451_468,
+        ),
+        (
+            vec![with("MR", &[("reflection", ModValue::Number(1.0))])],
+            6.524_252_063_408_968,
+        ),
+        (
+            vec![with("MR", &[("reflection", text("0"))])],
+            6.532_149_750_186_982,
+        ),
+        (
+            vec![with("DT", &[("speed_change", text("fast"))])],
+            9.467_769_487_798_352,
+        ),
+        (
+            vec![with(
+                "DT",
+                &[
+                    ("speed_change", ModValue::Number(1.3)),
+                    ("adjust_pitch", text("x")),
+                ],
+            )],
+            7.769_012_847_429_38,
+        ),
+        (
+            vec![with(
+                "DA",
+                &[
+                    ("overall_difficulty", ModValue::Number(9.0)),
+                    ("extended_limits", text("huh")),
+                ],
+            )],
+            6.565_896_729_570_872,
+        ),
+    ] {
+        engine.apply_mods(&mut map, &mods).unwrap();
+        close(stars(&map), expected, &format!("{mods:?}"));
+        assert_eq!(map.structured_mods(), mods, "the applied mods stay as sent");
+    }
+
+    // Relax takes a new setting in this release that changes the play, not the values.
+    let relax = |settings: &[(&str, ModValue)]| {
+        let mut map = map.clone();
+        engine
+            .apply_mods(&mut map, &[with("RX", settings)])
+            .unwrap();
+        stars(&map)
+    };
+    assert_eq!(
+        relax(&[("perfect_timing", ModValue::Bool(true))]),
+        relax(&[])
+    );
 }

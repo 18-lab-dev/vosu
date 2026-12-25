@@ -163,6 +163,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
   were slightly off on almost every map with sliders, and far too high on maps
   with objects outside the playfield. A slider shorter than a millisecond no
   longer stops the calculation.
+- Mods and mod settings that vosu does not know yet, or cannot read, no longer
+  stop the calculation of stars and pp. osu!'s new **Perfect timing** setting for
+  Relax also works with `/api/calculate/pp`.
 - osu!stable plays: pp estimates misses from the score as osu! 2026.1223.1 does.
   This changes pp on a few maps where osu! got stable's score multiplier wrong
   before, and for plays with a score of 0, as with Relax.

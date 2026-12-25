@@ -131,7 +131,7 @@ impl GameMods {
                 .find_map(|m| match m {
                     GameMod::HardRockOsu(_) => Some(Reflection::Vertical),
                     GameMod::MirrorOsu(mr) => match mr.reflection.as_deref() {
-                        None => Some(Reflection::Horizontal),
+                        None | Some("0") => Some(Reflection::Horizontal),
                         Some("1") => Some(Reflection::Vertical),
                         Some("2") => Some(Reflection::Both),
                         Some(_) => Some(Reflection::None),
