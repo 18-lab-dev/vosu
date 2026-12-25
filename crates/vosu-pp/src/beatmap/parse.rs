@@ -220,7 +220,8 @@ fn parse_small_coord_int(s: &str) -> Option<f32> {
     ((-MAX_COORDINATE_VALUE..=MAX_COORDINATE_VALUE).contains(&val)).then_some(val as f32)
 }
 
-/// Only the formats that osu!lazer writes keep the decimals of a position.
+/// The first format that osu!lazer writes. It keeps the decimals of positions, and stable's
+/// special cases for sliders do not apply to it.
 const FIRST_LAZER_VERSION: i32 = 128;
 
 #[inline]
@@ -430,7 +431,7 @@ impl FastParserState {
         if matches!(kind, "2" | "Break")
             && let (Some(start_str), Some(end_str)) = (split.next(), split.next())
             && let (Some(start_time), Some(end_raw)) =
-                (parse_f64_num(start_str), parse_f64_num(end_str))
+                (self.parse_time(start_str), self.parse_time(end_str))
         {
             self.breaks.push(BreakPeriod {
                 start_time,
@@ -439,13 +440,20 @@ impl FastParserState {
         }
     }
 
+    /// osu! plays maps older than format 5 slightly later than their file says.
+    #[inline]
+    fn parse_time(&self, s: &str) -> Option<f64> {
+        let offset = if self.version < 5 { 24.0 } else { 0.0 };
+        parse_f64_num(s).map(|time| time + offset)
+    }
+
     fn parse_timing_points(&mut self, line: &str) {
         let line = trim_comment_fast(line);
         let mut split = line.split(',');
         let (Some(time_str), Some(beat_len_str)) = (split.next(), split.next()) else {
             return;
         };
-        let Some(time) = parse_f64_num(time_str) else {
+        let Some(time) = self.parse_time(time_str) else {
             return;
         };
         let Ok(beat_len) = trim_ascii_fast(beat_len_str).parse::<f64>() else {
@@ -609,8 +617,14 @@ impl FastParserState {
             self.vertices.push(pt);
         }
 
+        let lazer_format = self.version >= FIRST_LAZER_VERSION;
         if path_type == PathType::PERFECT_CURVE {
-            if let [a, b, c] = self.vertices.as_slice() {
+            if lazer_format {
+                // osu!lazer keeps perfect curves that are straight or have only two points.
+                if self.vertices.len() > 3 {
+                    path_type = PathType::BEZIER;
+                }
+            } else if let [a, b, c] = self.vertices.as_slice() {
                 if is_linear(a.pos, b.pos, c.pos) {
                     path_type = PathType::LINEAR;
                 }
@@ -635,7 +649,7 @@ impl FastParserState {
             if self.vertices[end_idx].pos != self.vertices[end_idx - 1].pos {
                 continue;
             }
-            if path_type == PathType::CATMULL && end_idx > 1 {
+            if path_type == PathType::CATMULL && end_idx > 1 && !lazer_format {
                 continue;
             }
             if end_idx == limit - 1 {
@@ -669,7 +683,7 @@ impl FastParserState {
         let (Some(px), Some(py), Some(start_time), Some(hit_object_type), Some(sound_i32)) = (
             parse_coord_f32(x, self.version),
             parse_coord_f32(y, self.version),
-            parse_f64_num(start_time),
+            self.parse_time(start_time),
             parse_i32_exact(trim_ascii_fast(kind_str)),
             parse_i32_exact(trim_ascii_fast(sound_str)),
         ) else {
@@ -761,7 +775,7 @@ impl FastParserState {
                 node_sounds,
             })
         } else if (hit_object_type & HIT_SPINNER) != 0 {
-            let Some(end_time) = split.next().and_then(parse_f64_num) else {
+            let Some(end_time) = split.next().and_then(|s| self.parse_time(s)) else {
                 return;
             };
             if !parse_custom_sound(split.next()) {
@@ -777,7 +791,7 @@ impl FastParserState {
                 if !parse_custom_sound(Some(bank_info)) {
                     return;
                 }
-                let Some(parsed_end) = parse_f64_num(end_str) else {
+                let Some(parsed_end) = self.parse_time(end_str) else {
                     return;
                 };
                 parsed_end.max(start_time)
@@ -969,27 +983,6 @@ pub(crate) fn parse_beatmap_fast(bytes: &[u8]) -> Result<Beatmap, String> {
     }
 
     Ok(state.finish())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_beatmap_fast;
-    use rosu_pp::Beatmap;
-
-    #[test]
-    fn fast_parser_matches_rosu_pp_on_diverse_inputs() {
-        let samples: &[&[u8]] = &[
-            b"",
-            b"\xEF\xBB\xBFosu file format v14\r\n[General]\r\nMode: 0\r\nStackLeniency: 0.5\r\n[Difficulty]\r\nHPDrainRate:6\r\nCircleSize:4.5\r\nOverallDifficulty:8.5\r\nSliderMultiplier:1.8\r\nSliderTickRate:2\r\n[Events]\r\n0,0,\"bg.jpg\"\r\n2,5000,7000\r\n[TimingPoints]\r\n0,500,4,2,1,80,1,0\r\n1000,-50,4,2,1,80,0,1\r\n1000,-25,4,2,1,80,0,0\r\n[HitObjects]\r\n256,192,2000,1,0,0:0:0:0:\r\n64,192,1000,5,2,0:0:0:0:hit.wav\r\n128,128,1500,2,0,B|200:128|200:128|256:256,2,140.5,2|0|4,0:0|0:0|0:0,0:0:0:0:\r\n256,192,3000,8,0,4500,0:0:0:0:\r\n64,192,4000,128,0,4800:0:0:0:0:\r\n",
-            b"[General]\nMode: 3\n[Difficulty]\nCircleSize: 7\nApproachRate: 9\nOverallDifficulty: 8\n[TimingPoints]\n0,400,4,1,0,100,1,0\n500,-100,4,1,0,100,0,1\n[HitObjects]\n36,192,1000,1,0,0:0:0:0:\n109,192,1000,128,0,1400:0:0:0:0:\n",
-            b"osu file format v9\n[General]\nMode: 1 // comment\n[HitObjects]\n256,192,100,2,0,P|300:192|350:192,1,100\n256,192,200,2,0,P|300:100|350:192,1,100\n256,192,300,2,0,C|300:100|300:100|350:192,1,100\n",
-        ];
-        for sample in samples {
-            let expected = Beatmap::from_bytes(sample).unwrap();
-            let actual = parse_beatmap_fast(sample).unwrap();
-            assert_eq!(actual, expected);
-        }
-    }
 }
 
 #[cfg(test)]

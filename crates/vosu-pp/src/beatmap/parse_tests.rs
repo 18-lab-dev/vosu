@@ -184,3 +184,20 @@ proptest! {
         compare_decode(&bytes)?;
     }
 }
+
+#[test]
+fn fast_parser_matches_rosu_pp_on_diverse_inputs() {
+    let samples: &[&[u8]] = &[
+        b"",
+        b"\xEF\xBB\xBFosu file format v14\r\n[General]\r\nMode: 0\r\nStackLeniency: 0.5\r\n[Difficulty]\r\nHPDrainRate:6\r\nCircleSize:4.5\r\nOverallDifficulty:8.5\r\nSliderMultiplier:1.8\r\nSliderTickRate:2\r\n[Events]\r\n0,0,\"bg.jpg\"\r\n2,5000,7000\r\n[TimingPoints]\r\n0,500,4,2,1,80,1,0\r\n1000,-50,4,2,1,80,0,1\r\n1000,-25,4,2,1,80,0,0\r\n[HitObjects]\r\n256,192,2000,1,0,0:0:0:0:\r\n64,192,1000,5,2,0:0:0:0:hit.wav\r\n128,128,1500,2,0,B|200:128|200:128|256:256,2,140.5,2|0|4,0:0|0:0|0:0,0:0:0:0:\r\n256,192,3000,8,0,4500,0:0:0:0:\r\n64,192,4000,128,0,4800:0:0:0:0:\r\n",
+        b"[General]\nMode: 3\n[Difficulty]\nCircleSize: 7\nApproachRate: 9\nOverallDifficulty: 8\n[TimingPoints]\n0,400,4,1,0,100,1,0\n500,-100,4,1,0,100,0,1\n[HitObjects]\n36,192,1000,1,0,0:0:0:0:\n109,192,1000,128,0,1400:0:0:0:0:\n",
+        b"osu file format v3\n[Events]\n2,1500,1700\n[TimingPoints]\n0,400,4,1,0,100,1,0\n500,-50,4,1,0,100,0,1\n[HitObjects]\n60,60,1000,1,0\n256,192,1200,12,0,1400\n60,60,1800,2,0,P|100:100|140:140,2,100\n",
+        b"osu file format v128\n[HitObjects]\n100.5,100,1000,2,0,P|150.25:100|200:100,1,100\n100,100,2000,2,0,P|150:200,1,100\n100,100,3000,2,0,C|150:100|150:200|150:200|250:100,1,200\n100,100,4000,2,0,P|150:100|C|200:100|200:100|250:100|P|300:100|350:100,1,200\n",
+        b"osu file format v9\n[General]\nMode: 1 // comment\n[HitObjects]\n256,192,100,2,0,P|300:192|350:192,1,100\n256,192,200,2,0,P|300:100|350:192,1,100\n256,192,300,2,0,C|300:100|300:100|350:192,1,100\n",
+    ];
+    for sample in samples {
+        let expected = Beatmap::from_bytes(sample).unwrap();
+        let actual = parse_beatmap_fast(sample).unwrap();
+        assert_eq!(actual, expected);
+    }
+}
