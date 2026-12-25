@@ -50,7 +50,7 @@ RUNNER_ONLY = (
     # -DumpFolder in scripts/native-ci.ps1 (a task-owned VM folder, in a
     # try/finally around the same nextest invocation already covered above),
     # so its hosted-runner-temp-path invocation here cannot textually match.
-    re.compile(r"^scripts/windows-crash-dumps\.ps1 -Action (Enable|Disable)"),
+    re.compile(r"^scripts/windows-crash-dumps\.ps1 -Action (Enable|Report|Disable)"),
 )
 
 # Machine-specific arguments compared as placeholders on both sides.
@@ -181,6 +181,19 @@ class CiDriftTest(unittest.TestCase):
             "scripts/native-ci.ps1 (update one of them, or add a RUNNER_ONLY/"
             "SUBSET_OF entry here with justification): " + "; ".join(missing),
         )
+
+    def test_native_crash_dumps_are_captured_and_never_uploaded(self):
+        job = _job_blocks(CI_YML.read_text(encoding="utf-8"))["windows-native"]
+        text = "\n".join(job)
+        # A dump holds process memory, and anyone can download a public repository's artifacts.
+        self.assertNotIn("upload-artifact", text)
+        # Enable only affects processes started from its own shell. In a separate step it
+        # looked right and captured nothing.
+        steps = re.split(r"^      - ", text, flags=re.MULTILINE)
+        tests = [step for step in steps if "cargo nextest run --workspace" in step]
+        self.assertTrue(tests)
+        for step in tests:
+            self.assertRegex(step, r"windows-crash-dumps\.ps1 -Action Enable [^\n]*\n\s+cargo nextest run --workspace")
 
     def test_drift_test_catches_an_added_fake_step(self):
         text = CI_YML.read_text(encoding="utf-8")
