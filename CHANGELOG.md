@@ -182,6 +182,8 @@ All notable user-visible changes to vosu are documented here. Older sections are
   up to 14% in our tests.
 - Very old maps (file format 3 and 4) now show the same stars and pp as in osu!.
   They were slightly off in most cases.
+- A slider without any length no longer adds its repeats to the maximum combo, as
+  in osu!. A few maps use such sliders for combo that no player can get.
 - osu!stable tournament client: the first search for multiplayer chat no
   longer holds back the other tournament values.
 

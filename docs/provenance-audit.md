@@ -478,6 +478,10 @@ is next updated.
   the osu! servers turn that off with `LegacyDifficultyCalculatorBeatmapDecoder`;
   the game does not, and vosu shows what the game shows. Both decoders do this.
 
+- *Sliders without length.* osu! drops their repeats
+  (`ConvertHitObjectParser.createSlider`), as in beatmap 1258033. Both decoders
+  do this.
+
 The pinned Rust forks are the direct oracle for the new implementations.
 [ADR 0027](decisions/0027-fast-calculator-reference-oracle.md) requires changes
 to both implementations in the same upstream forward-port. The in-process

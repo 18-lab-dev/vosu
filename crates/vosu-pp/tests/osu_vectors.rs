@@ -267,3 +267,23 @@ fn formats_before_five_start_later() {
         close(stars(&map), expected, &format!("v{version} {mode:?}"));
     }
 }
+
+/// osu! drops the repeats of a slider without length, as in beatmap 1258033.
+#[test]
+fn a_slider_without_length_does_not_repeat() {
+    let objects =
+        "60,60,1000,1,0\n125,25,1300,2,0,B|125:25,30,60\n300,200,1500,1,0\n100,300,1700,1,0\n";
+    let engine = LiveLazerEngine;
+    for (mode, expected) in [
+        (Ruleset::Osu, 0.558_444_171_289_100_7),
+        (Ruleset::Taiko, 0.141_112_817_994_785_53),
+        (Ruleset::Catch, 0.732_295_210_838_019_3),
+        (Ruleset::Mania, 0.157_224_035_433_700_42),
+    ] {
+        let map = engine.parse_str(&chart(14, 0, objects)).unwrap();
+        let map = engine.convert(&map, mode).unwrap();
+        close(stars(&map), expected, &format!("{mode:?}"));
+        let data = engine.difficulty_data(&map, &DifficultyConfig::default());
+        assert_eq!(data.unwrap().max_combo, 5, "{mode:?}");
+    }
+}

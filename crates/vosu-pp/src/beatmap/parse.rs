@@ -768,6 +768,12 @@ impl FastParserState {
             }
             let mut control_points = Vec::with_capacity(self.curve_points.len());
             control_points.append(&mut self.curve_points);
+            // osu! drops the repeats of a slider without length. Stable never judges them.
+            let (repeats, node_sounds) = if control_points.iter().all(|p| p.pos == Pos::default()) {
+                (0, Box::from([node_sounds[0], node_sounds[repeats + 1]]))
+            } else {
+                (repeats, node_sounds)
+            };
             HitObjectKind::Slider(Slider {
                 expected_dist: len,
                 repeats,
