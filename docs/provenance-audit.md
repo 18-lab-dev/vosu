@@ -452,6 +452,11 @@ stable's float arithmetic since ppy/osu#39172 (`util/ruleset_ext.rs`), and
 (`osu/performance/calculator.rs`). One recorded score has a negative total; its
 test takes the new estimate.
 
+**Rotten Fruits.** The osu!catch mod removes the hyperdashes from the beatmap
+that the calculator gets (ppy/osu#37065, `CatchModRottenFruits.cs`).
+`catch/convert.rs` does the same. rosu-mods 0.4 does not know the mod, so
+`GameMods::rotten_fruits` finds it by its acronym.
+
 ## Integrity and packaging
 
 Since 2026-10-10 ([ADR 0012](decisions/0012-simplify-provenance-checks.md)),

@@ -60,6 +60,7 @@ upstream's in these cases:
 - Maps with objects outside the playfield. vosu moves them to its edge, as osu!
   has done since September 2026. Upstream's live calculator uses an older osu!
   revision, and `/api/calculate/pp` leaves them where they are on both sides.
+- osu!catch with Rotten Fruits, which upstream's calculator does not know.
 - osu!standard plays with a stable score of 0, and stable scores on the few maps
   whose score multiplier osu! 2026.1223.1 rounds differently. Upstream's
   calculator uses the older rules.

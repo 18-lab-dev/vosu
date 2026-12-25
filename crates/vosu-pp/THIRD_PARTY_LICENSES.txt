@@ -32,7 +32,9 @@ determination. See `docs/provenance-audit.md`. The module layout is:
   ordinary spacing/count semantics and do not change pinned upstream revisions
   or calculator evidence. `Difficulty::adjusted_attributes` is a local addition
   for values that already include the mods, and the legacy score multiplier
-  uses the unmodified map values as osu! does.
+  uses the unmodified map values as osu! does. Catch conversion also applies osu!'s
+  Rotten Fruits mod, and the changes in `docs/provenance-audit.md` under osu!
+  2026.1223.1 are ported from that release.
   Two local compatibility additions are not upstream
   rosu-pp behavior: the mode `difficulty/gradual.rs` files step once per source
   hit object, processing the difficulty objects whose base object has ended;
