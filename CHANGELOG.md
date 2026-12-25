@@ -175,6 +175,8 @@ All notable user-visible changes to vosu are documented here. Older sections are
   editor keep the decimals of object positions, so their stars match osu!.
 - osu! stars and pp match osu! 2026.1223.1 on long maps in the last digits too.
   They were off by at most 0.0002%.
+- osu! maps with the old **catmull** slider type now match osu!. Their stars and
+  pp were off by up to 0.4% in our tests.
 - osu!stable tournament client: the first search for multiplayer chat no
   longer holds back the other tournament values.
 

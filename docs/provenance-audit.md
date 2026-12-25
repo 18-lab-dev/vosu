@@ -466,6 +466,11 @@ is next updated.
   `catch/convert.rs` and `src/fast_catch.rs` do the same. rosu-mods 0.4 does not
   know the mod, so `GameMods::rotten_fruits` finds it by its acronym.
 
+- *Slider path joints.* rosu-map kept a second copy of a segment's first point
+  where osu! skips it (`SliderPath.calculatePath`). On catmull sliders the length
+  that osu! optimises away then counted before the first step instead of in it.
+  The fork's `slider/curve.rs` now compares the points that osu! compares.
+
 The pinned Rust forks are the direct oracle for the new implementations.
 [ADR 0027](decisions/0027-fast-calculator-reference-oracle.md) requires changes
 to both implementations in the same upstream forward-port. The in-process

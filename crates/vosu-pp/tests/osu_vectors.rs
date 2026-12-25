@@ -216,3 +216,11 @@ fn unknown_mods_and_settings_do_not_stop_the_calculation() {
         relax(&[])
     );
 }
+
+/// The length osu! removes from a catmull slider counts for its first step, not for its head.
+#[test]
+fn a_catmull_slider_starts_where_osu_puts_it() {
+    let objects = "60,60,1000,1,0\n438,114,1300,2,0,C|204:324|341:113|341:113|203:209|192:327,2,210\n100,100,2300,1,0\n300,100,2500,1,0\n";
+    let map = LiveLazerEngine.parse_str(&chart(14, 0, objects)).unwrap();
+    close(stars(&map), 0.424_285_658_712_625_7, "catmull");
+}
