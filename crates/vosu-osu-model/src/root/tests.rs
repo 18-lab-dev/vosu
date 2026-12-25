@@ -104,6 +104,9 @@ fn every_legacy_name_and_structured_alias_maps_exactly() {
     }
     let unknown = calculate_mods(ModsInput::Structured(vec![mod_("ZZ")]), true).unwrap();
     assert_eq!((unknown.number, unknown.name.as_str()), (0, "ZZ"));
+    let rotten = calculate_mods(ModsInput::Structured(vec![mod_("HD"), mod_("RF")]), true).unwrap();
+    assert_eq!((rotten.number, rotten.name.as_str()), (8, "HDRF"));
+    assert_eq!(rotten.array.last().unwrap().acronym, "RF");
     assert_eq!(
         calculate_mods(ModsInput::Name(String::new()), false).unwrap(),
         default_calculated_mods()

@@ -146,9 +146,17 @@ fn new(difficulty: Difficulty, map: &Beatmap) -> CatchGradualDifficulty {
 
     let hr_offsets = difficulty.get_hardrock_offsets();
     let reflection = difficulty.get_mods().reflection();
+    let rotten_fruits = difficulty.get_mods().rotten_fruits();
     let mut count = ObjectCountBuilder::new_gradual();
 
-    let palpable_objects = convert_objects(map, &mut count, reflection, hr_offsets, map_attrs.cs());
+    let palpable_objects = convert_objects(
+        map,
+        &mut count,
+        reflection,
+        hr_offsets,
+        rotten_fruits,
+        map_attrs.cs(),
+    );
 
     let mut half_catcher_width = Catcher::calculate_catch_width(map_attrs.cs()) * 0.5;
     half_catcher_width *= 1.0 - ((map_attrs.cs() - 5.5).max(0.0) * 0.0625);

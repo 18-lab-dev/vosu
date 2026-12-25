@@ -248,6 +248,7 @@ pub fn convert_objects(
     count: &mut ObjectCountBuilder,
     reflection: Reflection,
     hr_offsets: bool,
+    rotten_fruits: bool,
     cs: f32,
 ) -> Vec<PalpableObject> {
     // mean=686.54 | median=501
@@ -283,7 +284,15 @@ pub fn convert_objects(
     }
 
     palpable_objects.sort_by(|a, b| a.start_time.total_cmp(&b.start_time));
-    initialize_hyper_dash(cs, &mut palpable_objects);
+
+    if rotten_fruits {
+        // `CatchModRottenFruits` removes the hyperdashes and sets half a playfield as the distance.
+        for h in palpable_objects.iter_mut() {
+            h.dist_to_hyper_dash = 206.0;
+        }
+    } else {
+        initialize_hyper_dash(cs, &mut palpable_objects);
+    }
 
     // osu! mirrors the finished beatmap, after the hyperdashes are set. Two objects at the
     // same position count as a move to the left, so the order matters.

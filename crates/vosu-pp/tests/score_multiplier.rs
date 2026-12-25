@@ -129,6 +129,10 @@ fn non_osu_multiplier_tables_match_pinned_target() {
         score_multiplier(Ruleset::Catch, difficulty(), &catch, None).unwrap(),
         1.12 * 1.06 * 1.12 * 0.1 * 0.8,
     );
+    close(
+        score_multiplier(Ruleset::Catch, difficulty(), &[game_mod("RF")], None).unwrap(),
+        0.1,
+    );
 
     let mania = [
         game_mod("NR"),

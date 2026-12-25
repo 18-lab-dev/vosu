@@ -157,6 +157,16 @@ impl GameMods {
         }
     }
 
+    /// Whether the osu!catch mod Rotten Fruits is enabled, which `rosu_mods` does not know yet.
+    pub fn rotten_fruits(&self) -> bool {
+        match self {
+            Self::Lazer(mods) => mods
+                .iter()
+                .any(|m| matches!(m, GameMod::UnknownCatch(_)) && m.acronym().as_str() == "RF"),
+            Self::Intermode(_) | Self::Legacy(_) => false,
+        }
+    }
+
     pub(crate) fn mania_keys(&self) -> Option<f32> {
         match self {
             Self::Lazer(mods) => {

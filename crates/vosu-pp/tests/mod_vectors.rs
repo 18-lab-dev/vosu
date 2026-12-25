@@ -1,6 +1,7 @@
 //! Stars, pp and displayed values under mods, from osu!'s own calculators.
 //!
-//! `osu_mod_vectors.tsv` was recorded from the `ppy.osu.Game.Rulesets.*` 2026.702.1 packages.
+//! `osu_mod_vectors.tsv` was recorded from the `ppy.osu.Game.Rulesets.*` 2026.702.1 packages, and
+//! osu! 2026.1223.1 gives the same values. The rows with RF come from that release, which added it.
 //! `-` marks a value osu! does not have there.
 use vosu_pp::{
     DifficultyAttrsData, DifficultyConfig, HitWindows, LiveLazerEngine, ModValue, ParsedBeatmap,

@@ -163,6 +163,7 @@ All notable user-visible changes to vosu are documented here. Older sections are
   were slightly off on almost every map with sliders, and far too high on maps
   with objects outside the playfield. A slider shorter than a millisecond no
   longer stops the calculation.
+- osu!catch: stars and pp with osu!'s new **Rotten Fruits** mod match osu!.
 - Mods and mod settings that vosu does not know yet, or cannot read, no longer
   stop the calculation of stars and pp. osu!'s new **Perfect timing** setting for
   Relax also works with `/api/calculate/pp`.

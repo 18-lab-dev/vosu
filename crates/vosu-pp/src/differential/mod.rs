@@ -635,6 +635,8 @@ fn facade_applies_each_mod_as_often_as_the_fork_does_on_its_own() {
                 &["EZ", "HT"],
                 &["HR", "FL"],
                 &["HD", "HR"],
+                &["RF"],
+                &["RF", "HR", "DT"],
             ] {
                 let mods = plain(mods);
                 engine.apply_mods(&mut map, &mods).unwrap();

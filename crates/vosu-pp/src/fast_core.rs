@@ -57,6 +57,7 @@ impl GradualCore {
                     clock_rate,
                     horizontal_reflection,
                     hr_offsets,
+                    inspected.mods.rotten_fruits(),
                 )))
             }
             GameMode::Osu => Self::Osu(Box::new(OsuGradual::new(&difficulty, map))),

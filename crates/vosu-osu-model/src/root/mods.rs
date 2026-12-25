@@ -160,6 +160,7 @@ pub fn mod_setting_keys(acronym: &str) -> &'static [&'static str] {
             "classic_health",
         ],
         "RD" => &["angle_sharpness", "seed"],
+        "RX" => &["perfect_timing"],
         "MR" => &["reflection"],
         "WG" => &["strength"],
         "GR" | "DF" => &["start_scale"],

@@ -461,6 +461,11 @@ is next updated.
   score that is not positive (`osu/performance/calculator.rs`). One recorded
   score has a negative total; its test takes the new estimate.
 
+- *Rotten Fruits.* The osu!catch mod removes the hyperdashes from the beatmap that
+  the calculator gets (ppy/osu#37065, `CatchModRottenFruits.cs`).
+  `catch/convert.rs` and `src/fast_catch.rs` do the same. rosu-mods 0.4 does not
+  know the mod, so `GameMods::rotten_fruits` finds it by its acronym.
+
 The pinned Rust forks are the direct oracle for the new implementations.
 [ADR 0027](decisions/0027-fast-calculator-reference-oracle.md) requires changes
 to both implementations in the same upstream forward-port. The in-process

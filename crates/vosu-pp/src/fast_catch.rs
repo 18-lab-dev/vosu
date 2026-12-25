@@ -144,6 +144,7 @@ impl FastCatchGradual {
         clock_rate: f64,
         horizontal_reflection: bool,
         hr_offsets: bool,
+        rotten_fruits: bool,
     ) -> Self {
         debug_assert_eq!(map.mode, GameMode::Catch);
         let base_attrs = CatchDifficultyAttributes {
@@ -249,7 +250,14 @@ impl FastCatchGradual {
             palpable_objects.sort_by(|a, b| a.start_time.total_cmp(&b.start_time));
         }
 
-        initialize_hyper_dash(cs, &mut palpable_objects);
+        if rotten_fruits {
+            // As in the fork: the mod removes the hyperdashes.
+            for h in &mut palpable_objects {
+                h.dist_to_hyper_dash = 206.0;
+            }
+        } else {
+            initialize_hyper_dash(cs, &mut palpable_objects);
+        }
         // As in the fork: osu! mirrors after setting the hyperdashes.
         if horizontal_reflection {
             for h in &mut palpable_objects {
@@ -818,6 +826,7 @@ mod tests {
                 clock,
                 false,
                 hr_off,
+                false,
             );
             assert_eq!(fast.source_object_end_times(), rosu.object_end_times());
             while rosu.advance() {
