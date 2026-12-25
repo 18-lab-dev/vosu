@@ -32,7 +32,7 @@ tree had drifted from several of them:
    `#[expect(lint, reason = "...")]`; `unsafe` blocks need `// SAFETY:`
    justifications. `disallowed-methods` encode the atomic-write, bounded-queue,
    and blocking-sleep invariants, with reasons that name the replacement.
-3. Repository checks in CI's `changes` job:
+3. Repository checks in CI's `repository-checks` job:
    `scripts/check-file-length.py` (a ratchet whose baseline may only shrink),
    `scripts/check-brand.py` (old-brand occurrences need an allowlist entry with
    a category and reason), `scripts/check-module-boundaries.py` (each crate's

@@ -5,13 +5,13 @@ param(
     [string]$WorkRoot,
     [string]$Repeat
 )
-# Runs the ci.yml `windows-native` job (plus the workspace doctest step, which
+# Runs the ci.yml `windows-lint` and `windows-native` jobs (plus the workspace doctest step, which
 # the hosted job does not run but AGENTS.md requires locally) against an exact
 # commit staged from one git bundle. Invoked by scripts/prepush.py inside the
 # vosu-windows-pro VM. Never run against a dirty or unexpected checkout: the
 # commit is verified before anything builds.
 #
-# Covered CI commands (keep in sync with ci.yml's windows-native job and with
+# Covered CI commands (keep in sync with those ci.yml jobs and with
 # scripts/prepush.py / scripts/test_gate_tooling.py, which checks this list):
 #   cargo clippy --workspace --all-targets --all-features --locked --target x86_64-pc-windows-msvc -- -D warnings
 #   python scripts/plugin-host-fixtures.py --target x86_64-pc-windows-msvc --env-file <env-file>

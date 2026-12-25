@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 import unittest.mock
 
@@ -21,7 +22,17 @@ CI_YML = ROOT / ".github" / "workflows" / "ci.yml"
 
 # Jobs whose `run:` steps are expected to run on an engineer's machine or in
 # the vosu-windows-pro VM via scripts/prepush.py / scripts/native-ci.ps1.
-GATED_JOBS = ("changes", "validation", "dashboard", "windows-native", "catalog-forge")
+GATED_JOBS = (
+    "changes",
+    "repository-checks",
+    "lint",
+    "windows-cross-lint",
+    "validation",
+    "dashboard",
+    "windows-lint",
+    "windows-native",
+    "catalog-forge",
+)
 
 # Commands that only make sense on a hosted runner (classification needing
 # GitHub event env, package installation, disk/cache bookkeeping, SDK cache
@@ -29,7 +40,6 @@ GATED_JOBS = ("changes", "validation", "dashboard", "windows-native", "catalog-f
 # steps and are not expected to appear in prepush.py or native-ci.ps1.
 RUNNER_ONLY = (
     re.compile(r"^python scripts/ci-changes\.py$"),
-    re.compile(r'^echo "week=.*"\s*>>'),
     re.compile(r"^sudo apt-get"),
     re.compile(r"^cargo xwin cache xwin$"),
     re.compile(r"^df -h"),
@@ -41,6 +51,8 @@ RUNNER_ONLY = (
     # "CI required" check run from its ci/<topic> landing; the local
     # prepush gate IS that verification, so there is nothing to replicate.
     re.compile(r"^python scripts/ci-check-verified\.py$"),
+    # Shrinks the hosted dependency cache just before it is saved.
+    re.compile(r"^cargo clean --workspace --locked(?: --target \S+)?$"),
     # Cache-warming rebuilds that run only on an already-verified main push
     # whose cache missed: they recompile without testing, as a `--no-run`
     # prefix of the full test command already covered just above.
@@ -71,13 +83,18 @@ def normalize(command):
     return command
 
 
+# ci.yml's windows-native job divides the native test command over two runners by
+# kind of test target; the local gate runs it whole.
+# test_windows_test_shards_cover_the_whole_command proves nothing falls between them.
+WINDOWS_TESTS = "cargo nextest run --workspace --lib --bins --tests --examples --all-features --locked --target x86_64-pc-windows-msvc"
+WINDOWS_TEST_SHARDS = (
+    "cargo nextest run --workspace --lib --bins --examples --all-features --locked --target x86_64-pc-windows-msvc",
+    "cargo nextest run --workspace --test '*' --all-features --locked --target x86_64-pc-windows-msvc",
+)
+
 # Commands that are a documented strict subset of a broader local/native gate
-# command. Empty now that the Linux gate's nextest command text matches
-# ci.yml's literally (both run plain `cargo nextest run --workspace --lib
-# --bins --tests --examples --all-features --locked`, with doctests covered
-# by a separate "test-linux-doc" gate step); kept for the next command that
-# is a genuine strict subset of a broader one.
-SUBSET_OF = {}
+# command.
+SUBSET_OF = {shard: WINDOWS_TESTS for shard in WINDOWS_TEST_SHARDS}
 
 
 def _load_module(name, path):
@@ -194,6 +211,31 @@ class CiDriftTest(unittest.TestCase):
         self.assertTrue(tests)
         for step in tests:
             self.assertRegex(step, r"windows-crash-dumps\.ps1 -Action Enable [^\n]*\n\s+cargo nextest run --workspace")
+
+    def test_required_check_covers_every_job(self):
+        # Branch protection only sees "CI required", so a job it does not
+        # wait for, or whose result it does not test, could fail unnoticed.
+        blocks = _job_blocks(CI_YML.read_text(encoding="utf-8"))
+        required = "\n".join(blocks.pop("required"))
+        self.assertEqual(set(blocks), set(GATED_JOBS))
+        needs = re.search(r"^    needs: \[(.+)\]$", required, re.MULTILINE).group(1)
+        self.assertEqual(set(needs.split(", ")), set(blocks))
+        for job in blocks:
+            variable = re.search(rf"^ +(\w+): \$\{{\{{ needs\.{job}\.result \}}\}}$", required, re.MULTILINE)
+            self.assertIsNotNone(variable, f"{job}'s result is not read by the required job")
+            self.assertIn(f'test "${variable.group(1)}" = success', required)
+
+    def test_windows_test_shards_cover_the_whole_command(self):
+        commands = _extract_run_commands(_job_blocks(CI_YML.read_text(encoding="utf-8"))["windows-native"])
+        self.assertEqual([c for c in commands if c.startswith("cargo nextest")], list(WINDOWS_TEST_SHARDS))
+        # --tests is every target with `test = true`: libraries, binaries, integration
+        # tests, and any example or benchmark that opts in. The shards name all of those
+        # except benchmarks, so none may opt in.
+        for manifest in subprocess.run(
+            ["git", "ls-files", "*Cargo.toml"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.split():
+            benches = tomllib.loads((ROOT / manifest).read_text(encoding="utf-8")).get("bench", [])
+            self.assertFalse([b["name"] for b in benches if b.get("test")], f"{manifest}: no shard runs this benchmark's tests")
 
     def test_drift_test_catches_an_added_fake_step(self):
         text = CI_YML.read_text(encoding="utf-8")

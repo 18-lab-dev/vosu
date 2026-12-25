@@ -34,7 +34,8 @@ DOC_LINUX_ENV = {**LINUX_ENV, "RUSTDOCFLAGS": "-D rustdoc::broken_intra_doc_link
 
 # Native commands this file does not run directly; scripts/native-ci.ps1 runs
 # them inside the VM. Keep this in sync with that script's own comment header
-# and with ci.yml's windows-native job; scripts/test_gate_tooling.py checks it.
+# and with ci.yml's windows-lint and windows-native jobs;
+# scripts/test_gate_tooling.py checks it.
 NATIVE_COMMANDS = {
     "native-clippy": "cargo clippy --workspace --all-targets --all-features --locked --target x86_64-pc-windows-msvc -- -D warnings",
     "native-test-workspace": "cargo nextest run --workspace --lib --bins --tests --examples --all-features --locked --target x86_64-pc-windows-msvc",
