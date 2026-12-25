@@ -10,7 +10,7 @@ CONTRIBUTING.md 1 history states that the former name tosu appears only in migra
 scripts/check-brand.py 3 fixture the check must spell the old brand to detect it
 scripts/test_repo_checks.py 9 fixture brand-check tests plant old-brand occurrences to prove detection
 README.md 26 history documents the rename, migration precedence, and upstream tosu compatibility target for users
-CHANGELOG.md 36 history pre-rename release notes and the rename itself are historical record, not current branding; the 1.2.7 notes also state where values differ from tosu
+CHANGELOG.md 39 history pre-rename release notes and the rename itself are historical record, not current branding; the 1.2.7 and 1.2.8 notes also state where values differ from tosu
 LICENSE 9 history retains the upstream copyright holder credit and relicensing permission text
 LICENSE-MIT 1 history retains the upstream copyright holder credit
 crates/vosu-plugin-api/LICENSE-MIT 1 history the published SDK package carries the repository MIT license unchanged, including the upstream copyright holder credit

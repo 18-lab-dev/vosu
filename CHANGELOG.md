@@ -752,6 +752,35 @@ Plugin manifests, the plugin ABI and API v1 may still change before 2.0.0.
 - Finish shutdown cleanup after a background task panics, joining the config
   and log writers before returning the original error instead of hanging on exit.
 
+## 1.2.8 - 2026-12-25
+
+This release adds support for osu!lazer 2026.1223.1. Stars and pp of normal maps do not change: in a check of 36,729 maps without mods, including converts, none moved by more than 0.0002%.
+
+### osu!lazer 2026.1223.1
+
+- **New results screen:** osu! has a new results screen, which is off by default. If you turn on **Use new results screen** in osu!'s settings, vosu now recognises it, and overlays show the results and the full score as they do with the old screen. Without this fix, vosu reported the main menu after a play and showed no result.
+- **Spectating:** watching another player is reported as spectating again. In this osu! version, vosu 1.2.7 reported it as your own play.
+- **Rotten Fruits:** the new osu!catch mod now appears among the selected mods, and stars and pp with it match osu!. vosu 1.2.7 left it out.
+- The first start with this osu! version no longer has to work out where osu! keeps its data. Other versions do that once after this update.
+
+### Stars and pp
+
+These special cases now match osu!lazer 2026.1223.1:
+
+- **Objects outside the playfield** are moved to its edge, as osu! does. This changes stars and pp of such maps in all modes.
+- **Maps saved in osu!lazer's editor** keep the decimals of object positions.
+- **osu!stable plays in osu!:** pp estimates misses from the score as osu! does now. This changes pp on a few maps where osu! used to get stable's score multiplier wrong, and for plays with a score of 0, as with Relax.
+- **New mods and settings:** a mod or mod setting that vosu does not know yet, or cannot read, no longer stops the calculation of stars and pp. osu!'s new **Perfect timing** setting for Relax also works with `/api/calculate/pp`.
+- **Long osu! maps:** stars and pp now match in the last digits too. They were off by at most 0.0002%.
+
+### Compared with tosu
+
+vosu's live stars and pp now differ from tosu's in these cases, because tosu's calculator follows an older osu! version:
+
+- maps with objects outside the playfield;
+- osu!catch with Rotten Fruits;
+- osu!stable plays in osu! with a score of 0, and those on the few maps whose score multiplier changed.
+
 ## 1.2.7 - 2026-12-22
 
 Stars and pp change in this release. They were wrong in the cases below and now match osu!'s own calculator.
