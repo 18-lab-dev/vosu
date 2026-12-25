@@ -57,7 +57,7 @@ pub(super) const TAIKO_MOD_CATEGORIES: [&[&str]; 6] = [
 pub(super) const FRUITS_MOD_CATEGORIES: [&[&str]; 6] = [
     &["EZ", "NF", "HT", "DC"],
     &["HR", "SD", "PF", "DT", "NC", "HD", "FL", "AC"],
-    &["DA", "CL", "MR"],
+    &["DA", "CL", "MR", "RF"],
     &["AT", "CN", "RX"],
     &["WU", "WD", "FF", "MU", "NS", "MF"],
     &["TD", "SV2"],

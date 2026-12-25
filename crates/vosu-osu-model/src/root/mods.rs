@@ -13,12 +13,12 @@ pub const BIT_VALUES: [&str; 31] = [
     "5K", "6K", "7K", "8K", "FI", "RD", "CN", "TG", "9K", "10K", "1K", "3K", "2K", "v2", "MR",
 ];
 
-pub const ALL_MOD_ACRONYMS: [&str; 69] = [
+pub const ALL_MOD_ACRONYMS: [&str; 70] = [
     "EZ", "NF", "HT", "DC", "HR", "SD", "PF", "DT", "NC", "HD", "FL", "BL", "ST", "AC", "TP", "DA",
     "CL", "RD", "1K", "2K", "3K", "4K", "5K", "6K", "7K", "8K", "9K", "10K", "MR", "AL", "SG",
     "AT", "CN", "RX", "AP", "SO", "TR", "WG", "SI", "GR", "DF", "WU", "WD", "TC", "BR", "AD", "MU",
     "NS", "MG", "RP", "AS", "FR", "BU", "SY", "DP", "TD", "SV2", "HO", "CS", "IN", "DS", "CO",
-    "FI", "NR", "FF", "SW", "SR", "MF", "BM",
+    "FI", "NR", "FF", "SW", "SR", "MF", "BM", "RF",
 ];
 
 pub mod osu_mods {
@@ -105,7 +105,7 @@ const FRUITS_CATEGORIES: ModCategories = ModCategories {
     difficulty_reduction: &["EZ", "NF", "HT", "DC"],
     difficulty_increase: &["HR", "SD", "PF", "DT", "NC", "HD", "FL", "AC"],
     automation: &["AT", "CN", "RX"],
-    conversion: &["DA", "CL", "MR"],
+    conversion: &["DA", "CL", "MR", "RF"],
     fun: &["WU", "WD", "FF", "MU", "NS", "MF"],
     system: &["TD", "SV2"],
 };
