@@ -206,7 +206,8 @@ async fn the_dashboard_cannot_turn_itself_off_and_a_live_edit_needs_a_restart() 
         .next()
         .unwrap()
         .to_owned();
-    assert!(run.log().contains(&format!("Dashboard: {dashboard}/")));
+    // Startup serves the page before it logs the page's address.
+    run.wait_for_log(&format!("Dashboard: {dashboard}/")).await;
 
     // The dashboard listener never serves API v1.
     assert_eq!(
