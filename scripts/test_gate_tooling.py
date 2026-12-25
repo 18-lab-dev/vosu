@@ -263,6 +263,18 @@ class CiDriftTest(unittest.TestCase):
         self.assertIn("required browser phase needs", missing.stderr)
 
 
+class NightlyWorkflowTest(unittest.TestCase):
+    def test_lazer_canary_job_runs_the_canary_and_checks_its_output(self):
+        # An edit once left this job with only its checkout, and it kept passing.
+        text = (ROOT / ".github" / "workflows" / "nightly.yml").read_text(encoding="utf-8")
+        job = _job_blocks(text)["lazer-offset-canary"]
+        canary, check = _extract_run_commands(job)
+        self.assertTrue(canary.startswith("python scripts/lazer-offset-canary.py | tee "), canary)
+        self.assertIn("Generated offsets for", check)
+        self.assertIn("shell: bash", [line.strip() for line in job])
+        self.assertIn('print(f"Generated offsets for {tag}:', (ROOT / "scripts" / "lazer-offset-canary.py").read_text(encoding="utf-8"))
+
+
 class FakeCompleted:
     def __init__(self, returncode=0, stdout="", stderr=""):
         self.returncode = returncode
