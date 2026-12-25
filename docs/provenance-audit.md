@@ -462,6 +462,13 @@ where osu! skips it (`SliderPath.calculatePath`). On catmull sliders the length
 that osu! optimises away then counted before the first step instead of in it.
 The fork's `slider/curve.rs` now compares the points that osu! compares.
 
+**Format rules.** From format 128 on, osu! keeps perfect curves of up to three
+points as they are and lets a repeated point split a catmull slider
+(`ConvertHitObjectParser.convertPoints`). Before format 5 it adds 24 ms to every
+time (`LegacyBeatmapDecoder.EARLY_VERSION_TIMING_OFFSET`). osu-tools and the osu!
+servers turn that off with `LegacyDifficultyCalculatorBeatmapDecoder`; the game
+does not, and vosu shows what the game shows.
+
 ## Integrity and packaging
 
 Since 2026-10-10 ([ADR 0012](decisions/0012-simplify-provenance-checks.md)),

@@ -224,3 +224,46 @@ fn a_catmull_slider_starts_where_osu_puts_it() {
     let map = LiveLazerEngine.parse_str(&chart(14, 0, objects)).unwrap();
     close(stars(&map), 0.424_285_658_712_625_7, "catmull");
 }
+
+/// Maps saved by osu!lazer keep straight perfect curves and split catmull sliders.
+#[test]
+fn lazer_formats_do_not_follow_stable_slider_rules() {
+    let straight = "100,100,1000,2,0,P|200:100|150:100,1,140\n300,300,1700,1,0\n100,300,1900,2,0,P|100:200|100:260,2,130\n400,80,2800,1,0\n60,60,3000,1,0\n";
+    let catmull = "100,100,1000,2,0,C|180:100|180:200|180:200|300:120,1,280\n60,300,1900,1,0\n400,60,2100,2,0,C|300:60|300:60|360:200,1,210\n100,300,2900,1,0\n300,300,3100,1,0\n";
+    let engine = LiveLazerEngine;
+    for (objects, version, mode, expected) in [
+        (straight, 14, Ruleset::Osu, 0.608_821_319_004_764_9),
+        (straight, 128, Ruleset::Osu, 0.605_901_457_332_632_9),
+        (straight, 128, Ruleset::Catch, 0.994_909_364_735_006_5),
+        (catmull, 14, Ruleset::Osu, 0.584_932_296_504_233_4),
+        (catmull, 128, Ruleset::Osu, 0.583_491_990_985_241_4),
+        (catmull, 128, Ruleset::Catch, 1.471_753_411_914_055_6),
+    ] {
+        let map = engine.parse_str(&chart(version, 0, objects)).unwrap();
+        let map = engine.convert(&map, mode).unwrap();
+        close(
+            stars(&map),
+            expected,
+            &format!("v{version} {mode:?} {objects}"),
+        );
+    }
+}
+
+/// osu! moves maps older than format 5 by 24 ms, which changes where strain sections start.
+#[test]
+fn formats_before_five_start_later() {
+    let objects = "60,60,1000,1,0\n300,200,1190,1,0\n60,320,1380,2,0,L|260:320,1,140\n400,60,2010,1,0\n100,200,2180,1,0\n300,340,2400,12,0,3300\n90,90,3590,1,0\n350,90,3790,1,0\n";
+    let engine = LiveLazerEngine;
+    for (version, mode, expected) in [
+        (3, Ruleset::Taiko, 0.391_548_094_326_316_6),
+        (3, Ruleset::Catch, 2.003_542_388_507_312),
+        (3, Ruleset::Mania, 0.381_170_935_797_437),
+        (5, Ruleset::Taiko, 0.412_218_458_285_083_74),
+        (5, Ruleset::Catch, 1.981_967_701_250_057_6),
+        (5, Ruleset::Mania, 0.445_366_406_485_558),
+    ] {
+        let map = engine.parse_str(&chart(version, 0, objects)).unwrap();
+        let map = engine.convert(&map, mode).unwrap();
+        close(stars(&map), expected, &format!("v{version} {mode:?}"));
+    }
+}

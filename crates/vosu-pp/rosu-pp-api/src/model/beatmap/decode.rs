@@ -52,15 +52,23 @@ pub struct BeatmapState {
 }
 
 impl BeatmapState {
+    /// Whether osu!lazer wrote the file. Stable's special cases do not apply to it.
+    const fn lazer_format(&self) -> bool {
+        self.version >= 128
+    }
+
     /// Only the formats that osu!lazer writes keep the decimals of a position.
     const fn coordinate(&self, value: f32) -> f32 {
-        const FIRST_LAZER_VERSION: i32 = 128;
-
-        if self.version >= FIRST_LAZER_VERSION {
+        if self.lazer_format() {
             value
         } else {
             value as i32 as f32
         }
+    }
+
+    /// osu! plays maps older than format 5 slightly later than their file says.
+    fn time(&self, value: f64) -> f64 {
+        value + if self.version < 5 { 24.0 } else { 0.0 }
     }
 
     fn add_pending_point<P: Pending>(&mut self, time: f64, point: P, timing_change: bool) {
@@ -193,8 +201,15 @@ impl BeatmapState {
             self.vertices.push(point);
         }
 
+        let lazer_format = self.lazer_format();
+
         if path_type == PathType::PERFECT_CURVE {
-            if let [a, b, c] = self.vertices.as_slice() {
+            if lazer_format {
+                // osu!lazer keeps perfect curves that are straight or have only two points.
+                if self.vertices.len() > 3 {
+                    path_type = PathType::BEZIER;
+                }
+            } else if let [a, b, c] = self.vertices.as_slice() {
                 if is_linear(a.pos, b.pos, c.pos) {
                     path_type = PathType::LINEAR;
                 }
@@ -220,7 +235,7 @@ impl BeatmapState {
                 continue;
             }
 
-            if path_type == PathType::CATMULL && end_idx > 1 {
+            if path_type == PathType::CATMULL && end_idx > 1 && !lazer_format {
                 continue;
             }
 
@@ -521,8 +536,8 @@ impl DecodeBeatmap for Beatmap {
                 return Err(ParseBeatmapError::InvalidEventLine);
             };
 
-            let start_time = f64::parse(start_time)?;
-            let end_time = start_time.max(f64::parse(end_time)?);
+            let start_time = state.time(f64::parse(start_time)?);
+            let end_time = start_time.max(state.time(f64::parse(end_time)?));
 
             state.breaks.push(BreakPeriod {
                 start_time,
@@ -541,7 +556,7 @@ impl DecodeBeatmap for Beatmap {
             .zip(split.next())
             .ok_or(ParseBeatmapError::InvalidTimingPointLine)?;
 
-        let time = time.parse_num::<f64>()?;
+        let time = state.time(time.parse_num::<f64>()?);
 
         // Manual `str::parse_num::<f64>` so that NaN does not cause an error
         let beat_len = beat_len
@@ -634,7 +649,7 @@ impl DecodeBeatmap for Beatmap {
             y: state.coordinate(y.clamp(0.0, 512.0)),
         };
 
-        let start_time = f64::parse(start_time)?;
+        let start_time = state.time(f64::parse(start_time)?);
         // Like osu!, allow surrounding whitespace in both numbers.
         let hit_object_type: HitObjectType = kind.trim().parse()?;
 
@@ -740,7 +755,7 @@ impl DecodeBeatmap for Beatmap {
 
             parse_custom_sound(split.next())?;
 
-            let duration = (end_time - start_time).max(0.0);
+            let duration = (state.time(end_time) - start_time).max(0.0);
 
             HitObjectKind::Spinner(Spinner { duration })
         } else if hit_object_type.has_flag(HitObjectType::HOLD) {
@@ -751,7 +766,7 @@ impl DecodeBeatmap for Beatmap {
 
                 parse_custom_sound(Some(bank_info))?;
 
-                end_time.parse_num::<f64>()?.max(start_time)
+                state.time(end_time.parse_num::<f64>()?).max(start_time)
             } else {
                 start_time
             };
