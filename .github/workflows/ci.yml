@@ -399,6 +399,11 @@ jobs:
         run: scripts/windows-crash-dumps.ps1 -Action Enable -DumpFolder "${{ runner.temp }}/wer-dumps"
       - name: Test native Windows workspace
         if: needs.changes.outputs.verified != 'true'
+        env:
+          # The runner's D: drive, also NTFS. File-replacement tests are several times
+          # slower in the default temporary folder on C:.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: cargo nextest run --workspace --lib --bins --tests --examples --all-features --locked --target x86_64-pc-windows-msvc
       - name: Check calculator differential parity in optimized Windows builds
         if: needs.changes.outputs.verified != 'true'
