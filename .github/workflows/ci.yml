@@ -315,6 +315,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked --target x86_64-pc-windows-msvc -- -D warnings
       - name: Test native Windows workspace
         if: needs.changes.outputs.verified != 'true'
+        env:
+          # The runner's D: drive, also NTFS. File-replacement tests are several times
+          # slower in the default temporary folder on C:.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: cargo nextest run --workspace --lib --bins --tests --examples --all-features --locked --target x86_64-pc-windows-msvc
       - name: Warm build for cache refresh (already verified on ci/<topic>)
         if: needs.changes.outputs.verified == 'true' && steps.target-cache.outputs.cache-hit != 'true'
