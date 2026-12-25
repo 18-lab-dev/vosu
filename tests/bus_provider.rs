@@ -11,6 +11,7 @@ use vosu_core::server::bus_provider::{BusStateProvider, identity};
 use vosu_core::server::routes::{CachedJson, StateJsonProvider, StateRoute};
 use vosu_core::server::websocket::{Outbound, Schema, StateProvider, StateSnapshot, WebSocketHub};
 use vosu_plugin_api::Selector;
+use vosu_proptest::bounded;
 use vosu_surface::filter::Filter;
 use vosu_surface::projection::{Projection, ProjectionError, ProjectionView};
 use vosu_surface::requester::BundledRequester;
@@ -129,9 +130,8 @@ struct ChartBytes {
 impl FileReader for ChartBytes {
     fn read(&self, offset: u64, len: u32) -> Operation<'_, Vec<u8>> {
         Box::pin(async move {
-            tokio::time::timeout(Duration::from_secs(2), self.gate.notified())
-                .await
-                .map_err(|_| FileError::Io)?;
+            // The chart worker bounds the whole read with its own deadline.
+            self.gate.notified().await;
             let start = offset as usize;
             Ok(self.bytes[start..(start + len as usize).min(self.bytes.len())].to_vec())
         })
@@ -235,21 +235,17 @@ async fn ready(provider: &BusStateProvider) -> Bytes {
     }
 }
 async fn frame(receiver: &mut vosu_core::server::websocket::OutboundReceiver) -> Bytes {
-    match tokio::time::timeout(Duration::from_secs(2), receiver.recv())
-        .await
-        .unwrap()
-        .unwrap()
-    {
+    text(bounded!(receiver.recv()))
+}
+fn text(frame: Option<Outbound>) -> Bytes {
+    match frame.unwrap() {
         Outbound::Text(bytes) => bytes,
         other => panic!("unexpected {other:?}"),
     }
 }
 async fn stop(hub: &WebSocketHub, run: tokio::task::JoinHandle<()>) {
     hub.shutdown();
-    tokio::time::timeout(Duration::from_secs(2), run)
-        .await
-        .unwrap()
-        .unwrap();
+    bounded!(run).unwrap();
 }
 
 #[tokio::test]
@@ -471,10 +467,7 @@ async fn gosumemory_and_companion_providers_share_http_and_ws_bytes() {
     });
     assert_eq!(frame(&mut receiver).await.as_ptr(), http.as_ptr());
     stop(&hub, run).await;
-    tokio::time::timeout(Duration::from_secs(2), sc.shutdown())
-        .await
-        .unwrap()
-        .unwrap();
+    bounded!(sc.shutdown()).unwrap();
     assert_eq!(requester.leases.load(Ordering::SeqCst), 0);
 }
 
@@ -520,10 +513,7 @@ async fn sc_derived_completion_invalidates_pending_bytes_without_bus_change() {
         serde_json::from_slice::<serde_json::Value>(&pending).unwrap()["maxCombo"],
         0
     );
-    tokio::time::timeout(Duration::from_secs(2), opened.changed())
-        .await
-        .unwrap()
-        .unwrap();
+    bounded!(opened.changed()).unwrap();
     // Cache the pending generation again before completion. The worker's
     // completion notice has the same numeric value as its selection notice.
     assert_eq!(
@@ -537,10 +527,7 @@ async fn sc_derived_completion_invalidates_pending_bytes_without_bus_change() {
     );
     let mut completed_notice = sc.changes().unwrap();
     requester.resource_gate.notify_one();
-    tokio::time::timeout(Duration::from_secs(2), completed_notice.changed())
-        .await
-        .unwrap()
-        .unwrap();
+    bounded!(completed_notice.changed()).unwrap();
     connection.write_completed();
     let completed = frame(&mut receiver).await;
     let document: serde_json::Value = serde_json::from_slice(&completed).unwrap();
@@ -555,10 +542,7 @@ async fn sc_derived_completion_invalidates_pending_bytes_without_bus_change() {
     drop(receiver);
     assert_eq!(requester.leases.load(Ordering::SeqCst), 0);
     stop(&hub, run).await;
-    let counts = tokio::time::timeout(Duration::from_secs(2), sc.shutdown())
-        .await
-        .unwrap()
-        .unwrap();
+    let counts = bounded!(sc.shutdown()).unwrap();
     assert_eq!(counts.parses, 1);
     assert_eq!(counts.joins, 1);
 }
@@ -605,10 +589,7 @@ async fn sc_key_only_consumer_never_opens_or_parses_chart() {
         );
     }
     stop(&hub, run).await;
-    tokio::time::timeout(Duration::from_secs(2), sc.shutdown())
-        .await
-        .unwrap()
-        .unwrap();
+    bounded!(sc.shutdown()).unwrap();
 }
 
 #[tokio::test]
@@ -620,13 +601,12 @@ async fn sc_failed_chart_is_not_retried_by_unrelated_precise_ticks() {
     let retained = sc.retain(&[]);
     let image = requester.image.lock().unwrap().clone();
     assert!(sc.decode(image.clone()).is_ok());
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while sc.counts().opens == 0 {
+    // An open counts before it fails, and only a recorded failure is retried.
+    bounded!(async {
+        while sc.counts().opens == 0 || sc.pending() {
             changes.changed().await.unwrap();
         }
-    })
-    .await
-    .unwrap();
+    });
     for tick in 1..=20 {
         let mut image = image.clone();
         fixture::replace(
@@ -640,19 +620,14 @@ async fn sc_failed_chart_is_not_retried_by_unrelated_precise_ticks() {
     assert_eq!(sc.counts().parses, 0);
     drop(retained);
     let reacquired = sc.retain(&[]);
-    tokio::time::timeout(Duration::from_secs(2), async {
+    bounded!(async {
         while sc.counts().opens < 2 {
             changes.changed().await.unwrap();
         }
-    })
-    .await
-    .unwrap();
+    });
     assert_eq!(sc.counts().opens, 2);
     drop(reacquired);
-    tokio::time::timeout(Duration::from_secs(2), sc.shutdown())
-        .await
-        .unwrap()
-        .unwrap();
+    bounded!(sc.shutdown()).unwrap();
 }
 
 #[test]
@@ -735,8 +710,10 @@ async fn union_disjoint_filters_preserve_legacy_tick_cadence_not_output_diffs() 
         let hub = hub.clone();
         async move { hub.run().await }
     });
-    let a_first = frame(&mut ra).await;
-    let b_first = frame(&mut rb).await;
+    // Virtual time: the suite's longer limit would accept a slower cadence.
+    let limit = Duration::from_secs(2);
+    let a_first = text(bounded!(limit, ra.recv()));
+    let b_first = text(bounded!(limit, rb.recv()));
     a.write_completed();
     b.write_completed();
     let mut image = requester.image.lock().unwrap().clone();
@@ -748,8 +725,8 @@ async fn union_disjoint_filters_preserve_legacy_tick_cadence_not_output_diffs() 
     tokio::time::advance(Duration::from_secs(1)).await;
     // The 1.x hub sends a state frame each cadence, even if a client's filtered
     // output is unchanged. A has exactly its initial frame plus this one tick.
-    let a_second = frame(&mut ra).await;
-    let b_second = frame(&mut rb).await;
+    let a_second = text(bounded!(limit, ra.recv()));
+    let b_second = text(bounded!(limit, rb.recv()));
     assert_eq!(a_second, a_first);
     assert_ne!(b_second, b_first);
     assert!(ra.try_recv().is_none());
