@@ -31,13 +31,8 @@ class CanaryError(Exception):
     """A generation step failed; the message names the broken client/field."""
 
 
-def select_release(releases, requested_tag=None):
-    """Pick the release to canary: an explicit tag, or the newest non-prerelease `-lazer` tag."""
-    if requested_tag is not None:
-        for release in releases:
-            if release.get("tag_name") == requested_tag:
-                return release
-        raise CanaryError(f"release tag {requested_tag!r} was not found")
+def select_release(releases):
+    """The newest non-prerelease `-lazer` release."""
     for release in releases:
         if not release.get("prerelease") and release.get("tag_name", "").endswith("-lazer"):
             return release
@@ -108,6 +103,18 @@ def fetch_json(url):
         request.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.loads(response.read())
+
+
+def fetch_release(tag=None):
+    """One release by tag, or the newest. GitHub times out (504) listing a full page of osu!'s."""
+    if tag is None:
+        return select_release(fetch_json(f"{RELEASES_URL}?per_page=10"))
+    try:
+        return fetch_json(f"{RELEASES_URL}/tags/{tag}")
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise CanaryError(f"release tag {tag!r} was not found") from error
+        raise
 
 
 def download(url, destination):
@@ -285,8 +292,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        releases = fetch_json(RELEASES_URL)
-        release = select_release(releases, args.tag)
+        release = fetch_release(args.tag)
         tag = release["tag_name"]
         print(f"Canarying osu!lazer release {tag}")
         asset = find_asset(release)

@@ -18,17 +18,6 @@ class SelectReleaseTests(unittest.TestCase):
         ]
         self.assertEqual(canary.select_release(releases)["tag_name"], "2026.1105.0-lazer")
 
-    def test_explicit_tag_overrides_newest(self):
-        releases = [
-            {"tag_name": "2026.1117.0-lazer", "prerelease": False},
-            {"tag_name": "2026.921.0-lazer", "prerelease": False},
-        ]
-        self.assertEqual(canary.select_release(releases, "2026.921.0-lazer")["tag_name"], "2026.921.0-lazer")
-
-    def test_missing_explicit_tag_raises(self):
-        with self.assertRaises(canary.CanaryError):
-            canary.select_release([{"tag_name": "2026.921.0-lazer", "prerelease": False}], "2099.1.1-lazer")
-
     def test_no_matching_release_raises(self):
         with self.assertRaises(canary.CanaryError):
             canary.select_release([{"tag_name": "2026.921.0", "prerelease": False}])
