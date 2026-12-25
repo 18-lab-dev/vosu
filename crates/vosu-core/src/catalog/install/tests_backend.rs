@@ -473,8 +473,11 @@ async fn a_failed_update_resumes_the_old_backend_with_its_approval() {
 
 #[tokio::test]
 async fn a_package_whose_backend_is_not_the_listed_and_reviewed_one_is_refused() {
-    const MISMATCH: &str = "package differs from its catalog entry: \
-         catalog.mirror at /packages/x86_64-unknown-linux-gnu/backend_sha256";
+    let mismatch = format!(
+        "package differs from its catalog entry: \
+         catalog.mirror at /packages/{TARGET}/backend_sha256"
+    );
+    let mismatch = mismatch.as_str();
     let good = release("1.0.0", "page", "native");
     let listed = good.digest();
     for (what, shipped, listed, expected) in [
@@ -482,13 +485,13 @@ async fn a_package_whose_backend_is_not_the_listed_and_reviewed_one_is_refused()
             "other library",
             good.clone().with(LIBRARY, "other"),
             listed,
-            MISMATCH,
+            mismatch,
         ),
         (
             "added file",
             good.clone().with("backend/extra.so", "x"),
             listed,
-            MISMATCH,
+            mismatch,
         ),
         (
             "no library",

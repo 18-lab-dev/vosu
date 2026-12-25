@@ -51,7 +51,7 @@ const FIRST_CATALOG_INSTANCE: u64 = 1 << 32;
 const CATALOG_CONCURRENT_WORKERS: usize = 4;
 
 /// The `[targets.<triple>]` key this executable loads (catalog-v2 targets).
-pub fn catalog_target() -> &'static str {
+pub const fn catalog_target() -> &'static str {
     if cfg!(all(target_arch = "x86_64", target_os = "windows")) {
         "x86_64-pc-windows-msvc"
     } else {

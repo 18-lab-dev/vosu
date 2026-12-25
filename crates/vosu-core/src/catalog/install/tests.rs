@@ -20,7 +20,8 @@ use vosu_net::{
 };
 use vosu_plugin_api::catalog::Catalog;
 
-pub(super) const TARGET: &str = "x86_64-unknown-linux-gnu";
+/// This machine's target: a committed backend is also loaded as at a real start.
+pub(super) const TARGET: &str = crate::runtime::catalog_target();
 pub(super) const OFFICIAL: &str = "18-lab-dev/vosu-tools";
 pub(super) const HOST: &str = "pkg.invalid";
 const LIMIT: u64 = 512 * 1024 * 1024;
