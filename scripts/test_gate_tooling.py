@@ -20,7 +20,16 @@ CI_YML = ROOT / ".github" / "workflows" / "ci.yml"
 
 # Jobs whose `run:` steps are expected to run on an engineer's machine or in
 # the vosu-windows-pro VM via scripts/prepush.py / scripts/native-ci.ps1.
-GATED_JOBS = ("changes", "validation", "dashboard", "windows-native")
+GATED_JOBS = (
+    "changes",
+    "repository-checks",
+    "lint",
+    "windows-cross-lint",
+    "validation",
+    "dashboard",
+    "windows-lint",
+    "windows-native",
+)
 
 # Commands that only make sense on a hosted runner (classification needing
 # GitHub event env, package installation, disk/cache bookkeeping, SDK cache
@@ -172,6 +181,19 @@ class CiDriftTest(unittest.TestCase):
             "scripts/native-ci.ps1 (update one of them, or add a RUNNER_ONLY/"
             "SUBSET_OF entry here with justification): " + "; ".join(missing),
         )
+
+    def test_required_check_covers_every_job(self):
+        # Branch protection only sees "CI required", so a job it does not
+        # wait for, or whose result it does not test, could fail unnoticed.
+        blocks = _job_blocks(CI_YML.read_text(encoding="utf-8"))
+        required = "\n".join(blocks.pop("required"))
+        self.assertEqual(set(blocks), set(GATED_JOBS))
+        needs = re.search(r"^    needs: \[(.+)\]$", required, re.MULTILINE).group(1)
+        self.assertEqual(set(needs.split(", ")), set(blocks))
+        for job in blocks:
+            variable = re.search(rf"^ +(\w+): \$\{{\{{ needs\.{job}\.result \}}\}}$", required, re.MULTILINE)
+            self.assertIsNotNone(variable, f"{job}'s result is not read by the required job")
+            self.assertIn(f'test "${variable.group(1)}" = success', required)
 
     def test_drift_test_catches_an_added_fake_step(self):
         text = CI_YML.read_text(encoding="utf-8")
