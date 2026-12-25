@@ -637,10 +637,14 @@ impl LazerMemory {
             )
             .ok()?
         };
-        let cached_api = self.screen_bytes::<8>(self.current_screen, 0x3f0);
+        let api_field = self
+            .offsets
+            .osu_game_screens_play_player
+            .api_k_backing_field;
+        let cached_api = self.screen_bytes::<8>(self.current_screen, api_field);
         let (mut api, mut decoupled, mut replay) = ([0; 8], [0; 8], [0; 8]);
         let mut reads = [
-            ChainReadRequest::new(add(self.current_screen, 0x3f0).ok()?, &[], &mut api),
+            ChainReadRequest::new(add(self.current_screen, api_field).ok()?, &[], &mut api),
             ChainReadRequest::new(
                 add(
                     clock,

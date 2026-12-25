@@ -45,6 +45,7 @@ mod models;
 mod presentation;
 mod reader;
 mod resolver;
+mod results;
 mod room_batch;
 mod roots;
 mod score_batch;
@@ -75,3 +76,5 @@ mod tests_configuration;
 mod tests_core;
 #[cfg(test)]
 mod tests_menu_batch;
+#[cfg(test)]
+mod tests_results;

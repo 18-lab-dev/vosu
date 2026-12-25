@@ -376,6 +376,27 @@ async fn regular_state_preserves_scores_above_javascript_safe_integer_range() {
         result_publication.regular.result_screen.raw.score.to_bits(),
         score_value.to_bits()
     );
+
+    let unreadable = RawRegularSnapshotBuilder::new(
+        RegularCaptureContext::new(ClientType::Lazer, 34, 0, 3),
+        Ok(ReadStatus::Ready(raw_global(GameState::ResultScreen, 600))),
+    )
+    .result_screen(Ok(ReadStatus::Unsupported("another score type")))
+    .publish();
+    let publication = bundle
+        .apply_regular(unreadable)
+        .await
+        .expect("unreadable result")
+        .publication;
+    assert_eq!(
+        publication.regular.global.status,
+        GameState::ResultScreen.value() as i64
+    );
+    assert_eq!(
+        publication.regular.result_screen,
+        ResultScreenState::default(),
+        "a score vosu cannot read must not leave the previous result in place"
+    );
 }
 
 #[tokio::test]

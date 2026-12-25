@@ -371,11 +371,19 @@ pub struct OffsetGroup34 {
     pub maximum_statistics: usize,
     #[serde(rename = "user")]
     pub user: usize,
+    /// First MethodTable word of the class: its flags and object size.
+    #[serde(rename = "$MethodTable")]
+    pub method_table: usize,
     #[serde(flatten)]
     pub extras: IndexMap<String, Value>,
 }
 impl OffsetGroup34 {
     pub(super) fn validate(&self) -> Result<(), LazerOffsetsError> {
+        if self.method_table == 0 {
+            return Err(LazerOffsetsError::Zero(
+                "osu.Game.Scoring.ScoreInfo.$MethodTable",
+            ));
+        }
         if self.online_id_k_backing_field == 0 {
             return Err(LazerOffsetsError::Zero(
                 "osu.Game.Scoring.ScoreInfo.<OnlineID>k__BackingField",

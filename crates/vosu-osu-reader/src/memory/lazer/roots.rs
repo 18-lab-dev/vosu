@@ -31,9 +31,10 @@ pub(super) enum GameRoot {
     LeaderboardManager,
     SessionStatics,
     Realm,
+    DifficultyCache,
 }
 
-pub(super) const GAME_ROOTS: usize = 20;
+pub(super) const GAME_ROOTS: usize = 21;
 
 impl GameRoot {
     const ALL: [Self; GAME_ROOTS] = [
@@ -57,6 +58,7 @@ impl GameRoot {
         Self::LeaderboardManager,
         Self::SessionStatics,
         Self::Realm,
+        Self::DifficultyCache,
     ];
 
     fn offset(self, offsets: &LazerOffsets) -> usize {
@@ -86,6 +88,7 @@ impl GameRoot {
             Self::LeaderboardManager => base.leaderboard_manager_k_backing_field,
             Self::SessionStatics => base.session_statics_k_backing_field,
             Self::Realm => base.realm,
+            Self::DifficultyCache => base.difficulty_cache,
         }
     }
 }
@@ -369,6 +372,11 @@ pub(super) fn screen_span(offsets: &LazerOffsets) -> (usize, usize) {
     let player = &offsets.osu_game_screens_play_player;
     let submitting = &offsets.osu_game_screens_play_submitting_player;
     let spectator = &offsets.osu_game_screens_play_spectator_player;
+    // A client without the new results screen adds nothing to the span.
+    let (v2_cache, v2_score) = offsets.solo_results_v2().map_or(
+        (player.api_k_backing_field, player.api_k_backing_field),
+        |v2| (v2.difficulty_cache, v2.score),
+    );
     let fields = [
         player.score_manager_k_backing_field,
         player.api_k_backing_field,
@@ -392,6 +400,8 @@ pub(super) fn screen_span(offsets: &LazerOffsets) -> (usize, usize) {
         offsets
             .osu_game_screens_ranking_solo_results_screen
             .selected_score,
+        v2_cache,
+        v2_score,
         offsets.osu_game_screens_edit_editor.api_k_backing_field,
         offsets.osu_game_screens_edit_editor.realm_k_backing_field,
     ];

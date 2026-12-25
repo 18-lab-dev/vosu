@@ -58,28 +58,15 @@ impl LazerMemory {
                     .leaderboard_manager_k_backing_field,
             )? == self.root(GameRoot::LeaderboardManager)?)
     }
-    pub(super) fn check_result(&self, address: usize) -> Result<bool, MemoryError> {
-        if address == 0 {
-            return Ok(false);
-        }
-        Ok(self.screen_ptr(
-            address,
-            self.offsets
-                .osu_game_screens_ranking_solo_results_screen
-                .api_k_backing_field,
-        )? == self.api()?
-            && self.screen_ptr(
-                address,
-                self.offsets
-                    .osu_game_screens_osu_screen
-                    .logo_k_backing_field,
-            )? == self.root(GameRoot::OsuLogo)?)
-    }
     pub(super) fn check_spectator(&self, address: usize) -> Result<bool, MemoryError> {
         if address == 0 {
             return Ok(false);
         }
-        self.spectator_from_api(address, self.screen_ptr(address, 0x3f0)?)
+        let api = self
+            .offsets
+            .osu_game_screens_play_player
+            .api_k_backing_field;
+        self.spectator_from_api(address, self.screen_ptr(address, api)?)
     }
 
     pub(super) fn spectator_from_api(

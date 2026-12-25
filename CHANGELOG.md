@@ -59,6 +59,12 @@ All notable user-visible changes to vosu are documented here. Older sections are
   rest into a **⋯** menu, plugin details fold open per row, and overlay
   previews load only as cards come into view. See
   [Dashboard at scale](docs/architecture/dashboard-ux.md).
+- Lazer: the results screen that osu! 2026.1223.1 added behind the **Use new
+  results screen** setting is recognised. Overlays switch to the results state
+  and get the full score, as with the old screen. Before, vosu reported the main
+  menu and no result.
+- Lazer: watching another player in osu! 2026.1223.1 is reported as spectating
+  again, and its new osu!catch mod Rotten Fruits appears among the selected mods.
 - **Plugins** can trust a local process-plugin folder across rebuilds. Approval
   is still required for a different folder or new capabilities, and folder
   trust can be revoked from the plugin card.

@@ -186,42 +186,33 @@ internal static partial class Program
                     if (entry.Kind != TemplateEntryKind.ClrType)
                         continue;
 
-                    ClrType type = ResolveType(entry.Name, typeIndex[entry.Name]);
-                    Dictionary<string, int> fields = new(StringComparer.Ordinal);
-                    foreach (string fieldName in entry.Fields)
+                    try
                     {
-                        fields.Add(
-                            fieldName,
-                            type.IsEnum ? type.AsEnum().GetEnumValue<int>(fieldName)
-                                : ResolveTemplateFieldOffset(type, entry.Name, fieldName, target.DataReader.PointerSize));
+                        ClrType type = ResolveType(entry.Name, typeIndex[entry.Name]);
+                        Dictionary<string, long> fields = new(StringComparer.Ordinal);
+                        foreach (string fieldName in entry.Fields)
+                        {
+                            fields.Add(
+                                fieldName,
+                                fieldName == TemplateSchema.MethodTableField
+                                    ? checked((long)ReadMethodTableSignature(target, type, entry.Name))
+                                    : type.IsEnum ? type.AsEnum().GetEnumValue<int>(fieldName)
+                                    : ResolveTemplateFieldOffset(type, entry.Name, fieldName, target.DataReader.PointerSize));
+                        }
+
+                        resolvedTypes.Add(entry.Name, new ResolvedType(type, fields));
                     }
-
-                    resolvedTypes.Add(entry.Name, new ResolvedType(type, fields));
+                    catch (GeneratorException error) when (TemplateSchema.IsOptional(entry.Name))
+                    {
+                        resolvedTypes.Add(
+                            entry.Name,
+                            new ResolvedType(null, TemplateSchema.UnmeasuredFields(entry, error.Message)));
+                    }
                 }
 
-                ResolvedType gameType = resolvedTypes[TemplateSchema.GameVtableTypeName];
-                ulong methodTable = gameType.Type.MethodTable;
-                if (methodTable == 0)
-                {
-                    throw new GeneratorException(
-                        $"resolved type '{TemplateSchema.GameVtableTypeName}' has a zero method table");
-                }
-
-                if (!target.DataReader.ReadPointer(methodTable, out ulong gameBaseVtable))
-                {
-                    throw new GeneratorException(
-                        $"could not read the 8-byte method-table word at 0x{methodTable:x} for " +
-                        $"'{TemplateSchema.GameVtableTypeName}'");
-                }
-
-                if (gameBaseVtable == 0)
-                {
-                    throw new GeneratorException(
-                        $"the method-table word at 0x{methodTable:x} for " +
-                        $"'{TemplateSchema.GameVtableTypeName}' is zero");
-                }
-
-                string osuVersion = ResolveOsuVersion(modules, gameType.Type.Module);
+                ClrType gameType = resolvedTypes[TemplateSchema.GameVtableTypeName].Type!;
+                ulong gameBaseVtable = ReadMethodTableSignature(target, gameType, TemplateSchema.GameVtableTypeName);
+                string osuVersion = ResolveOsuVersion(modules, gameType.Module);
                 return new GenerationResult(osuVersion, gameBaseVtable, resolvedTypes);
             }
         }
@@ -233,6 +224,24 @@ internal static partial class Program
         {
             throw new GeneratorException($"failed while inspecting process {processId}: {error.Message}", error);
         }
+    }
+
+    private static ulong ReadMethodTableSignature(DataTarget target, ClrType type, string typeName)
+    {
+        ulong methodTable = type.MethodTable;
+        if (methodTable == 0)
+            throw new GeneratorException($"resolved type '{typeName}' has a zero method table");
+
+        if (!target.DataReader.ReadPointer(methodTable, out ulong signature))
+        {
+            throw new GeneratorException(
+                $"could not read the 8-byte method-table word at 0x{methodTable:x} for '{typeName}'");
+        }
+
+        if (signature == 0)
+            throw new GeneratorException($"the method-table word at 0x{methodTable:x} for '{typeName}' is zero");
+
+        return signature;
     }
 
     private static ClrRuntime CreateRuntime(
@@ -686,7 +695,7 @@ internal static partial class Program
                     case TemplateEntryKind.ClrType:
                         writer.WritePropertyName(entry.Name);
                         writer.WriteStartObject();
-                        IReadOnlyDictionary<string, int> fields = result.Types[entry.Name].Fields;
+                        IReadOnlyDictionary<string, long> fields = result.Types[entry.Name].Fields;
                         foreach (string fieldName in entry.Fields)
                             writer.WriteNumber(fieldName, fields[fieldName]);
                         writer.WriteEndObject();
@@ -778,7 +787,7 @@ internal static partial class Program
         RegexOptions.CultureInvariant)]
     private static partial Regex VersionPattern();
 
-    private sealed record ResolvedType(ClrType Type, IReadOnlyDictionary<string, int> Fields);
+    private sealed record ResolvedType(ClrType? Type, IReadOnlyDictionary<string, long> Fields);
 
     private sealed record TypeCandidate(ClrType Type, ClrModule Module, int Token);
 

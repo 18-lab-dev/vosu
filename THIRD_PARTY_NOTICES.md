@@ -102,18 +102,18 @@ The current generated calculator fixture and oracle lock target `osu-pp-calculat
 
 ## osu!lazer memory-offset generation input
 
-- **Material:** `assets/offsets.json`, measured locally from the official osu! AppImage's managed assemblies using its bundled `Microsoft.NETCore.App 10.0.12` runtime. Its layout/template is identified in Cargo metadata as `tosuapp/tosu@2359305a63f2aaebb201bc8d2eee58177f52590e` plus local pause/clock fields; retain the upstream credit and license discrepancy above for that input. The current asset includes the `GameBaseVtable` signature derived by the owned target and was not generated with the historical Satori overlay/DAC recipe below. Asset-generation inputs are not distributed by vosu. The embedded generator bundle contains the owned generator/target payload, self-contained .NET runtime, and applicable attribution files; it does not contain game assemblies or the custom Satori DAC. Stock diagnostic libraries accompany the .NET runtime, but automatic assembly-only generation does not attach a DAC to the game.
+- **Material:** `assets/offsets.json`, measured locally from the official osu! AppImage's managed assemblies using its bundled `Microsoft.NETCore.App 10.0.16` runtime. Its layout/template is identified in Cargo metadata as `tosuapp/tosu@2359305a63f2aaebb201bc8d2eee58177f52590e` plus local pause/clock fields; retain the upstream credit and license discrepancy above for that input. The current asset includes the `GameBaseVtable` signature derived by the owned target and was not generated with the historical Satori overlay/DAC recipe below. Asset-generation inputs are not distributed by vosu. The embedded generator bundle contains the owned generator/target payload, self-contained .NET runtime, and applicable attribution files; it does not contain game assemblies or the custom Satori DAC. Stock diagnostic libraries accompany the .NET runtime, but automatic assembly-only generation does not attach a DAC to the game.
 - **Copyright:** Copyright (c) ppy Pty Ltd <contact@ppy.sh>
 - **License:** MIT for the osu! source code; osu! bundled resources remain subject to their upstream terms
-- **osu! version:** `2026.921.0`
-- **Release tag:** `2026.921.0-lazer`
-- **Source revision:** [`aaa75b7c0a9f21d558ce84cd0ffac6c739bad8e7`](https://github.com/ppy/osu/tree/aaa75b7c0a9f21d558ce84cd0ffac6c739bad8e7)
-- **Release:** <https://github.com/ppy/osu/releases/tag/2026.921.0-lazer>
-- **Verification AppImage:** <https://github.com/ppy/osu/releases/download/2026.921.0-lazer/osu.AppImage>
-- **Verification AppImage SHA-256:** `dced9463b501009c95dbed891abd2f0acc2efb84ee4336f5b1cc3b7c04a5fc7d`
-- **Generated `assets/offsets.json` SHA-256:** `d75d393c114f8c076293b2457dda2bdb7cbbdb8b829c266946fd4649104a0773`
-  Regenerated on 2026-10-23 by the owned generator (`--assemblies-only`, re-hosted on this AppImage's bundled runtime), without attaching to a live client. Adds the `OsuSetting.ComboColourNormalisationAmount` enum literal (87) to the prior renderer-state extension's 37 measurements: playback clock running/aggregate fields, manager built-in skin references, nullable integer bindable storage, and 26 other `OsuSetting` enum literals. All previously measured fields, enum literals and the MethodTable signature remain unchanged. The same-runtime probe verified the MethodTable parent offset used to identify imported skin families; see the offsets runbook. The generator bundle was rebuilt after the enum-support change.
-- **Generation runtime:** AppImage-bundled `Microsoft.NETCore.App 10.0.12`
+- **osu! version:** `2026.1223.1`
+- **Release tag:** `2026.1223.1-lazer`
+- **Source revision:** [`fbbb469a0f91864804a1bd2b1f39a03b020a8add`](https://github.com/ppy/osu/tree/fbbb469a0f91864804a1bd2b1f39a03b020a8add)
+- **Release:** <https://github.com/ppy/osu/releases/tag/2026.1223.1-lazer>
+- **Verification AppImage:** <https://github.com/ppy/osu/releases/download/2026.1223.1-lazer/osu.AppImage>
+- **Verification AppImage SHA-256:** `b839857532eece00f74c80863b87fc927bb818312c6e0c89d975de0f83e8993d`
+- **Generated `assets/offsets.json` SHA-256:** `d0eb338370a9b3a9f56e24e6b67a0a5789a95c82441ecef5862ed89be7259c17`
+  Regenerated on 2026-12-25 by the owned generator (`--assemblies-only`, re-hosted on this AppImage's bundled runtime) for `2026.1223.1`, replacing the `2026.921.0` measurements. Adds `SoloResultsScreenV2`'s fields, `OsuGameBase.difficultyCache`, and the MethodTable signatures of `SoloResultsScreenV2` and `ScoreInfo`. The Windows release's own assemblies (`osulazer-2026.1223.1-lazer-full.nupkg`, SHA-256 `ebac3e41070d9387cef3ac55624cf4b03cabc9038e221b1fbae77a3988f6d818`) gave a byte-identical file. The generator bundle must be rebuilt after this generator change; see the offsets runbook.
+- **Generation runtime:** AppImage-bundled `Microsoft.NETCore.App 10.0.16`
 - **Spatial template extension:** `osu.Game.Rulesets.Osu.Objects.OsuHitObject`
   `position`, `stackHeight`, and `scale`. The inline `HitEvent.Position`
   (+0x30), `Nullable<Vector2>` value (+4), `HitObjectProperty<T>` and
@@ -126,7 +126,7 @@ The current generated calculator fixture and oracle lock target `osu-pp-calculat
 
 The README's reproducible Satori/DAC recipe and the .NET 8.0.29 bundle package
 hashes below document the prior `2026.726.0` asset-generation evidence only;
-they are not provenance for the retained `2026.921.0` offsets. Cargo metadata
+they are not provenance for the current offsets. Cargo metadata
 labels these values as historical. They remain useful to reproduce that earlier
 asset, and do not imply that current offsets were generated with .NET 8 or Satori.
 

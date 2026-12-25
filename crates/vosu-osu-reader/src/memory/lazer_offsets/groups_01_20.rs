@@ -96,11 +96,18 @@ pub struct OffsetGroup3 {
     pub ruleset_config_cache: usize,
     #[serde(rename = "realm")]
     pub realm: usize,
+    #[serde(rename = "difficultyCache")]
+    pub difficulty_cache: usize,
     #[serde(flatten)]
     pub extras: IndexMap<String, Value>,
 }
 impl OffsetGroup3 {
     pub(super) fn validate(&self) -> Result<(), LazerOffsetsError> {
+        if self.difficulty_cache == 0 {
+            return Err(LazerOffsetsError::Zero(
+                "osu.Game.OsuGameBase.difficultyCache",
+            ));
+        }
         if self.api_k_backing_field == 0 {
             return Err(LazerOffsetsError::Zero(
                 "osu.Game.OsuGameBase.<API>k__BackingField",

@@ -286,6 +286,8 @@ impl StateBundle {
             match result_read {
                 Ok(ReadStatus::NotReady) => return None,
                 Ok(ReadStatus::Ready(result)) => self.result_screen.apply(result, self.source),
+                // The shown score cannot be read; do not keep publishing an earlier one.
+                Ok(ReadStatus::Unsupported(_)) => self.result_screen = Default::default(),
                 _ => {}
             }
         }

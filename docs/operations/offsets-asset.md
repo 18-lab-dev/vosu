@@ -1,7 +1,7 @@
 ---
 type: Runbook
 title: Reproduce the vendored osu!lazer offsets asset
-description: Reproduce the current 2026.921.0 offsets and skin-resource extension, with historical 2026.726.0 Satori inputs retained below.
+description: Reproduce the current 2026.1223.1 offsets; the 2026.921.0 template extensions and 2026.726.0 Satori inputs are kept below as history.
 ---
 
 # Reproduce the vendored osu!lazer offsets asset
@@ -24,13 +24,79 @@ lazer version regenerates its cache locally. Existing old cache files are
 left untouched; M8 migration may remove that stale directory. Entry validation,
 atomic installation, exact-PID generation, and the no-download rule are unchanged.
 
-## Retained asset provenance
+## Asset provenance
 
-The 1.1.0 template adds eight class fields: `osu.Game.Rulesets.Mania.Objects.ManiaHitObject.column`, the catch fields below, and `OsuHitObject.position`, `stackHeight` and `scale`. Readers skip a feature whose fields are zero, so a template entry may ship as a zero placeholder only until it is measured. On 2026-10-15 all eight were generated for the retained `2026.921.0` asset by the embedded generator against a running instance of the verification AppImage, re-hosted on its bundled runtime as the daemon does; every earlier field came out unchanged. Generated caches for `2026.1005.0` have identical values.
+The 1.1.0 template adds eight class fields: `osu.Game.Rulesets.Mania.Objects.ManiaHitObject.column`, the catch fields below, and `OsuHitObject.position`, `stackHeight` and `scale`. Readers skip a feature whose fields are zero, so a template entry may ship as a zero placeholder only until it is measured. On 2026-10-15 all eight were generated for the then-current `2026.921.0` asset by the embedded generator against a running instance of the verification AppImage, re-hosted on its bundled runtime as the daemon does; every earlier field came out unchanged. Generated caches for `2026.1005.0` have identical values.
 
 The readers also use constants for layouts inside constructed generic types, which the assembly generator does not measure: `HitObjectProperty<T>` holds the `Bindable<T>` reference at +0 and `backingValue` at +8; `Bindable<int>` and `Bindable<float>` keep `value` at +0x40, but `Bindable<Vector2>` keeps it at +0x44 because the `disabled` bool precedes the 8-byte value; `HitEvent.Position` is a `Nullable<Vector2>` at +0x30 with its value at +4; `Lazy<Playfield>._value` is at +0x18. These were measured on both clients' bundled runtime (`10.0.12-dev`, the client's own CoreLib) with a throwaway probe that takes `ldflda` field addresses, the same technique as the generator's `--assemblies-only` mode. Re-measure them whenever the asset moves to a release with a different runtime.
 
-## Current skin extension (2026-10-22)
+## Current asset: 2026.1223.1 (2026-12-25)
+
+The asset is measured from the official `2026.1223.1-lazer` AppImage (source
+`fbbb469a0f91864804a1bd2b1f39a03b020a8add`) under its own bundled runtime. The
+canary downloads that release, checks its published digest, builds the
+generator, and stages it on the client's runtime exactly as the daemon does.
+No game runs and no user profile is touched:
+
+```sh
+work=$(mktemp -d /tmp/vosu-offsets.XXXXXX)
+python scripts/lazer-offset-canary.py --tag 2026.1223.1-lazer --work-dir "$work" --keep
+"$work/client-runtime/generator/lazer-offset-generator" --assemblies-only \
+  --assembly-dir "$work/extracted/squashfs-root/usr/bin" \
+  --template assets/offsets.json --output "$work/asset.json"
+sha256sum "$work/osu.AppImage" "$work/asset.json"
+```
+
+Expected SHA-256: AppImage
+`b839857532eece00f74c80863b87fc927bb818312c6e0c89d975de0f83e8993d`, asset
+`d0eb338370a9b3a9f56e24e6b67a0a5789a95c82441ecef5862ed89be7259c17`. To move the
+asset to another release, change the tag, review the canary's field diff, copy
+the result over `assets/offsets.json`, then refresh `assets/SHA256SUMS`
+(`python scripts/check-asset-hashes.py --write`), `package.metadata.vosu`, the
+notices, and this section.
+
+Windows clients use the same asset. Pointing `--assembly-dir` at the managed
+assemblies of `osulazer-2026.1223.1-lazer-full.nupkg`, without its framework
+assemblies, produced a byte-identical file.
+
+The bundled `libcoreclr.so`, `libclrjit.so` and `System.Private.CoreLib.dll` are
+byte-identical to `2026.921.0`'s, and `HitEvent` and `HitObjectProperty<T>` are
+unchanged in source, so the constants above still hold.
+
+### New results screen
+
+`osu.Game.Screens.RankingV2.SoloResultsScreenV2` replaces the solo results
+screen when `OsuSetting.UseResultsV2` is on. It does not derive from
+`ResultsScreen`, has no API field, and keeps its score in a
+`Bindable<IScoreInfo>`. Three template additions support it:
+
+- the screen's `score` and `<difficultyCache>k__BackingField`;
+- `OsuGameBase.difficultyCache`, which the screen's field is compared with;
+- `$MethodTable` on the screen and on `ScoreInfo`. This key is not a field: it
+  records the first MethodTable word (flags and object size), as
+  `GameBaseVtable` does for the game.
+
+Neither screen check is enough alone. The matchmaking `ScreenQueue` has the same
+signature as the new screen, and screens smaller than the `difficultyCache`
+offset would read it from whatever object follows them. On every concrete screen
+of `2026.1223.1`, only the new one passes both. The score is decoded only when
+its signature is `ScoreInfo`'s; every caller in `2026.1223.1` passes one.
+
+The type is optional (`TemplateSchema.OptionalTypes`): when it or one of its
+fields is missing, the generator writes zeros for the whole group and readers
+ignore the screen. `2026.921.0` does not have the class. `2026.1215.0` has an
+unreachable draft without `difficultyCache`. The canary fails when a client at
+least as new as the asset loses a group the asset has.
+
+`Player`'s fields moved by 8 bytes in `2026.1223.1`. The spectator check read the
+player's API field from a constant `0x3f0`; it now uses the measured
+`Player.<api>k__BackingField`.
+
+## Skin extension (2026-10-22)
+
+This and the next two sections record how the template grew on the
+`2026.921.0` asset. Their commands and digests belong to that asset.
+
 
 The current skin reader follows `SkinManager.CurrentSkin` → `Bindable<Skin>.value`
 → `Skin.store` → the first `ResourceStore<byte[]>.stores` entry
@@ -184,13 +250,12 @@ old name. Add a table entry with the upstream change instead.
 
 On 2026-11-19 the rebuilt generator measured the 2026.1117.0 Linux client's
 on-disk assemblies (retro 48; `CurrentSkin` moved 80 → 88, argon 128, triangles
-136) and still measured the 2026.726.0 client's `<retroSkin>` at 136. The
-retained `2026.921.0` asset is unchanged.
+136) and still measured the 2026.726.0 client's `<retroSkin>` at 136.
 
 
 The commands below reproduce the explicitly historical `2026.726.0` asset.
 They document prior source, runtime, DAC, and generator inputs; they are not a
-recipe for the currently retained `2026.921.0` asset. Provenance for the current
+recipe for the current asset. Provenance for the current
 asset is listed in `THIRD_PARTY_NOTICES.md` and Cargo metadata. Do not replace
 it from this historical recipe without independently measuring the exact
 release/runtime and verifying the native reader.
@@ -235,12 +300,10 @@ embedded self-contained generator and the exact live PID.
 
 **Historical recipe:** this checked-in procedure reproduces the prior
 `2026.726.0` offsets asset using the .NET 8.0.29/Satori inputs listed in
-`THIRD_PARTY_NOTICES.md`; it is not a recipe or provenance for the currently
-retained `2026.921.0` asset. The current asset was measured from the
-`2026.921.0-lazer` AppImage under its bundled .NET 10.0.12 runtime; its release,
-source revision, AppImage hash, and asset hash are recorded in Cargo metadata
-and the notices. Do not substitute this historical recipe when reproducing
-current offsets; native live-reader verification remains required.
+`THIRD_PARTY_NOTICES.md`; it is not a recipe or provenance for the current
+asset, which is described in
+[its own section](#current-asset-202612231-2026-12-25). When moving the asset,
+native live-reader verification remains required.
 
 ## Full historical reproduction
 
@@ -250,7 +313,7 @@ The remaining commands below are the historical `2026.726.0` reproduction
 procedure only. They require the .NET 8 SDK, `curl`, `bsdtar`, binutils, zlib
 development headers, an executable `/dev/shm` tmpfs, and the [Satori Linux build
 prerequisites](https://github.com/ppy/Satori/blob/098d0ed17cf8f965d79be6e3d870a895a6dbbe04/.github/workflows/build.yml);
-these do not describe current `2026.921.0` provenance. vosu builds and releases
+these do not describe the current asset's provenance. vosu builds and releases
 remain Rust-only apart from preparing the embedded generator bundle.
 
 ```sh

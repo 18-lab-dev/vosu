@@ -72,7 +72,8 @@ internal static class AssemblyOffsets
                     root[entry.Name] = System.Runtime.InteropServices.Marshal.ReadInt64(gameType.TypeHandle.Value);
                     break;
                 case TemplateEntryKind.ClrType:
-                    root[entry.Name] = ResolveTypeFields(entry, runtimeTypes);
+                    root[entry.Name] = new JsonObject(MeasureType(entry, runtimeTypes)
+                        .Select(static field => KeyValuePair.Create(field.Key, (JsonNode?)field.Value)));
                     break;
             }
         }
@@ -86,7 +87,21 @@ internal static class AssemblyOffsets
             });
     }
 
-    private static JsonObject ResolveTypeFields(
+    private static Dictionary<string, long> MeasureType(
+        TemplateEntry entry,
+        IReadOnlyDictionary<string, Type> runtimeTypes)
+    {
+        try
+        {
+            return ResolveTypeFields(entry, runtimeTypes);
+        }
+        catch (GeneratorException error) when (TemplateSchema.IsOptional(entry.Name))
+        {
+            return TemplateSchema.UnmeasuredFields(entry, error.Message);
+        }
+    }
+
+    private static Dictionary<string, long> ResolveTypeFields(
         TemplateEntry entry,
         IReadOnlyDictionary<string, Type> runtimeTypes)
     {
@@ -95,7 +110,7 @@ internal static class AssemblyOffsets
             ?? throw new GeneratorException(
                 $"could not find a concrete runtime type assignable to '{entry.Name}'");
 
-        JsonObject fields = [];
+        Dictionary<string, long> fields = new(StringComparer.Ordinal);
         foreach (string fieldName in entry.Fields)
         {
             if (declared.IsEnum)
@@ -103,6 +118,11 @@ internal static class AssemblyOffsets
                 FieldInfo literal = declared.GetField(fieldName, BindingFlags.Public | BindingFlags.Static)
                     ?? throw new GeneratorException($"could not resolve enum '{entry.Name}.{fieldName}'");
                 fields[fieldName] = Convert.ToInt32(literal.GetRawConstantValue());
+                continue;
+            }
+            if (fieldName == TemplateSchema.MethodTableField)
+            {
+                fields[fieldName] = System.Runtime.InteropServices.Marshal.ReadInt64(declared.TypeHandle.Value);
                 continue;
             }
             FieldInfo field = FindTemplateField(declared, entry.Name, fieldName);
