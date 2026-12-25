@@ -457,6 +457,11 @@ that the calculator gets (ppy/osu#37065, `CatchModRottenFruits.cs`).
 `catch/convert.rs` does the same. rosu-mods 0.4 does not know the mod, so
 `GameMods::rotten_fruits` finds it by its acronym.
 
+**Slider path joints.** rosu-map kept a second copy of a segment's first point
+where osu! skips it (`SliderPath.calculatePath`). On catmull sliders the length
+that osu! optimises away then counted before the first step instead of in it.
+The fork's `slider/curve.rs` now compares the points that osu! compares.
+
 ## Integrity and packaging
 
 Since 2026-10-10 ([ADR 0012](decisions/0012-simplify-provenance-checks.md)),

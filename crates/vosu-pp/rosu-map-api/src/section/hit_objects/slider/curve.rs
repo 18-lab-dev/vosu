@@ -307,7 +307,7 @@ fn calculate_path(
                 );
 
                 // * Skip the first vertex if it is the same as the last vertex from the previous segment
-                let skip_first = path_len > 0 && path.last() == path.get(path_len);
+                let skip_first = path_len > 0 && path.get(path_len - 1) == path.get(path_len);
                 if skip_first {
                     path[path_len..].rotate_left(1);
                     path.pop();

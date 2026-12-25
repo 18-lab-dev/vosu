@@ -2,6 +2,12 @@
 
 All notable user-visible changes to vosu are documented here. Older sections are retained release history and use the product names and artifact names that were current at the time.
 
+## Unreleased
+
+### Stars and pp
+
+- osu! maps with the old **catmull** slider type now match osu!. Their stars and pp were off by up to 0.4% in our tests.
+
 ## 1.2.8 - 2026-12-25
 
 This release adds support for osu!lazer 2026.1223.1. Stars and pp of normal maps do not change: in a check of 36,729 maps without mods, including converts, none moved by more than 0.0002%.
