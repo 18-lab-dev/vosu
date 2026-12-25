@@ -251,7 +251,7 @@ fn sanitization_and_classic_insertion_are_source_ordered() {
 
 #[test]
 fn category_and_setting_tables_cover_the_source_union() {
-    assert_eq!(ALL_MOD_ACRONYMS.len(), 69);
+    assert_eq!(ALL_MOD_ACRONYMS.len(), 70);
     for acronym in ALL_MOD_ACRONYMS {
         assert!(!acronym.is_empty());
     }
@@ -267,6 +267,9 @@ fn category_and_setting_tables_cover_the_source_union() {
         mod_categories(2).unwrap().fun,
         ["WU", "WD", "FF", "MU", "NS", "MF"]
     );
+    // Rotten Fruits, added in osu! 2026.1223.1.
+    assert!(ALL_MOD_ACRONYMS.contains(&"RF"));
+    assert!(mod_categories(2).unwrap().conversion.contains(&"RF"));
     assert!(mod_categories(3).unwrap().conversion.contains(&"10K"));
     assert!(mod_categories(4).is_none());
     assert_eq!(

@@ -122,7 +122,7 @@ pub fn score_multiplier(
                     }
                 }
                 "CL" => classic(score),
-                "RX" => 0.1,
+                "RX" | "RF" => 0.1,
                 "WU" | "WD" => 0.5,
                 "SY" => 0.8,
                 _ => 1.0,
