@@ -436,6 +436,19 @@ as `CatchModMirror.cs` does; rosu-pp mirrors before, so keep that change when
 the fork is next updated. The values in `src/differential/catch.rs` were
 recorded from osu!'s 2026.702.1 packages.
 
+**osu! 2026.1223.1 (2026-12-25).** The calculators of osu! 2026.1223.1
+(`fbbb469a0f91864804a1bd2b1f39a03b020a8add`) were compared with the pinned
+revision, and their results with vosu's on 36,708 installed maps and converts.
+`crates/vosu-pp/tests/osu_vectors.rs` holds the values of that release. The
+vectors recorded from 2026.702.1 did not change. The following differences were
+ported to the fork and the optimized engines together; keep them when the fork
+is next updated.
+
+- *Stored aim sections.* osu! adds the unfinished section to the stored ones
+  without dropping another, since `2655426e` (2026-07-07), and counts exact
+  section lengths towards the limit although it stores rounded ones
+  (`osu/difficulty/skills/aim.rs`, `src/fast_osu/aim.rs`).
+
 The pinned Rust forks are the direct oracle for the new implementations.
 [ADR 0027](decisions/0027-fast-calculator-reference-oracle.md) requires changes
 to both implementations in the same upstream forward-port. The in-process

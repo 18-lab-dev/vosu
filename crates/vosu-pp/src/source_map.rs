@@ -124,7 +124,7 @@ pub const SOURCE_PORTS: &[SourcePort] = &[
         scope: "osu.difficulty-skills",
         authority: SourceAuthority::MitUpstream,
         upstream: Some(
-            "MaxOhn/rosu-pp@27a67242 src/osu/difficulty/skills; ppy/osu@97e94bab osu.Game.Rulesets.Osu/Difficulty/Skills",
+            "MaxOhn/rosu-pp@27a67242 src/osu/difficulty/skills; ppy/osu@97e94bab osu.Game.Rulesets.Osu/Difficulty/Skills; ppy/osu@fbbb469a osu.Game/Rulesets/Difficulty/Skills/VariableLengthStrainSkill.cs stored sections",
         ),
         specification: None,
         implementation: "crates/vosu-pp/rosu-pp-api/src/osu/difficulty/skills",

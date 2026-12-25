@@ -180,7 +180,8 @@ impl FastAim {
             .binary_search_by(|other| other.value.total_cmp(&peak.value).reverse())
             .unwrap_or_else(|i| i);
         self.strain_peaks.insert(index, peak);
-        self.total_length += peak.length;
+        // Like osu!, add the exact length although the stored one is rounded.
+        self.total_length += length;
         while self.total_length > Self::MAX_STORED_LENGTH * Self::MAX_SECTION_LENGTH {
             let removed = self
                 .strain_peaks
@@ -200,15 +201,9 @@ impl FastAim {
         let index = scratch
             .binary_search_by(|other| other.value.total_cmp(&cur_peak.value).reverse())
             .unwrap_or_else(|i| i);
+        // The unfinished section does not count towards the stored length, so it pushes no other
+        // section out.
         scratch.insert(index, cur_peak);
-        let mut total_len = self.total_length + cur_peak.length;
-        while total_len > Self::MAX_STORED_LENGTH * Self::MAX_SECTION_LENGTH {
-            if let Some(removed) = scratch.pop() {
-                total_len -= removed.length;
-            } else {
-                break;
-            }
-        }
         scratch.retain(|p| p.value > 0.0);
 
         let mut time = 0.0;
