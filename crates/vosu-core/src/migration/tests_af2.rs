@@ -163,80 +163,119 @@ fn backend_row(tool: &str) -> &'static Af2TransferRow {
         .unwrap()
 }
 
-#[test]
-fn a_transfer_interrupted_at_any_step_ends_like_an_uninterrupted_one() {
-    let rows = AF2_TRANSFER_MAP
-        .iter()
-        .filter(|row| row.official_source == OFFICIAL && row.native_id().is_some());
-    for row in rows {
-        let whole = Legacy::new(row);
-        let old = whole.old_files();
-        assert!(matches!(
-            whole.run(None),
-            Ok(Af2TransferOutcome::Completed {
-                copied_data_files: 2,
-                ..
-            })
-        ));
-        assert_eq!(whole.old_files(), old);
-        assert_eq!(tree(&whole.new_data()), old.0);
-        let owner = whole.owners().owner(row.target_web_tool.unwrap_or("none"));
-        assert_eq!(owner, Ok(row.owned_tool().map(|_| official())));
+/// Two tests for each tool: every step syncs its files, which adds up on Windows.
+macro_rules! interrupted_transfers {
+    ($($module:ident: $tool:literal,)*) => {
+        $(
+            mod $module {
+                use super::*;
 
-        for point in Af2CrashPoint::ALL {
-            let case = format!("{} at {point:?}", row.legacy_tool_id);
-            let legacy = Legacy::new(row);
-            let old = legacy.old_files();
-            // The same crash again on the next start, then a start without one.
-            for start in 0..2 {
-                match legacy.run(Some(point)) {
-                    Err(error) => {
-                        assert_eq!(error, MigrationError::InjectedAf2Crash(point), "{case}");
-                        assert_eq!(legacy.status(), IntentStatus::Pending, "{case}");
-                    }
-                    Ok(outcome) => {
-                        let never = match point {
-                            Af2CrashPoint::AfterOwnerRecorded => row.owned_tool().is_none(),
-                            Af2CrashPoint::WebSettingsPreparedBeforePublish
-                            | Af2CrashPoint::WebSettingsPublishedBeforeReceipt => {
-                                row.web_tool_settings_keys.is_empty()
-                            }
-                            _ => false,
-                        };
-                        let done = legacy.status() == IntentStatus::Completed;
-                        assert!(never || (start > 0 && done), "{case}: {outcome:?}");
-                    }
+                #[test]
+                fn interrupted_while_moving_data_ends_like_an_uninterrupted_one() {
+                    an_interrupted_transfer_ends_like_a_whole_one($tool, &Af2CrashPoint::ALL[..6]);
                 }
-                assert_eq!(legacy.old_files(), old, "{case}");
-                let arrived = legacy.new_data().exists();
-                if arrived {
-                    assert_eq!(tree(&legacy.new_data()), old.0, "{case}: partial data");
-                }
-                if let Some(tool) = row.owned_tool()
-                    && (arrived || !legacy.stored().is_empty())
-                {
-                    let owner = legacy.owners().owner(tool);
-                    assert_eq!(owner, Ok(Some(official())), "{case}: data without owner");
+                #[test]
+                fn interrupted_while_moving_settings_ends_like_an_uninterrupted_one() {
+                    an_interrupted_transfer_ends_like_a_whole_one($tool, &Af2CrashPoint::ALL[6..]);
                 }
             }
-            let last = legacy.run(None);
-            assert!(
-                matches!(
-                    last,
-                    Ok(Af2TransferOutcome::Completed { .. } | Af2TransferOutcome::AlreadyCompleted)
-                ),
-                "{case}: {last:?}"
-            );
-            let done = legacy.files();
-            let names = |files: &Tree| files.keys().cloned().collect::<Vec<_>>();
-            assert_eq!(names(&done), names(&whole.files()), "{case}");
-            assert_eq!(tree(&legacy.new_data()), old.0, "{case}");
-            assert_eq!(legacy.stored(), whole.stored(), "{case}");
-            assert_eq!(legacy.old_files(), old, "{case}");
+        )*
 
-            assert_eq!(legacy.run(None), Ok(Af2TransferOutcome::AlreadyCompleted));
-            assert_eq!(legacy.files(), done, "{case}: ran twice");
+        #[test]
+        fn every_official_transfer_is_interrupted() {
+            let mut tools: Vec<_> = official_rows().map(|row| row.legacy_tool_id).collect();
+            tools.sort_unstable();
+            assert_eq!(tools, [$($tool),*]);
         }
+    };
+}
+interrupted_transfers! {
+    downloader: "downloader",
+    lazer_library: "lazer-library",
+    map_analysis: "map-analysis",
+    practice: "practice",
+    replay_renderer: "replay-renderer",
+    server_pp: "server-pp",
+    skin_studio: "skin-studio",
+}
+
+fn official_rows() -> impl Iterator<Item = &'static Af2TransferRow> {
+    AF2_TRANSFER_MAP
+        .iter()
+        .filter(|row| row.official_source == OFFICIAL && row.native_id().is_some())
+}
+
+fn an_interrupted_transfer_ends_like_a_whole_one(tool: &str, points: &[Af2CrashPoint]) {
+    let row = official_rows()
+        .find(|row| row.legacy_tool_id == tool)
+        .unwrap();
+    let whole = Legacy::new(row);
+    let old = whole.old_files();
+    assert!(matches!(
+        whole.run(None),
+        Ok(Af2TransferOutcome::Completed {
+            copied_data_files: 2,
+            ..
+        })
+    ));
+    assert_eq!(whole.old_files(), old);
+    assert_eq!(tree(&whole.new_data()), old.0);
+    let owner = whole.owners().owner(row.target_web_tool.unwrap_or("none"));
+    assert_eq!(owner, Ok(row.owned_tool().map(|_| official())));
+
+    for &point in points {
+        let case = format!("{} at {point:?}", row.legacy_tool_id);
+        let legacy = Legacy::new(row);
+        let old = legacy.old_files();
+        // The same crash again on the next start, then a start without one.
+        for start in 0..2 {
+            match legacy.run(Some(point)) {
+                Err(error) => {
+                    assert_eq!(error, MigrationError::InjectedAf2Crash(point), "{case}");
+                    assert_eq!(legacy.status(), IntentStatus::Pending, "{case}");
+                }
+                Ok(outcome) => {
+                    let never = match point {
+                        Af2CrashPoint::AfterOwnerRecorded => row.owned_tool().is_none(),
+                        Af2CrashPoint::WebSettingsPreparedBeforePublish
+                        | Af2CrashPoint::WebSettingsPublishedBeforeReceipt => {
+                            row.web_tool_settings_keys.is_empty()
+                        }
+                        _ => false,
+                    };
+                    let done = legacy.status() == IntentStatus::Completed;
+                    assert!(never || (start > 0 && done), "{case}: {outcome:?}");
+                }
+            }
+            assert_eq!(legacy.old_files(), old, "{case}");
+            let arrived = legacy.new_data().exists();
+            if arrived {
+                assert_eq!(tree(&legacy.new_data()), old.0, "{case}: partial data");
+            }
+            if let Some(tool) = row.owned_tool()
+                && (arrived || !legacy.stored().is_empty())
+            {
+                let owner = legacy.owners().owner(tool);
+                assert_eq!(owner, Ok(Some(official())), "{case}: data without owner");
+            }
+        }
+        let last = legacy.run(None);
+        assert!(
+            matches!(
+                last,
+                Ok(Af2TransferOutcome::Completed { .. } | Af2TransferOutcome::AlreadyCompleted)
+            ),
+            "{case}: {last:?}"
+        );
+        let done = legacy.files();
+        let names = |files: &Tree| files.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(names(&done), names(&whole.files()), "{case}");
+        assert_eq!(tree(&legacy.new_data()), old.0, "{case}");
+        assert_eq!(legacy.stored(), whole.stored(), "{case}");
+        assert_eq!(legacy.old_files(), old, "{case}");
+
+        assert_eq!(legacy.run(None), Ok(Af2TransferOutcome::AlreadyCompleted));
+        assert_eq!(legacy.files(), done, "{case}: ran twice");
     }
 }
 
