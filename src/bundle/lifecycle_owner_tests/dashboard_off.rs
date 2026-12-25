@@ -64,6 +64,7 @@ async fn dashboard_off_lists_the_dashboard_inactive_and_never_creates_or_mounts_
         assert!(
             owner
                 .output()
+                .await
                 .contains("Dashboard is off: vosu.dashboard is inactive (dashboard_disabled)")
         );
     })

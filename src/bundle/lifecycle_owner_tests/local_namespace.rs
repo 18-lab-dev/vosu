@@ -118,7 +118,7 @@ async fn a_local_vosu_id_is_refused_alone_and_every_bundled_plugin_starts() {
             "{detail}"
         );
         assert!(
-            owner.output().contains("vosu.tools.x"),
+            owner.output().await.contains("vosu.tools.x"),
             "the refusal is logged"
         );
     })

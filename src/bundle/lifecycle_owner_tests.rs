@@ -85,7 +85,7 @@ async fn required_plugin_failure_aborts_composition_and_shuts_down_owned_service
         );
         assert!(owner.shutdown_token().is_cancelled());
         assert!(owner.commands_hub().await.is_none());
-        let output = owner.output();
+        let output = owner.output().await;
         assert!(output.contains("Plugin startup failed"));
         assert!(!output.contains("Searching for"));
     })
@@ -203,7 +203,7 @@ async fn bundled_osu_discovery_and_real_runtime_shutdown_are_joined() {
         assert!(owner.plugins().diagnostic_sessions().is_empty());
         assert!(!owner.discovery_running().await);
         {
-            let output = owner.output();
+            let output = owner.output().await;
             assert!(
                 output.contains("Initial process discovery completed: 1 osu! process candidate(s)")
             );

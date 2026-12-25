@@ -167,7 +167,10 @@ impl TestDaemon {
     pub fn plugins(&self) -> &Arc<PluginHost> {
         &self.runtime.plugins
     }
-    pub fn output(&self) -> String {
+    /// Everything logged so far. A writer task prints it, so this waits for that
+    /// task; after shutdown it has ended and everything is printed.
+    pub async fn output(&self) -> String {
+        let _ = self.runtime.logger.flush().await;
         self.console.0.lock().unwrap().clone()
     }
     pub fn shutdown_token(&self) -> &CancellationToken {
