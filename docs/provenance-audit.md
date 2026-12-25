@@ -469,6 +469,9 @@ time (`LegacyBeatmapDecoder.EARLY_VERSION_TIMING_OFFSET`). osu-tools and the osu
 servers turn that off with `LegacyDifficultyCalculatorBeatmapDecoder`; the game
 does not, and vosu shows what the game shows.
 
+**Sliders without length.** osu! drops their repeats
+(`ConvertHitObjectParser.createSlider`), as in beatmap 1258033.
+
 ## Integrity and packaging
 
 Since 2026-10-10 ([ADR 0012](decisions/0012-simplify-provenance-checks.md)),

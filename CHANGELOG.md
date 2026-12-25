@@ -9,6 +9,7 @@ All notable user-visible changes to vosu are documented here. Older sections are
 - osu! maps with the old **catmull** slider type now match osu!. Their stars and pp were off by up to 0.4% in our tests.
 - Maps saved in osu!lazer's editor: stars and pp are now right with straight or repeated points in **perfect curve** and **catmull** sliders. They were off by up to 14% in our tests.
 - Very old maps (file format 3 and 4) now show the same stars and pp as in osu!. They were slightly off in most cases.
+- A slider without any length no longer adds its repeats to the maximum combo, as in osu!. A few maps use such sliders for combo that no player can get.
 
 ## 1.2.8 - 2026-12-25
 
