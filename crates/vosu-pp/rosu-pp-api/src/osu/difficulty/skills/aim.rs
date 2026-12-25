@@ -206,17 +206,23 @@ impl Aim {
         total * (0.985 + self.overall_difficulty.max(0.0).powi(2) / 4_000.0)
     }
 
-    fn save_current_peak(&mut self, length: f64) {
+    fn insert_current_peak(&self, peaks: &mut Vec<StrainPeak>, length: f64) {
         let peak = StrainPeak {
             value: self.current_section_peak,
             length: length.round_ties_even(),
         };
-        let index = self
-            .strain_peaks
+        let index = peaks
             .binary_search_by(|other| other.value.total_cmp(&peak.value).reverse())
             .unwrap_or_else(|index| index);
-        self.strain_peaks.insert(index, peak);
-        self.total_length += peak.length;
+        peaks.insert(index, peak);
+    }
+
+    fn save_current_peak(&mut self, length: f64) {
+        let mut peaks = std::mem::take(&mut self.strain_peaks);
+        self.insert_current_peak(&mut peaks, length);
+        self.strain_peaks = peaks;
+        // Like osu!, add the exact length although the stored one is rounded.
+        self.total_length += length;
         while self.total_length > Self::MAX_STORED_LENGTH * Self::MAX_SECTION_LENGTH {
             let removed = self
                 .strain_peaks
@@ -227,9 +233,14 @@ impl Aim {
     }
 
     fn current_peaks(&self) -> Vec<StrainPeak> {
-        let mut this = self.clone();
-        this.save_current_peak(this.current_section_end - this.current_section_begin);
-        this.strain_peaks
+        // The unfinished section does not count towards the stored length, so it pushes no other
+        // section out.
+        let mut peaks = self.strain_peaks.clone();
+        self.insert_current_peak(
+            &mut peaks,
+            self.current_section_end - self.current_section_begin,
+        );
+        peaks
     }
 
     fn reduced_peaks(&self) -> Vec<StrainPeak> {

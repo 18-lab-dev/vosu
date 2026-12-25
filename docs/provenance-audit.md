@@ -427,6 +427,20 @@ rosu-map fork is gone. It now mirrors after setting hyperdashes, as
 `CatchModMirror.cs` does; rosu-pp mirrors before. Tests:
 `crates/vosu-pp/tests/catch_vectors.rs` and `osu_mod_vectors.tsv`.
 
+## osu! 2026.1223.1 (2026-12-25)
+
+The calculators of osu! 2026.1223.1
+(`fbbb469a0f91864804a1bd2b1f39a03b020a8add`) were compared with the pinned
+revision, and their results with vosu's on 36,708 installed maps and converts.
+`crates/vosu-pp/tests/osu_vectors.rs` holds the values of that release. The
+vectors recorded from 2026.702.1 did not change. These differences were ported
+to the rosu-pp fork; keep them when the fork is next updated.
+
+**Stored aim sections.** osu! adds the unfinished section to the stored ones
+without dropping another, since `2655426e` (2026-07-07), and counts exact section
+lengths towards the limit although it stores rounded ones.
+`osu/difficulty/skills/aim.rs` now does both.
+
 ## Integrity and packaging
 
 Since 2026-10-10 ([ADR 0012](decisions/0012-simplify-provenance-checks.md)),

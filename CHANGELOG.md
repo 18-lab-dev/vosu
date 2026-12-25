@@ -11,6 +11,12 @@ All notable user-visible changes to vosu are documented here. Older sections are
 - **Rotten Fruits:** the osu!catch mod added in 2026.1223.1 now appears among the selected mods.
 - The first start with osu! 2026.1223.1 no longer has to work out where the client keeps its data. Other versions still do that once.
 
+### Stars and pp
+
+These changes match osu!lazer 2026.1223.1.
+
+- osu! stars and pp match osu! on long maps in the last digits too. They were off by at most 0.0002%.
+
 ## 1.2.7 - 2026-12-22
 
 Stars and pp change in this release. They were wrong in the cases below and now match osu!'s own calculator.
