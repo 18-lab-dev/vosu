@@ -449,6 +449,12 @@ is next updated.
   section lengths towards the limit although it stores rounded ones
   (`osu/difficulty/skills/aim.rs`, `src/fast_osu/aim.rs`).
 
+- *Object positions.* osu! moves objects to positions between 0 and 512 while
+  decoding, since `beee8ebe` (2026-09-24), and keeps decimals from format 128 on
+  (`ConvertHitObjectParser.cs`; here `model/beatmap/decode.rs` and
+  `src/beatmap/parse.rs`). `/api/calculate/pp` uses the published rosu-pp crate
+  and does neither.
+
 The pinned Rust forks are the direct oracle for the new implementations.
 [ADR 0027](decisions/0027-fast-calculator-reference-oracle.md) requires changes
 to both implementations in the same upstream forward-port. The in-process

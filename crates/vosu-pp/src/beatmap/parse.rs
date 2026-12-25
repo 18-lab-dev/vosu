@@ -220,25 +220,19 @@ fn parse_small_coord_int(s: &str) -> Option<f32> {
     ((-MAX_COORDINATE_VALUE..=MAX_COORDINATE_VALUE).contains(&val)).then_some(val as f32)
 }
 
+/// Only the formats that osu!lazer writes keep the decimals of a position.
+const FIRST_LAZER_VERSION: i32 = 128;
+
 #[inline]
-fn parse_coord_f32_truncated(s: &str) -> Option<f32> {
+fn parse_coord_f32(s: &str, version: i32) -> Option<f32> {
     let s = trim_ascii_fast(s);
     if let Some(v) = parse_small_coord_int(s) {
         return Some(v);
     }
     let limit = MAX_COORDINATE_VALUE as f32;
-    let n = s.parse::<f32>().ok()?;
-    (-limit..=limit).contains(&n).then_some(n as i32 as f32)
-}
-
-#[inline]
-fn parse_slider_coord_f32(s: &str) -> Option<f32> {
-    let s = trim_ascii_fast(s);
-    if let Some(v) = parse_small_coord_int(s) {
-        return Some(v);
-    }
-    let n = parse_f64_with_limits(s, f64::from(MAX_COORDINATE_VALUE))?;
-    Some(n as i32 as f32)
+    let n: f32 = s.parse().ok().filter(|n| (-limit..=limit).contains(n))?;
+    let decimals = version >= FIRST_LAZER_VERSION;
+    Some(if decimals { n } else { n as i32 as f32 })
 }
 
 #[inline]
@@ -571,10 +565,10 @@ impl FastParserState {
         offset: Pos,
     ) -> bool {
         #[inline]
-        fn read_point(value: &str, start_pos: Pos) -> Option<PathControlPoint> {
+        fn read_point(value: &str, version: i32, start_pos: Pos) -> Option<PathControlPoint> {
             let mut v = value.split(':');
-            let x = parse_slider_coord_f32(v.next()?)?;
-            let y = parse_slider_coord_f32(v.next()?)?;
+            let x = parse_coord_f32(v.next()?, version)?;
+            let y = parse_coord_f32(v.next()?, version)?;
             Some(PathControlPoint::new(Pos::new(x, y) - start_pos))
         }
 
@@ -602,14 +596,14 @@ impl FastParserState {
         }
 
         for &(ps, pe) in &self.point_ranges[(range_start + 1)..range_end] {
-            let Some(pt) = read_point(&point_str[ps..pe], offset) else {
+            let Some(pt) = read_point(&point_str[ps..pe], self.version, offset) else {
                 return false;
             };
             self.vertices.push(pt);
         }
 
         if let Some(end_pt) = end_point {
-            let Some(pt) = read_point(end_pt, offset) else {
+            let Some(pt) = read_point(end_pt, self.version, offset) else {
                 return false;
             };
             self.vertices.push(pt);
@@ -673,15 +667,19 @@ impl FastParserState {
         };
 
         let (Some(px), Some(py), Some(start_time), Some(hit_object_type), Some(sound_i32)) = (
-            parse_coord_f32_truncated(x),
-            parse_coord_f32_truncated(y),
+            parse_coord_f32(x, self.version),
+            parse_coord_f32(y, self.version),
             parse_f64_num(start_time),
             parse_i32_exact(trim_ascii_fast(kind_str)),
             parse_i32_exact(trim_ascii_fast(sound_str)),
         ) else {
             return;
         };
-        let pos = Pos { x: px, y: py };
+        // Like osu!stable and osu!, move objects back into the playfield.
+        let pos = Pos {
+            x: px.clamp(0.0, 512.0),
+            y: py.clamp(0.0, 512.0),
+        };
         let mut sound = HitSoundType::from((sound_i32 & 0xFF) as u8);
 
         let is_slider = hit_object_type & (HIT_CIRCLE | HIT_SLIDER) == HIT_SLIDER;

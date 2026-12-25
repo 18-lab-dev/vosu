@@ -52,6 +52,17 @@ pub struct BeatmapState {
 }
 
 impl BeatmapState {
+    /// Only the formats that osu!lazer writes keep the decimals of a position.
+    const fn coordinate(&self, value: f32) -> f32 {
+        const FIRST_LAZER_VERSION: i32 = 128;
+
+        if self.version >= FIRST_LAZER_VERSION {
+            value
+        } else {
+            value as i32 as f32
+        }
+    }
+
     fn add_pending_point<P: Pending>(&mut self, time: f64, point: P, timing_change: bool) {
         if time.not_eq(self.pending_control_points_time) {
             self.flush_pending_points();
@@ -131,17 +142,21 @@ impl BeatmapState {
         first: bool,
         offset: Pos,
     ) -> Result<(), ParseBeatmapError> {
-        fn read_point(value: &str, start_pos: Pos) -> Result<PathControlPoint, ParseBeatmapError> {
+        fn read_point(
+            state: &BeatmapState,
+            value: &str,
+            start_pos: Pos,
+        ) -> Result<PathControlPoint, ParseBeatmapError> {
             let mut v = value
                 .split(':')
-                .map(|s| s.parse_with_limits(f64::from(MAX_COORDINATE_VALUE)));
+                .map(|s| s.parse_with_limits(MAX_COORDINATE_VALUE as f32));
 
             let (x, y) = v
                 .next()
                 .zip(v.next())
                 .ok_or(ParseBeatmapError::InvalidHitObjectLine)?;
 
-            let pos = Pos::new(x? as i32 as f32, y? as i32 as f32);
+            let pos = Pos::new(state.coordinate(x?), state.coordinate(y?));
 
             Ok(PathControlPoint::new(pos - start_pos))
         }
@@ -169,11 +184,13 @@ impl BeatmapState {
         }
 
         for &point in points.iter().skip(1) {
-            self.vertices.push(read_point(point, offset)?);
+            let point = read_point(self, point, offset)?;
+            self.vertices.push(point);
         }
 
         if let Some(end_point) = end_point {
-            self.vertices.push(read_point(end_point, offset)?);
+            let point = read_point(self, end_point, offset)?;
+            self.vertices.push(point);
         }
 
         if path_type == PathType::PERFECT_CURVE {
@@ -609,9 +626,12 @@ impl DecodeBeatmap for Beatmap {
             return Err(ParseBeatmapError::InvalidHitObjectLine);
         };
 
+        // Like osu!stable and osu!, move objects back into the playfield.
+        let x: f32 = x.parse_with_limits(MAX_COORDINATE_VALUE as f32)?;
+        let y: f32 = y.parse_with_limits(MAX_COORDINATE_VALUE as f32)?;
         let pos = Pos {
-            x: x.parse_with_limits(MAX_COORDINATE_VALUE as f32)? as i32 as f32,
-            y: y.parse_with_limits(MAX_COORDINATE_VALUE as f32)? as i32 as f32,
+            x: state.coordinate(x.clamp(0.0, 512.0)),
+            y: state.coordinate(y.clamp(0.0, 512.0)),
         };
 
         let start_time = f64::parse(start_time)?;

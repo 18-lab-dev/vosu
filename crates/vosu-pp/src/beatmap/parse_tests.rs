@@ -100,6 +100,19 @@ fn long_notes_without_a_colon_match_osu_difficulty_and_performance() {
 }
 
 #[test]
+fn positions_match_the_pinned_decoder_in_every_format() {
+    let objects = "-90,200.75,1300,1,0\n600.5,-3.25,1600,1,0\n512.9,512.2,1700,1,0\n640,-50,1900,2,0,L|400.6:100.4|-20.5:900.9,1,150\n 40.5 ,100.5,2700,2,0,B| 200.25 : 300.5 |60:1e2,1,140\n131072,-131072,3000,1,0\n131073,0,3100,1,0\n0,1e9,3200,1,0\nNaN,0,3300,1,0\n10:20,5,3400,1,0\n60,60,3500,2,0,L|131073:0,1,50\n60,60,3600,2,0,L|NaN:0,1,50\n";
+    for version in [3, 14, 127, 128, 129] {
+        for mode in 0..4 {
+            compare_decode(
+                format!("osu file format v{version}\n[General]\nMode: {mode}\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n{objects}").as_bytes(),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
 fn malformed_legacy_and_unicode_charts_match_pinned_decoder() {
     let raw = "osu file format v14\r\n[General]\r\nMode:0\r\n[Metadata]\r\nTitle:Käfer\r\n[Difficulty]\r\nStackLeniency:-0\r\nOverallDifficulty:8e0\r\n[TimingPoints]\r\n-0,500,4,1,0,100,1,0\r\n200,NaN,4,1,0,100,0,0\r\n[HitObjects]\r\n256,192,100,2,0,B|300:192|L|400:192|420:xxx,1,100\r\n128,192,200,2,0,B|160:128|240:192,1,100\r\n-0,192,300,1,0\r\n1e300,192,400,1,0\r\n32,192,1e300,1,0\r\n32,192,500,2,0,B|1e200:32,999999999,1e200\r\n";
     compare_decode(raw.as_bytes()).unwrap();

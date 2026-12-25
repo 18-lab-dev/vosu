@@ -163,6 +163,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
   were slightly off on almost every map with sliders, and far too high on maps
   with objects outside the playfield. A slider shorter than a millisecond no
   longer stops the calculation.
+- Objects placed outside the playfield are moved to its edge, as osu! does. This
+  changes stars and pp of such maps in all modes. Maps saved in osu!lazer's
+  editor keep the decimals of object positions, so their stars match osu!.
 - osu! stars and pp match osu! 2026.1223.1 on long maps in the last digits too.
   They were off by at most 0.0002%.
 - osu!stable tournament client: the first search for multiplayer chat no

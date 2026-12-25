@@ -340,7 +340,7 @@ pub const SOURCE_PORTS: &[SourcePort] = &[
         scope: "fast.parser",
         authority: SourceAuthority::MitUpstream,
         upstream: Some(
-            "MaxOhn/rosu-map@333dd2be src/{decode.rs,reader/decoder.rs,util/parse_number.rs,section/{general/decode.rs,difficulty.rs,events/decode.rs,timing_points/decode.rs,hit_objects/decode.rs}}; MaxOhn/rosu-pp@27a67242 src/model/beatmap/decode.rs and src/model/control_point; ppy/osu@97e94bab osu.Game/Rulesets/Objects/Legacy/ConvertHitObjectParser.cs number and sample-info leniency",
+            "MaxOhn/rosu-map@333dd2be src/{decode.rs,reader/decoder.rs,util/parse_number.rs,section/{general/decode.rs,difficulty.rs,events/decode.rs,timing_points/decode.rs,hit_objects/decode.rs}}; MaxOhn/rosu-pp@27a67242 src/model/beatmap/decode.rs and src/model/control_point; ppy/osu@97e94bab osu.Game/Rulesets/Objects/Legacy/ConvertHitObjectParser.cs number and sample-info leniency; ppy/osu@fbbb469a ConvertHitObjectParser.cs object positions",
         ),
         specification: Some(
             "fast parser differential tests against the pinned rosu-map decoder with rosu-pp's Beatmap projection",
