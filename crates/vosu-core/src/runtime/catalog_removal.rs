@@ -566,7 +566,7 @@ mod tests {
         for id in ["gone", "present", ".af2-stage-gone", "Not-An-Id"] {
             fs::create_dir_all(data.join(id)).unwrap();
         }
-        let page = config.join("tools/settings");
+        let page = config.join("tools").join("settings");
         fs::create_dir_all(&page).unwrap();
         for id in ["gone", "paged", "present"] {
             fs::write(page.join(format!("{id}.json")), "{}").unwrap();
