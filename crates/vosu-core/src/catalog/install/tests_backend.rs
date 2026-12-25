@@ -280,6 +280,26 @@ impl Fixture {
         assert_eq!(records.len(), 1);
         records.remove(0)
     }
+    /// The digests the start gate computes from the committed folder.
+    fn loaded(&self) -> crate::plugin::backend::BackendDigests {
+        use crate::plugin::{BackendSource, Execution, ValidationSnapshot, load_backend};
+        let loaded = load_backend(
+            &semver::Version::new(2, 1, 0),
+            &ValidationSnapshot::default(),
+            &self.store.layout().tools.join("meter"),
+            &crate::identity::ToolPackageIdentity::new("meter"),
+            BackendSource::Installed {
+                source: self.source.identity.as_str(),
+                fixture: false,
+                official: false,
+            },
+        )
+        .unwrap();
+        let Execution::Process(process) = loaded.execution() else {
+            panic!("a backend always runs in its own process");
+        };
+        process.backend().unwrap().digests()
+    }
     fn calls(&self) -> Vec<String> {
         std::mem::take(&mut self.host.calls.lock().unwrap())
     }
@@ -295,6 +315,7 @@ async fn a_page_only_update_keeps_the_approval_and_stops_the_backend_first() {
     let digest = first.digest();
     assert_eq!(backend.backend_sha256.0, digest.backend_sha256);
     assert_eq!(backend.library_sha256.0, digest.library_sha256);
+    assert_eq!(fixture.loaded(), backend.digests());
     assert!(backend.is_approved());
     assert_eq!(before.target, TARGET);
     assert_eq!(fixture.calls(), Vec::<String>::new());
@@ -307,6 +328,7 @@ async fn a_page_only_update_keeps_the_approval_and_stops_the_backend_first() {
     let after = fixture.record();
     assert_eq!(after.version, "1.1.0");
     assert_ne!(after.sha256, before.sha256);
+    assert_eq!(fixture.loaded(), backend.digests());
     assert_eq!(after.backend, Some(backend));
     assert_eq!(
         fixture.calls(),

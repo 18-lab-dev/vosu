@@ -122,3 +122,42 @@ async fn an_unapproved_backend_starts_only_while_its_source_is_trusted() {
     assert_eq!(absent.code, "approval_changed");
     runtime.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untrusted_source_leaves_its_approved_backend_unable_to_start() {
+    let fixture = Fixture::new();
+    let folder = fixture.root.path().join("meter");
+    write_backend_package(&folder, "meter", "meter.bin", b"library", "").unwrap();
+    let loaded = load(&folder, &user());
+    let mut installed = tool(&loaded, &user());
+    let origin = BackendOrigin::Installed {
+        source: USER.into(),
+        fixture: false,
+    };
+    installed.backend.as_mut().unwrap().approval = Some(digests(&loaded).approval("meter", origin));
+    write_records(&fixture.layout(), vec![installed]);
+    let runtime = Arc::new(fixture.open().await);
+    let authority: Arc<dyn InstalledApprovals> = runtime.clone();
+    let store = ApprovalStore::open(&fixture.config());
+    store.attach_catalog(Arc::downgrade(&authority));
+    let check = || {
+        let Execution::Process(process) = loaded.execution() else {
+            panic!("a backend always runs in its own process");
+        };
+        store
+            .check(&loaded.manifest().id, process)
+            .map(|_| ())
+            .map_err(|failure| failure.code)
+    };
+    runtime.replace_sources(sources_with_user()).await.unwrap();
+    runtime.set_trust(user(), true).await.unwrap();
+    assert_eq!(check(), Ok(()));
+    runtime.set_trust(user(), false).await.unwrap();
+    assert_eq!(check(), Err("approval_required".into()));
+    // Approving the recorded backend again is enough to start it.
+    let reviewed = digests(&loaded).backend_sha256;
+    let installed = runtime.installed().unwrap();
+    installed.approve_backend("meter", reviewed).unwrap();
+    assert_eq!(check(), Ok(()));
+    runtime.shutdown().await;
+}
