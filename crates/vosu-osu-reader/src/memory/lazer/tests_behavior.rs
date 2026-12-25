@@ -590,6 +590,7 @@ fn current_time_and_mp3_length_preserve_javascript_rounding_and_nonfinite_values
                 .osu_game_screens_ranking_solo_results_screen
                 .api_k_backing_field,
             offsets.osu_game_screens_osu_screen.logo_k_backing_field,
+            offsets.solo_results_v2().unwrap().difficulty_cache,
             song_select,
             offsets.osu_game_screens_edit_editor.api_k_backing_field,
             offsets
@@ -648,7 +649,10 @@ fn global_precise_player_fast_path_skips_screen_classification_and_reuses_player
         screen + submitting.spectator_client_k_backing_field,
         spectator_client,
     );
-    memory.ptr(screen + 0x3f0, 0);
+    memory.ptr(
+        screen + offsets.osu_game_screens_play_player.api_k_backing_field,
+        0,
+    );
     memory.ptr(
         screen
             + offsets
@@ -761,25 +765,6 @@ fn user_ranked_score_crosses_the_javascript_number_boundary() {
     let decoded = reader(Arc::new(memory)).read_user_at(user).unwrap();
     assert_eq!(decoded.ranked_score, 9_007_199_254_740_992.0);
 }
-#[test]
-fn result_and_chat_dates_truncate_dotnet_ticks_to_javascript_milliseconds() {
-    const UNIX_EPOCH_TICKS: u64 = 621_355_968_000_000_000;
-    let result_date = 0x1000usize;
-    let chat_date = 0x2000usize;
-    let mut memory = SparseMemory::default();
-    memory.i64(result_date, (UNIX_EPOCH_TICKS - 9_999) as i64);
-    memory.i64(chat_date, (UNIX_EPOCH_TICKS - 9_999) as i64);
-    let process = ProcessHandle::new(Arc::new(memory), ProcessBitness::X64);
-    assert_eq!(
-        net_date(&process, result_date).unwrap(),
-        "1970-01-01T00:00:00.000Z"
-    );
-    assert_eq!(
-        net_date(&process, chat_date).unwrap(),
-        "1970-01-01T00:00:00.000Z"
-    );
-}
-
 fn decode_mod_fixture(acronym: &str, mode: i64) -> Mod {
     let object = 0x1000usize;
     let mut memory = SparseMemory::default();

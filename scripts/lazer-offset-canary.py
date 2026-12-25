@@ -91,6 +91,23 @@ def diff_summary(old, new):
     }
 
 
+def version_key(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+def lost_optional_types(template, generated):
+    """Types the template measured that a client at least as new no longer provides.
+
+    The generator writes zeros for an optional type it cannot measure, so an older client keeps
+    working without it. On a newer client the same zeros mean upstream moved or renamed it."""
+    if version_key(generated["OsuVersion"]) < version_key(template["OsuVersion"]):
+        return []
+    return sorted(
+        name for name, fields in template.items()
+        if isinstance(fields, dict) and any(fields.values()) and not any(generated[name].values())
+    )
+
+
 def run(args, **kwargs):
     print("+", " ".join(str(a) for a in args), flush=True)
     return subprocess.run(args, check=True, **kwargs)
@@ -272,6 +289,8 @@ def generate_offsets(staged, assembly_dir, template, output):
         raise CanaryError(
             f"owned target could not derive GameBaseVtable: {signature.stderr.strip()}"
         )
+    if result.stderr.strip():
+        print(result.stderr.strip())
     sig = json.loads(signature.stdout)
     generated = json.loads(output.read_text())
     if generated.get("OsuVersion") != sig.get("OsuVersion") or not sig.get("GameBaseVtable"):
@@ -331,6 +350,9 @@ def main(argv=None):
             template_offsets = json.loads(args.template.read_text())
             summary = diff_summary(template_offsets, generated)
             print(json.dumps(summary, indent=1))
+            lost = lost_optional_types(template_offsets, generated)
+            if lost:
+                raise CanaryError(f"{tag} no longer has the measured shape of: {', '.join(lost)}")
         finally:
             if not args.keep:
                 shutil.rmtree(work_dir, ignore_errors=True)

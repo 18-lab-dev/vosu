@@ -2,6 +2,15 @@
 
 All notable user-visible changes to vosu are documented here. Older sections are retained release history and use the product names and artifact names that were current at the time.
 
+## Unreleased
+
+### Lazer
+
+- **New results screen:** vosu now recognises the results screen that osu! 2026.1223.1 added behind the **Use new results screen** setting. Overlays switch to the results state and get the full score, as they do with the old screen. Before, vosu reported the main menu and no result.
+- **Spectating:** watching another player in osu! 2026.1223.1 is reported as spectating again. That release moved a value vosu read from a fixed place.
+- **Rotten Fruits:** the osu!catch mod added in 2026.1223.1 now appears among the selected mods.
+- The first start with osu! 2026.1223.1 no longer has to work out where the client keeps its data. Other versions still do that once.
+
 ## 1.2.7 - 2026-12-22
 
 Stars and pp change in this release. They were wrong in the cases below and now match osu!'s own calculator.

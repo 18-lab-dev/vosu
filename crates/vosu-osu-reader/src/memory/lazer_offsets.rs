@@ -171,6 +171,9 @@ pub struct LazerOffsets {
     pub osu_game_screens_osu_screen: OffsetGroup14,
     #[serde(rename = "osu.Game.Screens.Ranking.SoloResultsScreen")]
     pub osu_game_screens_ranking_solo_results_screen: OffsetGroup15,
+    /// Read through [`LazerOffsets::solo_results_v2`], which hides unmeasured offsets.
+    #[serde(default, rename = "osu.Game.Screens.RankingV2.SoloResultsScreenV2")]
+    solo_results_v2: SoloResultsV2Offsets,
     #[serde(rename = "osu.Game.Screens.Edit.Editor")]
     pub osu_game_screens_edit_editor: OffsetGroup16,
     #[serde(rename = "osu.Game.Screens.OnlinePlay.OnlinePlayScreen")]
@@ -289,6 +292,19 @@ pub struct LazerOffsets {
     pub extras: IndexMap<String, Value>,
 }
 
+/// The results screen behind osu!'s "new results screen" setting (`OsuSetting.UseResultsV2`).
+/// The generator writes zeros for clients without it.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct SoloResultsV2Offsets {
+    /// First MethodTable word of the class: its flags and object size.
+    #[serde(rename = "$MethodTable")]
+    pub method_table: usize,
+    #[serde(rename = "<difficultyCache>k__BackingField")]
+    pub difficulty_cache: usize,
+    /// `Bindable<IScoreInfo>`, unlike the old screen's `Bindable<ScoreInfo>`.
+    pub score: usize,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CatchRulesetOffsets {
     pub playfield: usize,
@@ -321,6 +337,12 @@ impl LazerOffsets {
         let asset = crate::assets::DaemonAssets::get("offsets.json")
             .ok_or(LazerOffsetsError::MissingEmbedded)?;
         Self::from_json(asset.data.as_ref())
+    }
+    /// Offsets of the new results screen, or `None` on a client that does not have it.
+    pub fn solo_results_v2(&self) -> Option<&SoloResultsV2Offsets> {
+        let offsets = &self.solo_results_v2;
+        (offsets.method_table != 0 && offsets.difficulty_cache != 0 && offsets.score != 0)
+            .then_some(offsets)
     }
     pub fn effective_game_base_vtable(&self) -> usize {
         self.game_base_vtable.unwrap_or(FALLBACK_GAME_BASE_VTABLE)

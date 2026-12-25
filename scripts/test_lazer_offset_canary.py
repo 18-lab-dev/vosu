@@ -45,6 +45,22 @@ class ExpectedSha256Tests(unittest.TestCase):
         self.assertIsNone(canary.expected_sha256({}))
 
 
+class LostOptionalTypesTests(unittest.TestCase):
+    TEMPLATE = {"OsuVersion": "2026.1223.1", "GameBaseVtable": 1, "New.Screen": {"score": 944}, "Old.Screen": {"api": 8}}
+
+    def generated(self, version, score):
+        return {"OsuVersion": version, "GameBaseVtable": 2, "New.Screen": {"score": score}, "Old.Screen": {"api": 16}}
+
+    def test_older_client_may_lack_an_optional_type(self):
+        for version in ("2026.1215.0", "2026.921.0", "2025.1231.9"):
+            self.assertEqual(canary.lost_optional_types(self.TEMPLATE, self.generated(version, 0)), [])
+
+    def test_same_or_newer_client_must_still_provide_it(self):
+        for version in ("2026.1223.1", "2026.1223.10", "2027.101.0"):
+            self.assertEqual(canary.lost_optional_types(self.TEMPLATE, self.generated(version, 0)), ["New.Screen"])
+            self.assertEqual(canary.lost_optional_types(self.TEMPLATE, self.generated(version, 952)), [])
+
+
 class DiffSummaryTests(unittest.TestCase):
     def test_reports_added_removed_and_changed(self):
         old = {

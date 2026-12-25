@@ -88,7 +88,10 @@ impl Fixture {
             player + submitting.spectator_client_k_backing_field,
             spectator_client,
         );
-        writer.pointer(player + 0x3f0, 0);
+        writer.pointer(
+            player + offsets.osu_game_screens_play_player.api_k_backing_field,
+            0,
+        );
         writer.pointer(
             player
                 + offsets

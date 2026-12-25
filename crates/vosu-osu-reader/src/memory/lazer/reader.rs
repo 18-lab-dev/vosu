@@ -137,29 +137,7 @@ impl MemoryReader for LazerMemory {
         Ok(ReadStatus::Ready(self.read_user_at(user)?))
     }
     fn result_screen(&mut self) -> MemoryRead<ResultScreen> {
-        if !self.check_result(self.current_screen)? {
-            return self.not_ready();
-        }
-        let bindable = self.screen_ptr(
-            self.current_screen,
-            self.offsets
-                .osu_game_screens_ranking_solo_results_screen
-                .selected_score,
-        )?;
-        let score = self.ptr(add(bindable, 0x20)?)?;
-        if score == 0 {
-            return self.not_ready();
-        }
-        let o = &self.offsets.osu_game_scoring_score_info;
-        let id = self
-            .process
-            .read_i64(add(score, o.online_id_k_backing_field)?)?
-            .max(
-                self.process
-                    .read_i64(add(score, o.legacy_online_id_k_backing_field)?)?,
-            ) as f64;
-        let date = net_date(&self.process, add(score, o.date_k_backing_field + 8)?)?;
-        Ok(ReadStatus::Ready(self.result_from_score(score, id, date)?))
+        self.shown_result()
     }
     fn gameplay(
         &mut self,

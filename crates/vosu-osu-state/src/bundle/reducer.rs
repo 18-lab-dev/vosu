@@ -369,11 +369,10 @@ impl StateBundle {
         if status == GameState::ResultScreen.value() as i64
             && let Some(result_read) = snapshot.result_screen()
         {
-            match result_read {
-                Ok(ReadStatus::NotReady) => return Ok(None),
-                Ok(ReadStatus::Ready(result)) => self.result_screen.apply(result, self.source),
-                _ => {}
+            if matches!(result_read, Ok(ReadStatus::NotReady)) {
+                return Ok(None);
             }
+            self.result_screen.apply(result_read, self.source);
         }
         if self.source == ClientType::Lazer {
             self.ranked_play.info = snapshot.ranked_play().and_then(ready).cloned();

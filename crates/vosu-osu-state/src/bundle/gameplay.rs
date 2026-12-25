@@ -709,19 +709,6 @@ impl Default for ResultScreenState {
     }
 }
 
-impl ResultScreenState {
-    pub(super) fn apply(&mut self, raw: &RawResultScreen, source: ClientType) {
-        self.raw = raw.clone();
-        self.grade = calculate_grade(
-            source == ClientType::Lazer,
-            &raw.mods.array,
-            raw.mode as i32,
-            raw.accuracy,
-            &raw.statistics,
-        );
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct TourneyUserState {
     pub accuracy: f64,

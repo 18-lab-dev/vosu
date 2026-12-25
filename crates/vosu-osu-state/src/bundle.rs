@@ -76,6 +76,8 @@ mod models;
 mod publication;
 #[path = "bundle/reducer.rs"]
 mod reducer;
+#[path = "bundle/results.rs"]
+mod results;
 #[path = "bundle/stable_keys.rs"]
 mod stable_keys;
 

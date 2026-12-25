@@ -24,6 +24,29 @@ internal sealed record TemplateSchema(
     public const string GameBaseTypeName = "osu.Game.OsuGameBase";
     public const string GameVtableTypeName = "osu.Desktop.OsuGameDesktop";
 
+    /// <summary>
+    /// Template key that measures a type's MethodTable signature instead of a field: the first
+    /// MethodTable word (flags and object size), as <c>GameBaseVtable</c> does for the game.
+    /// </summary>
+    public const string MethodTableField = "$MethodTable";
+
+    // Types that only some supported clients have, or have in a shape vosu cannot use. When the type
+    // or one of its fields is missing, the whole group is written as zeros, which readers treat as
+    // "not measured". Any other missing type or field still fails generation.
+    private static readonly HashSet<string> OptionalTypes = new(StringComparer.Ordinal)
+    {
+        // Usable from 2026.1223.1. 2026.1215.0 ships an unreachable draft without these fields.
+        "osu.Game.Screens.RankingV2.SoloResultsScreenV2",
+    };
+
+    public static bool IsOptional(string typeName) => OptionalTypes.Contains(typeName);
+
+    public static Dictionary<string, long> UnmeasuredFields(TemplateEntry entry, string reason)
+    {
+        Console.Error.WriteLine($"note: optional type '{entry.Name}' was not measured: {reason}");
+        return entry.Fields.ToDictionary(static field => field, static _ => 0L, StringComparer.Ordinal);
+    }
+
     // Template keys are vosu's schema identifiers, so an upstream field rename keeps its key
     // and lists the client's new name here. Renaming the key instead would invalidate every
     // cached offset file and the embedded asset, and older clients still use the old name.

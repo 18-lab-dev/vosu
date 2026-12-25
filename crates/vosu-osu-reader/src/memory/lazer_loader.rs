@@ -506,6 +506,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cache_without_the_new_results_screen_is_replaced_by_the_embedded_offsets() {
+        let dir = tempfile::tempdir().unwrap();
+        let embedded = crate::assets::DaemonAssets::get("offsets.json").unwrap();
+        let version = LazerOffsets::embedded().unwrap().osu_version;
+        let mut stale: serde_json::Value = serde_json::from_slice(&embedded.data).unwrap();
+        stale
+            .as_object_mut()
+            .unwrap()
+            .remove("osu.Game.Screens.RankingV2.SoloResultsScreenV2");
+        std::fs::write(
+            dir.path().join(format!("{version}.json")),
+            serde_json::to_vec(&stale).unwrap(),
+        )
+        .unwrap();
+        let loader = LazerOffsetLoader::new(
+            FakeGenerator::new(Bytes::new()),
+            dir.path().into(),
+            Bytes::copy_from_slice(&embedded.data),
+        );
+        let offsets = loader
+            .resolve(8, &version, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(offsets.solo_results_v2().is_some());
+        assert!(loader.generator.calls.lock().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn cancellation_interrupts_inflight_generation_without_writing_cache() {
         let dir = tempfile::tempdir().unwrap();
         let version = "2027.3.0";
