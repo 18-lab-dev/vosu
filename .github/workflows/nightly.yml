@@ -42,6 +42,10 @@ jobs:
     needs: discover-branches
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        # Unlike the default, stops on a failure on the left of a pipe.
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -51,6 +55,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ matrix.branch }}
+      - name: Install offset helper build SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Canary the newest osu!lazer release against the embedded offset generator
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/lazer-offset-canary.py | tee "$RUNNER_TEMP/canary.log"
+      # A job without the canary would pass, as it did from 2026-11-21 to 2026-12-25.
+      - name: Require offsets generated for a named release
+        run: grep -E '^Generated offsets for [0-9.]+-lazer:' "$RUNNER_TEMP/canary.log"
 
   exploratory-property-tests:
     name: Exploratory property tests (${{ matrix.branch }})
