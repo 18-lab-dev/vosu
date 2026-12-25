@@ -63,16 +63,17 @@ impl OsuPerformanceCalculator<'_> {
         let combo_based_estimated_miss_count = self.calculate_combo_based_estimated_miss_count();
         let mut score_based_estimated_miss_count = None;
 
-        let mut effective_miss_count =
-            if using_classic_slider_acc && !using_score_v2 && state.legacy_total_score.is_some() {
-                let legacy_score_miss_calc =
-                    OsuLegacyScoreMissCalculator::new(state, acc, mods, attrs);
+        let mut effective_miss_count = if using_classic_slider_acc
+            && !using_score_v2
+            && state.legacy_total_score.is_some_and(|score| score > 0)
+        {
+            let legacy_score_miss_calc = OsuLegacyScoreMissCalculator::new(state, acc, mods, attrs);
 
-                *score_based_estimated_miss_count.insert(legacy_score_miss_calc.calculate())
-            } else {
-                // * Use combo-based miss count if this isn't a legacy score
-                combo_based_estimated_miss_count
-            };
+            *score_based_estimated_miss_count.insert(legacy_score_miss_calc.calculate())
+        } else {
+            // * Use combo-based miss count if this isn't a legacy score
+            combo_based_estimated_miss_count
+        };
 
         let misses = f64::from(state.hitresults.misses);
         if effective_miss_count < misses {

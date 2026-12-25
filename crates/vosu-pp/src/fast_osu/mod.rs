@@ -100,11 +100,12 @@ impl FastLegacyScoreSim {
         let break_len = self.break_len_prelim + self.elapsed_curr_break.unwrap_or(0);
         let drain_len = (end_time - start_time - break_len) / 1000;
         let object_to_drain_ratio = if drain_len != 0 {
-            (f64::from(self.object_count) / f64::from(drain_len) * 8.0).clamp(0.0, 16.0)
+            ((f64::from(self.object_count) / f64::from(drain_len) * 8.0) as f32).clamp(0.0, 16.0)
         } else {
             16.0
         };
-        f64::from(((self.hp_od_cs + object_to_drain_ratio) / 38.0 * 5.0).round_ties_even() as i32)
+        let sum = self.hp_od_cs + f64::from(object_to_drain_ratio);
+        f64::from((sum / 38.0 * 5.0).round_ties_even() as i32)
     }
 
     #[inline]

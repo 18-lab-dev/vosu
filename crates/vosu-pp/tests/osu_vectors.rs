@@ -1,7 +1,12 @@
 //! Charts that each hold one rule of osu!'s calculator, with values from its 2026.1223.1 release.
 use std::fmt::Write;
 
-use vosu_pp::{DifficultyConfig, LiveLazerEngine, ParsedBeatmap, Ruleset, StructuredMod};
+use vosu_pp::{
+    DifficultyConfig, LiveLazerEngine, ParsedBeatmap, Ruleset, ScoreInfoData, StructuredMod,
+};
+
+const OSU: &[u8] =
+    include_bytes!("../../../tools/oracle/inputs/osu-97e94bab/osu-diffcalc-test.osu");
 
 fn chart(version: u8, mode: u8, objects: &str) -> String {
     format!(
@@ -93,5 +98,41 @@ fn only_lazer_formats_keep_decimals_of_positions() {
             .parse_str(&chart(version, 0, objects))
             .unwrap();
         close(stars(&map), expected, &format!("format {version}"));
+    }
+}
+
+/// A stable score of zero, as with Relax, says nothing about the misses.
+#[test]
+fn a_stable_score_of_zero_is_not_used_to_estimate_misses() {
+    let engine = LiveLazerEngine;
+    let mut map = engine.parse(OSU).unwrap();
+    for (mods, expected) in [
+        (
+            vec![game_mod("CL")],
+            [203.258_054_200_351_44, 166.470_987_484_135_97],
+        ),
+        (
+            vec![game_mod("CL"), game_mod("HR")],
+            [257.567_562_827_997_96, 211.504_054_923_938_53],
+        ),
+    ] {
+        engine.apply_mods(&mut map, &mods).unwrap();
+        let config = DifficultyConfig::default();
+        let attrs = engine.difficulty_data(&map, &config).unwrap();
+        for (total_score, expected) in [0, 1].into_iter().zip(expected) {
+            let score = ScoreInfoData {
+                total_score,
+                is_legacy_score: true,
+                accuracy: 0.95,
+                max_combo: attrs.max_combo / 2,
+                greats: map.object_count() as i32 - 11,
+                oks: 10,
+                misses: 1,
+                slider_end_hits: attrs.n_sliders,
+                ..Default::default()
+            };
+            let pp = engine.performance_data(&map, &config, score).unwrap().pp;
+            close(pp, expected, &format!("{mods:?} with score {total_score}"));
+        }
     }
 }

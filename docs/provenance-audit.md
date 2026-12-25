@@ -455,6 +455,12 @@ is next updated.
   `src/beatmap/parse.rs`). `/api/calculate/pp` uses the published rosu-pp crate
   and does neither.
 
+- *Misses estimated from a stable score.* `CalculateDifficultyPeppyStars` uses
+  stable's float arithmetic since ppy/osu#39172 (`util/ruleset_ext.rs`,
+  `src/fast_osu/mod.rs`), and `OsuPerformanceCalculator` ignores a stable total
+  score that is not positive (`osu/performance/calculator.rs`). One recorded
+  score has a negative total; its test takes the new estimate.
+
 The pinned Rust forks are the direct oracle for the new implementations.
 [ADR 0027](decisions/0027-fast-calculator-reference-oracle.md) requires changes
 to both implementations in the same upstream forward-port. The in-process

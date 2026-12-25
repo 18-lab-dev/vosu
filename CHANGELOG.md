@@ -163,6 +163,9 @@ All notable user-visible changes to vosu are documented here. Older sections are
   were slightly off on almost every map with sliders, and far too high on maps
   with objects outside the playfield. A slider shorter than a millisecond no
   longer stops the calculation.
+- osu!stable plays: pp estimates misses from the score as osu! 2026.1223.1 does.
+  This changes pp on a few maps where osu! got stable's score multiplier wrong
+  before, and for plays with a score of 0, as with Relax.
 - Objects placed outside the playfield are moved to its edge, as osu! does. This
   changes stars and pp of such maps in all modes. Maps saved in osu!lazer's
   editor keep the decimals of object positions, so their stars match osu!.
