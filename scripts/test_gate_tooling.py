@@ -28,7 +28,6 @@ GATED_JOBS = ("changes", "validation", "dashboard", "windows-native")
 # steps and are not expected to appear in prepush.py or native-ci.ps1.
 RUNNER_ONLY = (
     re.compile(r"^python scripts/ci-changes\.py$"),
-    re.compile(r'^echo "week=.*"\s*>>'),
     re.compile(r"^sudo apt-get"),
     re.compile(r"^cargo xwin cache xwin$"),
     re.compile(r"^df -h"),
@@ -40,6 +39,8 @@ RUNNER_ONLY = (
     # "CI required" check run from its ci/<topic> landing; the local
     # prepush gate IS that verification, so there is nothing to replicate.
     re.compile(r"^python scripts/ci-check-verified\.py$"),
+    # Shrinks the hosted dependency cache just before it is saved.
+    re.compile(r"^cargo clean --workspace --locked(?: --target \S+)?$"),
     # Cache-warming rebuilds that run only on an already-verified main push
     # whose cache missed: they recompile without testing, as a `--no-run`
     # prefix of the full test command already covered just above.
