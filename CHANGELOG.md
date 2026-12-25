@@ -2,25 +2,34 @@
 
 All notable user-visible changes to vosu are documented here. Older sections are retained release history and use the product names and artifact names that were current at the time.
 
-## Unreleased
+## 1.2.8 - 2026-12-25
 
-### Lazer
+This release adds support for osu!lazer 2026.1223.1. Stars and pp of normal maps do not change: in a check of 36,729 maps without mods, including converts, none moved by more than 0.0002%.
 
-- **New results screen:** vosu now recognises the results screen that osu! 2026.1223.1 added behind the **Use new results screen** setting. Overlays switch to the results state and get the full score, as they do with the old screen. Before, vosu reported the main menu and no result.
-- **Spectating:** watching another player in osu! 2026.1223.1 is reported as spectating again. That release moved a value vosu read from a fixed place.
-- **Rotten Fruits:** the osu!catch mod added in 2026.1223.1 now appears among the selected mods.
-- The first start with osu! 2026.1223.1 no longer has to work out where the client keeps its data. Other versions still do that once.
+### osu!lazer 2026.1223.1
+
+- **New results screen:** osu! has a new results screen, which is off by default. If you turn on **Use new results screen** in osu!'s settings, vosu now recognises it, and overlays show the results and the full score as they do with the old screen. Without this fix, vosu reported the main menu after a play and showed no result.
+- **Spectating:** watching another player is reported as spectating again. In this osu! version, vosu 1.2.7 reported it as your own play.
+- **Rotten Fruits:** the new osu!catch mod now appears among the selected mods, and stars and pp with it match osu!. vosu 1.2.7 left it out.
+- The first start with this osu! version no longer has to work out where osu! keeps its data. Other versions do that once after this update.
 
 ### Stars and pp
 
-These changes match osu!lazer 2026.1223.1.
+These special cases now match osu!lazer 2026.1223.1:
 
-- osu! stars and pp match osu! on long maps in the last digits too. They were off by at most 0.0002%.
-- Objects placed outside the playfield are moved to its edge, as osu! does. This changes stars and pp of such maps in all modes.
-- Maps saved in osu!lazer's editor keep the decimals of object positions, so their stars match osu!.
-- osu!stable plays: pp estimates misses from the score as osu! does now. This changes pp on a few maps where osu! got stable's score multiplier wrong before, and for plays with a score of 0, as with Relax.
-- Mods and mod settings that vosu does not know yet, or cannot read, no longer stop the calculation of stars and pp. osu!'s new **Perfect timing** setting for Relax also works with `/api/calculate/pp`.
-- osu!catch: stars and pp with the new **Rotten Fruits** mod match osu!.
+- **Objects outside the playfield** are moved to its edge, as osu! does. This changes stars and pp of such maps in all modes.
+- **Maps saved in osu!lazer's editor** keep the decimals of object positions.
+- **osu!stable plays in osu!:** pp estimates misses from the score as osu! does now. This changes pp on a few maps where osu! used to get stable's score multiplier wrong, and for plays with a score of 0, as with Relax.
+- **New mods and settings:** a mod or mod setting that vosu does not know yet, or cannot read, no longer stops the calculation of stars and pp. osu!'s new **Perfect timing** setting for Relax also works with `/api/calculate/pp`.
+- **Long osu! maps:** stars and pp now match in the last digits too. They were off by at most 0.0002%.
+
+### Compared with tosu
+
+vosu's live stars and pp now differ from tosu's in these cases, because tosu's calculator follows an older osu! version:
+
+- maps with objects outside the playfield;
+- osu!catch with Rotten Fruits;
+- osu!stable plays in osu! with a score of 0, and those on the few maps whose score multiplier changed.
 
 ## 1.2.7 - 2026-12-22
 
