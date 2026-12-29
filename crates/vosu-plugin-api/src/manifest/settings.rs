@@ -176,6 +176,22 @@ impl SettingsSchema {
     }
 }
 
+/// Whether a setting's `options` declare a password field, however deep: a
+/// command list can hold others, as a list or as an object.
+pub fn declares_password(options: &Value) -> bool {
+    match options {
+        Value::Array(items) => items.iter().any(declares_password),
+        Value::Object(fields) => {
+            fields
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("password"))
+                || fields.values().any(declares_password)
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

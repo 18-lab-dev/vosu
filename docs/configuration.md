@@ -97,9 +97,9 @@ By default only programs on this computer can connect. The connection is unencry
 A request must come from an allowed address and, if it carries an `Origin` or `Referer`, from an allowed host. `ALLOWED_IPS` holds both, separated by commas:
 
 - IP addresses and CIDR ranges, for example `100.64.0.0/10` (Tailscale) or `fd00::/8`. Wildcards such as `192.168.1.*` still work, but `100.*.*.*` covers public addresses too.
-- Host names: the names under which vosu's own pages may be opened, which match the `Host`, `Origin` or `Referer`. They never let in a remote address. `absolute` is an old host name token, not a wildcard.
+- Host names: the names under which vosu's own pages may be opened, which match the `Host`, `Origin` or `Referer`. They never let in a remote address. `absolute` is the name OBS gives to pages opened from a local file, not a wildcard.
 
-To open overlays by a LAN name such as `http://stream-pc.lan:24050/…`, add `stream-pc.lan` to `ALLOWED_IPS`, besides the addresses of the devices. IP addresses, `localhost` and the name in `SERVER_IP` always work. Under any other name overlays load, but cannot open sockets or read their passwords, because a website can make its own name lead to your computer. The log then names the unknown name once.
+To open overlays by a LAN name such as `http://stream-pc.lan:24050/…`, add `stream-pc.lan` to `ALLOWED_IPS`, besides the addresses of the devices. IP addresses, `localhost` and the name in `SERVER_IP` always work. Under any other name overlays do not load properly: the page opens, but vosu refuses its sockets and most of its requests and keeps passwords from it, because a website can make its own name lead to your computer. The log then names the unknown name once.
 
 Loopback addresses are always allowed. Sharing overlays on a LAN does not share the dashboard, which has its own address.
 

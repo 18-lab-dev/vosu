@@ -786,7 +786,7 @@ async fn password_settings_never_reach_the_dashboard_or_the_tool_host() {
     let tool = put(&root.path().join("dev"), "secretive", "");
     fs::write(
         tool.join("settings.json"),
-        r#"[{"uniqueID":"secret","type":"password","value":"default-secret"},{"uniqueID":"name","type":"text","value":"x"}]"#,
+        r#"[{"uniqueID":"secret","type":"password","value":"default-secret"},{"uniqueID":"name","type":"text","value":"x"},{"uniqueID":"list","type":"commands","value":[{"key":"nested-secret"}],"options":[{"name":"key","type":"password"}]}]"#,
     )
     .unwrap();
     let host = bounded!(host(root.path(), vec![tool]));

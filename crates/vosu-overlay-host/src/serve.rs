@@ -8,11 +8,12 @@
 mod http;
 mod page;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
-use vosu_surface::files::{FileError, OpenedFile, RelativeChild, RootLease};
+use vosu_surface::files::{FileError, OpenedFile, RelativeChild, RootLease, content_type};
 use vosu_surface::routes::{
     ProviderResponse, ResponseBody, ResponseFuture, RouteProvider, SurfaceRequest, SurfaceResponse,
 };
@@ -105,11 +106,6 @@ impl OverlayStatic {
             return not_found();
         }
         let file = match view.root.open(&child).await {
-            Ok(file)
-                if request.untrusted && is_settings_file(&view.root, &decoded, &file).await =>
-            {
-                return not_found();
-            }
             Ok(file) => file,
             Err(FileError::InvalidPath)
                 if !path.ends_with('/') && is_directory(&view.root, &child).await =>
@@ -118,13 +114,22 @@ impl OverlayStatic {
             }
             Err(_) => return not_found(),
         };
+        // A name that is no settings file's may still lead to one. Looking that
+        // up opens four files, so a trusted request pays for it only when the
+        // name has no known type, as the short names on Windows.
+        let settings = is_settings_name(decoded.rsplit('/').next().unwrap_or_default())
+            || ((request.untrusted || content_type(Path::new(&decoded)).is_empty())
+                && is_settings_file(&view.root, &decoded, &file).await);
+        if settings && request.untrusted {
+            return not_found();
+        }
         let range = header(request, "range");
         let html_page = page::Page {
             encoded_html_path: &encoded,
             profile: self.profile(request),
             preview: query_value(&request.query, "vosu-preview") == Some("1"),
         };
-        respond_file(file, &decoded, range, &html_page).await
+        respond_file(file, &decoded, settings, range, &html_page).await
     }
 
     /// `vosuProfile` pins `COUNTER_PATH` to a profile: the requested one, or
@@ -179,7 +184,13 @@ impl RouteProvider for OverlayStatic {
 /// broadens a match (`%252e%252e` stays the literal name `%2e%2e`), and the
 /// reserved `tools` prefix never reaches the root.
 fn decode_child(encoded: &str) -> Option<(String, RelativeChild)> {
-    let decoded = percent_decode_once(encoded)?;
+    // The opener ignores empty and `.` components. Drop them here, so that every
+    // check below sees the name of the file that will be opened.
+    let decoded = percent_decode_once(encoded)?
+        .split(std::path::is_separator)
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect::<Vec<_>>()
+        .join("/");
     let first = decoded.split(['/', '\\']).next().unwrap_or_default();
     if first.eq_ignore_ascii_case("tools") {
         return None;
@@ -238,11 +249,12 @@ async fn is_directory(root: &RootLease, child: &RelativeChild) -> bool {
 async fn respond_file(
     file: OpenedFile,
     decoded: &str,
+    settings: bool,
     range: Option<&str>,
     html_page: &page::Page<'_>,
 ) -> SurfaceResponse {
     let length = file.metadata.size;
-    let content_type = vosu_surface::files::content_type(std::path::Path::new(decoded));
+    let content_type = content_type(Path::new(decoded));
     let ranged = http::media_range_eligible(decoded);
     let Ok(range) = http::parse_range(range, length) else {
         return SurfaceResponse {
@@ -276,18 +288,19 @@ async fn respond_file(
     if let Some(content_range) = content_range {
         headers.push(("content-range".into(), content_range));
     }
-    let name = decoded.rsplit(['/', '\\']).next().unwrap_or(decoded);
     // As for `/api/counters/settings`: these files can hold passwords.
-    if is_settings_name(name) {
+    if settings {
         headers.push(("cache-control".into(), "no-store".into()));
     }
     // Plain TOML values are also valid JavaScript assignments. Without this a
     // website could load an old `settings.toml` as a script and read it; such
     // a request needs no `Origin`. `.tom` is the short name Windows may give it.
-    let extension = name.trim_end_matches(['.', ' ']).rsplit('.').next();
-    if extension.is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("toml") || extension.eq_ignore_ascii_case("tom")
-    }) {
+    let extension = Path::new(decoded.trim_end_matches(['.', ' '])).extension();
+    if settings
+        || extension.is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("toml") || extension.eq_ignore_ascii_case("tom")
+        })
+    {
         headers.push(("x-content-type-options".into(), "nosniff".into()));
     }
     SurfaceResponse {

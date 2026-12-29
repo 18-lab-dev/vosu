@@ -366,6 +366,8 @@ impl OverlayRoutes {
         })();
         match result {
             Ok(registry) => json_response(200, json!(registry)),
+            // The error may quote the file.
+            Err(_) if request.untrusted => json_response(200, json!({ "error": UNAVAILABLE })),
             Err(error) => json_response(200, json!({ "error": error })),
         }
     }

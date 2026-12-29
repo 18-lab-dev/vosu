@@ -6,9 +6,10 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 - An overlay gets the values of its password settings only at an address vosu
   knows: an IP address, `localhost` or a name listed in `ALLOWED_IPS`. Opened
-  from a file or under another name it still works, without them. Use its
-  `http://127.0.0.1:24050/…` address, list the name, or give its command socket
-  an API key. The log names an unknown name once. See
+  from a file it still works, without them: use its `http://127.0.0.1:24050/…`
+  address, or give its command socket an API key. Under a name that is not
+  listed it does not load properly, as before; the log names such a name once.
+  See
   [Network access](docs/configuration.md#network-access).
 - Linux: vosu copies the settings and overlays of tosu at its first start and
   leaves tosu's own files alone, so you can go back to tosu. Before, it moved

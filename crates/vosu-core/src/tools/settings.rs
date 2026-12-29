@@ -113,10 +113,17 @@ impl Schema {
             .map(|setting| setting.unique_id.as_str())
     }
 
-    /// The `_settings` view: every `password` value omitted.
+    /// The `_settings` view: without `password` values and without command
+    /// lists that can hold one.
     pub(super) fn public(&self, mut values: Map<String, Value>) -> Map<String, Value> {
-        for id in self.passwords() {
-            values.remove(id);
+        let holds_password =
+            |options: &Value| vosu_plugin_api::manifest::settings::declares_password(options);
+        for setting in &self.0 {
+            if setting.kind == Kind::Password
+                || setting.options.as_ref().is_some_and(holds_password)
+            {
+                values.remove(&setting.unique_id);
+            }
         }
         values
     }

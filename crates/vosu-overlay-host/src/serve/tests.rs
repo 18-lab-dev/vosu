@@ -12,7 +12,7 @@ use vosu_surface::files::{
 };
 use vosu_surface::routes::{ResponseBody, SurfaceRequest, SurfaceResponse};
 
-use super::{OverlayRootView, OverlayStatic};
+use super::{OverlayRootView, OverlayStatic, SETTINGS_FILES};
 use crate::ReloadableCounterService;
 
 pub(crate) struct TestRoot(pub PathBuf);
@@ -46,7 +46,8 @@ impl DirectoryReader for NoEntries {
 }
 impl RootOperations for TestRoot {
     fn open(&self, path: &RelativeChild) -> Operation<'_, OpenedFile> {
-        let path = self.0.join(path.as_str());
+        // As core's root: empty and `.` components do not count.
+        let path: PathBuf = self.0.join(path.as_str()).components().collect();
         Box::pin(async move {
             // Mirror core's lease on every platform: a directory is
             // InvalidPath. `File::open` cannot open a directory on Windows,
@@ -60,7 +61,12 @@ impl RootOperations for TestRoot {
                 FileMetadata {
                     size: metadata.len(),
                     modified: metadata.modified().ok(),
-                    identity: Arc::from(&b"test"[..]),
+                    identity: Arc::from(
+                        std::fs::canonicalize(&path)
+                            .map_err(|_| FileError::Io)?
+                            .as_os_str()
+                            .as_encoded_bytes(),
+                    ),
                 },
                 Handle(Mutex::new(file)),
             ))
@@ -396,4 +402,96 @@ async fn nothing_is_served_without_a_view_and_older_generations_never_win() {
     ))))
     .await;
     assert_eq!(status, 404);
+}
+
+/// The path of a request: names of settings files and other things, joined and
+/// decorated with everything that may be another spelling of the same file.
+fn spelling() -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::prelude::*;
+    let name = prop_oneof![
+        6 => prop::sample::select(SETTINGS_FILES.to_vec()),
+        1 => Just("index.html"),
+        1 => Just("sub"),
+        1 => Just("other"),
+    ];
+    // Some letters are percent-encoded or in upper case.
+    let name = (name, any::<u32>(), any::<u32>()).prop_map(|(name, encoded, upper)| {
+        name.bytes()
+            .enumerate()
+            .map(|(index, byte)| {
+                let byte = if upper & 0x1111_1111 & (1 << (index % 32)) == 0 {
+                    byte
+                } else {
+                    byte.to_ascii_uppercase()
+                };
+                if encoded & 0x2222_2222 & (1 << (index % 32)) == 0 {
+                    char::from(byte).to_string()
+                } else {
+                    format!("%{byte:02x}")
+                }
+            })
+            .collect::<String>()
+    });
+    let separator = prop::sample::select(vec![
+        "/",
+        "/",
+        "/",
+        "%2f",
+        "%2F",
+        "//",
+        "/./",
+        "%2f%2e%2f",
+        "/%2e/",
+        "%5c",
+        "\\",
+        "%252f",
+    ]);
+    let end = prop::sample::select(vec![
+        "", "", "", "/", "%2f", "%2F", "/.", "%2f.", "%2f%2e", "%2f%2f", "/%2e%2f", "%5c", "%5c.",
+        ".", "%20", "::$DATA", ":x", "%00", "%252f", "/..", "?x",
+    ]);
+    let start = prop::sample::select(vec!["/", "/", "/", "//", "/./", "/%2e%2f", "/%2f", "/%5c"]);
+    (
+        start,
+        prop::sample::select(vec!["vault", "vault", "%76ault"]),
+        separator.clone(),
+        prop::option::of(separator),
+        name,
+        end,
+    )
+        .prop_map(|(start, folder, first, sub, name, end)| {
+            let sub = sub.map_or(String::new(), |separator| format!("sub{separator}"));
+            format!("{start}{folder}{first}{sub}{name}{end}")
+        })
+}
+
+proptest::proptest! {
+    #![proptest_config(vosu_proptest::vosu_proptest_config())]
+
+    /// Judged by what was opened, not by its name: no spelling gives an
+    /// untrusted request a settings file, or anybody one that runs as a script.
+    #[test]
+    fn prop_no_spelling_of_a_path_reveals_a_settings_file(target in spelling()) {
+        let (root, _, serving) = fixture();
+        for folder in ["static/vault", "static/vault/sub"] {
+            let folder = root.path().join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            for file in SETTINGS_FILES {
+                std::fs::write(folder.join(file), "apiKey = \"SECRET\"").unwrap();
+            }
+            std::fs::write(folder.join("index.html"), "page").unwrap();
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            for untrusted in [true, false] {
+                let mut request = request("GET", &target, &[]);
+                request.untrusted = untrusted;
+                let (_, headers, bytes) = body(serving.serve(&request).await).await;
+                let settings = String::from_utf8_lossy(&bytes).contains("SECRET");
+                assert!(!(settings && untrusted), "untrusted: {target}");
+                let nosniff = header(&headers, "x-content-type-options") == Some("nosniff");
+                assert!(!settings || nosniff, "script: {target}");
+            }
+        });
+    }
 }

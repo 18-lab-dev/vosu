@@ -15,12 +15,12 @@ vosu cannot tell two kinds of requests from those of any website:
 - `Origin: null`, which overlays opened from a file send, and
 - a `Host` that is neither an IP address nor `localhost` nor listed in `SERVER_IP` or [`ALLOWED_IPS`](../configuration.md#network-access). The same goes for a repeated or malformed `Host`, and for such a name in an absolute request target. Forwarded headers are ignored. A request without `Host` is not affected.
 
-They read the same as others, except:
+The second kind is refused with `403` if it also sends that name as its `Origin` or `Referer`, as pages opened under it do. Otherwise both read the same as others, except:
 
 - `password` settings are `""`, as before the user enters one. This applies to `GET /api/counters/settings/…` and to every message on a command socket, in every profile.
 - Saved values that the overlay's schema does not declare are left out, and so is text in a schema that vosu only guessed from an old `settings.toml`.
-- If the settings cannot be read, the error is always `settings are not available`.
-- `settings.schema.toml`, `settings.json`, `settings.toml` and `settings.values.json` in overlay folders are `404`.
+- If the settings or the list of profiles cannot be read, the error is always `settings are not available`.
+- `settings.schema.toml`, `settings.json`, `settings.toml` and `settings.values.json` in overlay folders are `404`, under every spelling of their address.
 
 A command socket opened with an [API key](api-keys.md) or the [native broker token](native-brokers.md) gets everything, whatever its `Origin` or `Host`.
 

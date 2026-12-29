@@ -348,6 +348,31 @@ async fn opaque_reads_of_settings_without_a_usable_type_get_no_text() {
         daemon.settings("native", NULL).await["values"],
         json!({"size": 3})
     );
+    // Neither do the errors of other routes quote a file.
+    let config = smoke_channel().root(daemon.root.path().join("config/vosu"));
+    let config = if cfg!(windows) {
+        daemon.overlays.parent().unwrap().to_owned()
+    } else {
+        config
+    };
+    let profiles = config.join("settings/profiles.json");
+    let saved = fs::read(&profiles).unwrap();
+    fs::write(&profiles, r#"{"active":"default","profiles":"SECRET"}"#).unwrap();
+    for path in ["/api/counters/profiles", "/api/counters/settings/vault"] {
+        let read = bounded!(daemon.get(path, NULL).await.text()).unwrap();
+        assert!(read.contains("error"), "{path}: {read}");
+        assert!(!read.contains("SECRET"), "{path}: {read}");
+    }
+    fs::write(&profiles, saved).unwrap();
+    for path in [
+        "/api/counters/search/",
+        "/api/counters/search/broken",
+        "/broken/",
+        "/api/counters/details/broken",
+    ] {
+        let read = bounded!(daemon.get(path, NULL).await.text()).unwrap();
+        assert!(!read.contains("SECRET"), "{path}: {read}");
+    }
     // Everybody else still learns what is wrong with the file.
     let error = daemon.settings("broken", None).await;
     assert!(
@@ -373,9 +398,25 @@ async fn opaque_reads_get_no_settings_files_from_an_overlay_folder() {
             format!("/vault/%2e/{file}"),
             format!("/vault/{}", file.replace('t', "%74")),
             format!("/vault/{}", file.to_uppercase()),
+            format!("/vault/{file}%2f"),
+            format!("/vault/{file}%2f."),
+            format!("/vault/{file}%2F%2e"),
+            format!("/vault/{file}%2f%2f"),
+            format!("/vault/{file}/."),
+            format!("/vault/{file}%5c"),
+            format!("/vault/{file}%5c."),
+            format!("/vault/{file}%252f"),
+            format!("/vault%2f{file}"),
+            format!("/vault%5c{file}"),
+            format!("/%2e%2fvault%2f%2e%2f{file}"),
         ] {
             let opaque = daemon.get(&path, NULL).await;
             assert_eq!(opaque.status(), 404, "{path}");
+            // A <script> tag on any website needs no Origin.
+            let script = daemon.get(&path, None).await;
+            let sniffed = script.headers().get("x-content-type-options").is_none();
+            let body = bounded!(script.text()).unwrap();
+            assert!(!(sniffed && body.contains("SECRET")), "{path}: {body}");
         }
         let path = format!("/vault/{file}");
         let ranged = bounded!(

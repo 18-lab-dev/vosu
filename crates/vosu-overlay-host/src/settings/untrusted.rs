@@ -8,6 +8,7 @@
 //! out.
 
 use super::*;
+use vosu_plugin_api::manifest::settings::declares_password;
 
 /// The settings files older versions, and vosu itself, keep in an overlay's
 /// folder. They are not served to such a request.
@@ -83,12 +84,14 @@ fn blank_password(setting: &CounterSetting) -> Option<Value> {
     if setting.kind == SettingType::Password {
         return Some(Value::from(""));
     }
-    let options = setting.options.as_ref().and_then(Value::as_array)?;
-    options
-        .iter()
-        .filter_map(|option| option.get("type")?.as_str())
-        .any(|kind| kind.eq_ignore_ascii_case("password"))
-        .then(|| Value::Array(Vec::new()))
+    if !declares_password(setting.options.as_ref()?) {
+        return None;
+    }
+    Some(if setting.kind == SettingType::Commands {
+        Value::Array(Vec::new())
+    } else {
+        Value::from("")
+    })
 }
 
 impl SettingsStore {
@@ -143,14 +146,16 @@ impl SettingsStore {
                 changes
                     .into_iter()
                     .filter_map(|change| {
+                        // Only these two: anything else in it is undeclared.
                         let id = change.get("uniqueID")?.as_str()?;
-                        match types.access(id) {
-                            Access::Open => Some(change),
-                            Access::Blank(blank) => {
-                                Some(serde_json::json!({ "uniqueID": id, "value": blank }))
-                            }
-                            Access::Hidden => None,
-                        }
+                        let value = change.get("value")?;
+                        let access = types.access(id);
+                        let value = match &access {
+                            Access::Open => value,
+                            Access::Blank(blank) => blank,
+                            Access::Hidden => return None,
+                        };
+                        Some(serde_json::json!({ "uniqueID": id, "value": value }))
                     })
                     .collect(),
             ),
@@ -229,6 +234,26 @@ mod tests {
     }
 
     #[test]
+    fn a_password_field_counts_at_any_depth_of_the_options() {
+        let field = json!({"name": "token", "type": "Password"});
+        let (_root, store) = store(&json!([
+            {"uniqueID": "nested", "type": "commands", "value": [{"inner": [{"token": "SECRET"}]}],
+             "options": [{"name": "inner", "type": "commands", "options": [field]}]},
+            {"uniqueID": "object", "type": "commands", "value": [{"token": "SECRET"}],
+             "options": {"token": field}},
+            {"uniqueID": "text", "type": "text", "value": "SECRET", "options": {"fields": [field]}},
+            {"uniqueID": "choice", "type": "options", "value": "password", "options": ["password", "type"]},
+        ]));
+        let read = json!(store.counter_values_untrusted("vault").unwrap());
+        assert_eq!(
+            read,
+            json!({"nested": [], "object": [], "text": "", "choice": "password"})
+        );
+        let (settings, _) = store.load_untrusted("vault").unwrap();
+        assert!(!json!(settings).to_string().contains("SECRET"));
+    }
+
+    #[test]
     fn an_update_keeps_only_declared_settings_and_known_shapes() {
         let (_root, store) = store(&json!([
             {"uniqueID": "key", "type": "password"},
@@ -239,7 +264,8 @@ mod tests {
             update(json!([
                 {"uniqueID": "key", "value": "SECRET", "default": "SECRET"},
                 {"uniqueID": "k-e-y", "value": "SECRET"},
-                {"uniqueID": "color", "value": "red"},
+                {"uniqueID": "color", "value": "red", "apiKey": "SECRET"},
+                {"uniqueID": "color", "apiKey": "SECRET"},
                 {"uniqueID": "unknown", "value": "SECRET"},
                 {"value": "SECRET"},
                 "SECRET",
