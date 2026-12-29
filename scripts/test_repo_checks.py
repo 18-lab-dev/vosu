@@ -109,6 +109,13 @@ class FileLengthTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(current, {})
 
+    def test_limits_the_readme(self):
+        self.baseline.write_text("", encoding="utf-8")
+        for count, expected in ((100, 0), (101, 1)):
+            self.write_lines("README.md", count)
+            errors, _current = file_length.check(self.root, self.baseline, tracked=["README.md"])
+            self.assertEqual(len(errors), expected)
+
 
 class BrandTests(unittest.TestCase):
     def setUp(self):

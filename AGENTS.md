@@ -9,7 +9,7 @@
 - Do not blanket-replace vendored, generated, provenance-pinned, checksum-covered, upstream, or historical evidence. Change those artifacts only through their owning workflow; retain an old spelling only when it is an upstream identifier, historical fact, migration input, or compatibility fixture, and document the reason close to the allowlist or assertion.
 - `python scripts/check-brand.py` enforces the cutover: every old-brand occurrence in a tracked file needs a `scripts/brand-allowlist.txt` entry with a category (upstream, migration, parity, provenance, history, third-party-catalog, fixture), a maximum count that only ratchets down, and a reason. An occurrence that fits none of those categories is a defect; fix it rather than allowlisting it.
 - This repository ships the native Rust daemon, not the former Electron/asdf-overlay application. Do not add Node, Electron, .NET, or C# runtime requirements to the daemon.
-- Read [README.md](README.md) for the user-facing contract and [CONTRIBUTING.md](CONTRIBUTING.md) for the human setup path. Use the [architecture overview](docs/architecture/overview.md), [decision records](docs/decisions/index.md), and [benchmarks](docs/testing/benchmarks.md) for detail; keep this file operational.
+- Read the [user documentation](docs/index.md#user-documentation) for the user-facing contract and [CONTRIBUTING.md](CONTRIBUTING.md) for the human setup path. Use the [architecture overview](docs/architecture/overview.md), [decision records](docs/decisions/index.md), and [benchmarks](docs/testing/benchmarks.md) for detail; keep this file operational.
 
 ## Toolchain and commands
 
@@ -143,7 +143,9 @@ python scripts/land.py [--topic <name>]
 - Brand rasters (`assets/branding/icons/`, the social-preview PNG, `assets/icon.ico`, `assets/server/favicon.ico`) are generated from the SVG masters in `assets/branding/` by `python scripts/render-brand.py` (needs resvg); never edit them by hand. Rules are in [branding](docs/branding.md).
 - Treat `crates/vosu-pp/rosu-pp-api/` and `crates/vosu-pp/rosu-map-api/`, `tools/oracle/reference/`, oracle inputs, and calculator fixtures as provenance-pinned upstream evidence. Do not casually reformat or hand-normalize them; use the owning oracle/provenance tooling and preserve licenses, revision records, manifests, and source mappings.
 - Do not hand-edit `Cargo.lock`; regenerate it with Cargo and review the dependency change. When `crates/vosu-pp/THIRD_PARTY_LICENSES.txt` changes, regenerate the release `LICENSE` with `python scripts/assemble-release-license.py --write`, then refresh its digest.
-- Update README user contracts when commands, requirements, configuration, routes, installation, or runtime behavior change. Update architecture for structural boundaries, add an ADR for a durable decision, and update benchmark notes only with reproducible measurements.
+- When commands, requirements, configuration, routes, installation, or runtime behavior change, update the page that owns the contract: [install](docs/install.md), [configuration](docs/configuration.md), [overlays](docs/overlays/using.md), [tools and plugins](docs/tools/using.md), [HTTP routes](docs/v2/http-api.md), [API v1](docs/v2/api-v1.md), [API keys](docs/v2/api-keys.md) or [native brokers](docs/v2/native-brokers.md).
+- Keep `README.md` at 100 lines or fewer (`scripts/check-file-length.py` enforces it): what vosu is, how to install and start it, and links. Details go to the pages above.
+- Update architecture for structural boundaries, add an ADR for a durable decision, and update benchmark notes only with reproducible measurements.
 
 ## Maintained documentation
 

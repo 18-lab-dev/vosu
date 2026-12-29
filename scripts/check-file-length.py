@@ -4,6 +4,8 @@
 The limit only ever ratchets down: `--update` may lower a baselined count or
 drop an entry that no longer exceeds the limit, never raise one or add a new
 file without review.
+
+The README has its own, fixed limit: reference text belongs in docs/.
 """
 
 import argparse
@@ -15,6 +17,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "scripts/file-length-baseline.txt"
 LIMIT = 1000
+README = "README.md"
+README_LIMIT = 100
 EXTENSIONS = {".rs", ".py", ".js", ".mjs", ".css", ".ps1", ".sh", ".cs", ".html"}
 # Provenance-pinned upstream forks and oracle evidence are not maintained source;
 # they change only through their owning tooling, never a manual split.
@@ -71,6 +75,11 @@ def check(root, baseline_path, tracked=None):
     baseline = load_baseline(baseline_path)
     current = current_counts(root, tracked)
     errors = []
+    if README in tracked and (count := line_count(root, README)) > README_LIMIT:
+        errors.append(
+            f"{README}: {count} lines exceeds its limit of {README_LIMIT}; move details to the "
+            "page in docs/ that owns them (docs/index.md) and link to it"
+        )
     for path in sorted(current):
         count = current[path]
         if count <= LIMIT:
