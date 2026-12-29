@@ -34,7 +34,7 @@ function Import-VosuDotnetSdk {
     .SYNOPSIS
     Puts the VM's pinned .NET 8 SDK first on PATH for a release build, which
     embeds the offset-generator bundle scripts\prepare-offset-generator.py
-    publishes with `dotnet` (README "Build from source"). The SDK is unpacked
+    publishes with `dotnet` (CONTRIBUTING.md "Release builds"). The SDK is unpacked
     once into this VM's toolchain directory, like the pinned Rust toolchain
     and CARGO_HOME above; the guest's machine-wide .NET is a runtime only.
     Mutates $env:*.
