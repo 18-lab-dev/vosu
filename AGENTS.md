@@ -149,6 +149,6 @@ python scripts/land.py [--topic <name>]
 
 ## Maintained documentation
 
-`docs/` is the maintained Markdown documentation root. Start with `docs/quickstart.md`. Update affected contracts and architecture in the implementation PR; preserve dated experiment and provenance records as historical evidence. Do not schedule inference, regenerate the whole tree on push, or add a documentation bot. Optional AI assistance must be explicitly scoped and reviewed.
+`docs/` is the maintained Markdown documentation root. Start with `docs/quickstart.md`. Update affected contracts and architecture in the implementation PR. A change to network requests, stored data, permissions or what other programs and devices can reach updates [PRIVACY.md](PRIVACY.md), with its date, and [docs/security.md](docs/security.md) in the same change. Preserve dated experiment and provenance records as historical evidence. Do not schedule inference, regenerate the whole tree on push, or add a documentation bot. Optional AI assistance must be explicitly scoped and reviewed.
 
 Linux process-event backends are intentionally retained for their measured performance benefit. Preserve their default feature, capability-aware eBPF → CN_PROC → polling selection, bounded loss recovery, and periodic reconciliation; earlier experiment rollout cautions are historical, not instructions to remove the current backends.

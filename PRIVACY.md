@@ -1,72 +1,102 @@
 # Privacy policy
 
-Effective 2026-10-10. This policy covers the vosu daemon and its built-in dashboard as published from [18-lab-dev/vosu](https://github.com/18-lab-dev/vosu): the portable archives, Linux packages, and builds from this source.
+Effective 2026-12-29. This policy covers the vosu daemon and its built-in dashboard as published from [18-lab-dev/vosu](https://github.com/18-lab-dev/vosu): the portable archives, Linux packages, and builds from this source.
 
-vosu runs on your computer. It has no accounts, telemetry, analytics, advertising, or crash reporting, and the vosu maintainers run no servers that receive data from it. vosu still makes network requests to third-party services in the cases listed below, and every such service sees the usual connection metadata, including your IP address.
+vosu runs on your computer. It has no accounts, telemetry, analytics, advertising, or crash reporting, and the vosu maintainers run no servers that receive data from it. vosu makes the network requests to third-party services listed below, and each of those services sees your IP address. Installed overlays, tools and plugins can make requests of their own, which this policy does not cover.
 
 ## What vosu reads on your computer
 
 - **Game state** from the memory of a running osu! client: menus and game mode, the selected beatmap, gameplay statistics and inputs, player and leaderboard names, multiplayer and tournament details, and tournament chat where the client exposes it.
 - **Game files** such as beatmaps, backgrounds, audio, and skin files, when a request to the local API asks for them.
-- **Installed overlays and their settings** in the overlay folder and the configuration directory.
+- **Running processes**: names, command lines and install paths, to find osu! clients.
+- **Installed overlays, tools and plugins**, and their settings.
 
-vosu does not send any of this to the vosu maintainers or to the services listed below. It publishes the data only through its local API.
+The requests listed below contain none of this. vosu publishes the data through its local API and passes it to the plugins and tools you install.
 
 ## The local API and dashboard
 
-vosu serves game state, game files, installed overlays, and the dashboard over plain HTTP and WebSocket. The listener is `SERVER_IP`:`SERVER_PORT`, `127.0.0.1:24050` by default, so by default only programs on this computer can connect.
+vosu listens on two addresses, both plain HTTP and WebSocket without encryption or a login:
 
-- Programs on this computer that connect to the listener can read the game state. That includes browsers, OBS, overlays, and other local applications. Browser pages from other websites are rejected unless their `Origin` or `Referer` host is listed in `ALLOWED_IPS`.
-- If you set a non-loopback `SERVER_IP` and allow other addresses in `ALLOWED_IPS`, devices on that network can read the same data and reach the dashboard. The connection is not encrypted and has no login. Never expose the listener to the internet.
-- Installed overlays run their authors' JavaScript with the same access as the dashboard. See [Using overlays](docs/overlays/using.md).
+| Address | Default | Serves |
+| --- | --- | --- |
+| `SERVER_IP`:`SERVER_PORT` | `127.0.0.1:24050` | Game state, game files, overlays, tool pages |
+| `DASHBOARD_IP`:`DASHBOARD_PORT` | `127.0.0.1:24051` | The dashboard: settings, installing, approving and removing packages, the diagnostics report |
+
+- With the defaults only programs on this computer can connect. Any of them, including other user accounts on it, can read the game state and open the dashboard.
+- Requests that carry the `Origin` or `Referer` of another website are refused unless `ALLOWED_IPS` lists its host. The first address makes an exception for `Origin: null`, which browsers send for local files and for sandboxed frames: a website that uses such a frame can read the game state while vosu runs.
+- If you set `SERVER_IP` to a network address and add devices to `ALLOWED_IPS`, those devices can read everything on the first address. The dashboard stays on this computer unless you also change `DASHBOARD_IP`; then the same devices can use it to change settings and install packages. Never expose either address to the internet.
+- `ENABLE_DASHBOARD = false` turns the second address off.
+- Overlays run their authors' JavaScript. They can read everything on the first address and read and change overlay settings, but cannot use the dashboard. See [Using overlays](docs/overlays/using.md).
+- An [API key](docs/v2/api-keys.md) that you create lets its holder change overlay settings or profiles. It is sent unencrypted, so other devices on the network path can read it.
+- Plugins, and tools with their own native code, run as programs under your account, with access to your files and the network. See [Security](docs/security.md#native-plugin-execution).
 
 ## Network requests vosu makes
 
-| Purpose | When | Destination | What is sent |
+| Purpose | When | Destination | User-Agent |
 | --- | --- | --- | --- |
-| Update check | On every start of a self-updating install (a portable archive or another user-writable install directory), whether or not `ENABLE_AUTOUPDATE` is on. Package-managed installs and debug builds never check. | `api.github.com` (GitHub) | An HTTP GET for the latest `18-lab-dev/vosu` release, with the User-Agent `vosu/<version>` |
-| Update download | When an update is installed: at startup if `ENABLE_AUTOUPDATE` is on, or when you click **Update Vosu** | GitHub release download hosts | An HTTP GET for the platform archive, with the same User-Agent |
-| Overlay catalog | Each time you open **Available** or search on that page | `https://tosu.app/api.json`, operated by the tosu project | An HTTP GET with the User-Agent `vosu/<version> (+https://github.com/18-lab-dev/vosu)` |
-| Overlay download | When you click **Install** or **Update** on an available overlay | The download link that the catalog lists for that overlay. As of 2026-10-10 every listed link starts at `osuck.link` and redirects to `files.osuck.link`. | An HTTP GET for the overlay archive, with the same User-Agent as the catalog request |
-| Catalog sources | When you open **Tools** or source overlays, refresh the catalog, or install/update a package | GitHub release download hosts for defaults `18-lab-dev/vosu-tools`, `18-lab-dev/vosulay` and `18-lab-dev/vosu-overlays`, plus configured source URLs | An HTTP GET with User-Agent `vosu-tool-catalog`; installed versions are compared locally |
-| Source overlay package | When you install or update an overlay from a catalog source | The HTTPS package URL that source's catalog lists (for `18-lab-dev/vosu-overlays`, its GitHub release assets) | An HTTP GET with User-Agent `vosu-tool-catalog` |
-| Official tool package | When you install or update a tool, including required dependencies | The HTTPS package URLs in the tool catalog | An HTTP GET with User-Agent `vosu-tool-catalog` |
+| Update check | At every start of a copy that can write to its own folder, whether or not `ENABLE_AUTOUPDATE` is on, and when you click **Check for updates** | `api.github.com`: the latest `18-lab-dev/vosu` release for a stable build, the ten newest releases for an alpha or other pre-release | `vosu/<version>` |
+| Update download | At startup if `ENABLE_AUTOUPDATE` is on, or when you install an update from the dashboard | GitHub's release download hosts | `vosu/<version>` |
+| Community overlay catalog | When you open **Overlays** or **Available**, and when you search on **Available** | `https://tosu.app/api.json`, operated by the tosu project | `vosu/<version> (+https://github.com/18-lab-dev/vosu)` |
+| Community overlay download | When you install or update one of these overlays | The link in that catalog. As of 2026-12-29 every link starts at `osuck.link` and redirects to `files.osuck.link`. | The same |
+| Package catalogs | The first time you open **Available**, **Tools** or **Plugins** after a start, and when you refresh the catalogs | Every enabled source under **Settings**. The defaults are `18-lab-dev/vosu-tools`, `18-lab-dev/vosulay` and `18-lab-dev/vosu-overlays`: `api.github.com` and GitHub's release download hosts. For a source on an unknown host, vosu also asks that host which software it runs. | `vosu` |
+| Package download | When you confirm an install or update of a tool, plugin or overlay, including the packages it requires | The HTTPS link in the source's catalog | `vosu-catalog` |
+| Package pictures | When the dashboard shows a package from a source | The HTTPS picture link in the source's catalog | `vosu-catalog-art` |
 
-Only the request itself is sent. vosu does not include game data, settings, installed-overlay lists, or other identifiers; it compares the catalog with your installed overlays locally. Host names are resolved through your system's DNS resolver. These requests connect directly and ignore system proxy settings. Catalog and overlay downloads must use HTTPS and may not redirect to loopback, private, or reserved addresses.
+Every request is an HTTP GET. It contains no game data, settings or list of installed packages; vosu compares versions on your computer. The address itself shows what you download. If you save a token or a password for a source, vosu sends it to that source's host with the catalog request, not with package or picture downloads.
+
+Copies that cannot write to their own folder, such as Linux packages, never check for updates. Debug builds check only when you click the button.
+
+Host names are resolved through your system's DNS resolver. Requests connect directly and ignore system proxy settings. They must use HTTPS and may not lead to loopback, private or reserved addresses. You can lift the address rule for the catalog of a single source with its private network setting.
+
+osu!lazer memory layouts are measured on your computer. Nothing is downloaded for that.
 
 ## Requests your browser makes from the dashboard
 
-- **Catalog preview images** on the **Available** page load directly from the image URLs listed in the catalog, which as of 2026-10-10 are all on `raw.githubusercontent.com` (GitHub). Your browser sends its normal request headers, including your IP address and User-Agent. The dashboard asks it not to send a `Referer`, and only the previews that scroll into view are loaded.
-- **Links** such as the source repository, author pages, the upstream catalog, and this policy open only when you click them.
-- **Installed overlays** are third-party web pages. Their authors decide whether they load fonts, scripts, or images from the internet or send data elsewhere, and they can read everything the local API exposes. vosu does not review or control overlays.
+- **Preview images of community overlays** on the **Available** page load directly from the links in the catalog, which as of 2026-12-29 are all on `raw.githubusercontent.com` (GitHub). Your browser sends its normal request headers, including your IP address and User-Agent. The dashboard asks it not to send a `Referer`, and previews load as they scroll into view.
+- **Links** open only when you click them.
+- **Installed overlays and tool pages** are web pages by their authors, who decide whether they load fonts, scripts or images from the internet or send data elsewhere. The **Overlays** page shows live previews, so it runs the overlays it lists. vosu does not review community overlays.
 
 ## Data stored on your computer
 
-[Configuration](docs/configuration.md#files) lists the platform paths.
+[Configuration](docs/configuration.md#files) lists the platform paths. Pre-releases use a separate `prerelease/` folder in each.
 
-- Configuration in `vosu.toml`, and overlay setting values under `settings/`.
-- Installed overlays in the overlay folder (`STATIC_FOLDER_PATH`).
-- Official and user tools under `tools/<id>/` in the data directory, tool trust/settings state under the config directory's `tools/`, and per-tool durable data and cache folders. Uninstalling an official tool requires choosing whether to keep or remove its data.
-- Caches: lazer memory offsets, the extracted offset-generator payload, and partial downloads.
-- Logs under `logs/` in the data directory. They are rotated, and the oldest files are removed once the folder exceeds 100 MiB.
-- While an update check or installation runs, a transaction record (`.vosu-update.json`) and staging files next to a self-updating executable.
-- On Linux, the systemd user unit created when **Start at login** is enabled.
-- In your browser's local storage for the dashboard's address: the order of pinned overlays and the last installed and available overlay counts.
+In the configuration folder:
 
-**Download report** builds a diagnostic report on demand and hands it to your browser as a download. It contains machine details, configuration, the installed-overlay list, and recent logs. vosu never uploads it. Review it before you share it with anyone.
+- `vosu.toml`, plugin and tool settings under `plugins/` and `tools/`, and overlay settings, names and profiles. Settings that a tool or plugin marks as a password are stored as plain text.
+- `api-keys.toml`: the names, permissions and SHA-256 hashes of your API keys, not the keys.
+- `catalog-source-settings.json`: your sources and which of them you trust. `catalog-credentials.toml`: tokens and passwords for sources, as plain text.
+- `plugins/approvals.json`: the native code you approved while developing plugins.
+- After an update from 1.x, `migration-v2-journal.json`: what was converted.
+
+In the data folder:
+
+- Overlays (or in the folder set as `static_folder_path`), tools and plugins, the record of installed packages with your approvals under `catalog/`, and the data that tools and plugins save. **Uninstall** keeps saved data unless you choose to remove it.
+- `plugins/vosu.osu/`: measured osu!lazer memory layouts and the helper program that measures them.
+- `resource-secret`: a random key that vosu uses to make links to game files.
+- `logs/`: log files. They can contain file paths, and with them your account name. The oldest are removed once the folder exceeds 100 MiB.
+
+Elsewhere:
+
+- The cache folder holds downloads in progress and what tools cache.
+- `broker.json`, in the runtime folder on Linux (`$XDG_RUNTIME_DIR/vosu/`, or the configuration folder without one) and in `%LOCALAPPDATA%\vosu` on Windows: a token, new at every start, with which programs under your account can change overlay settings and run tool actions. On Linux, `control.sock` beside it lets `vosu --setup` reach the running vosu.
+- Beside the executable, while an update is checked or installed: `.vosu-update.json` and the files of that update.
+- With **Start at login**: a systemd user unit on Linux, or a `Run` entry in your Windows registry.
+- In your browser, for the dashboard's address: the theme, pinned overlays, the sorting and view of each page, and the notices you dismissed.
+
+**Diagnostics report** on the dashboard builds an HTML file and hands it to your browser as a download. It contains the operating system, processor and graphics cards, the settings in `vosu.toml`, running osu! clients, the list of installed overlays, and the ten newest logs. vosu does not upload it. Read it before you share it.
 
 ## Third-party services
 
-- **GitHub** hosts vosu releases and the catalog's preview images. See the [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+- **GitHub** hosts vosu releases, the default package sources and the preview images of community overlays. See the [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 - **tosu.app** is the tosu project's catalog service. vosu does not operate or control it. Its handling of requests is governed by the tosu project.
-- **osuck.link** and **files.osuck.link** are operated by cyperdark, a tosu contributor, and serve the overlay archives that the catalog currently links to. vosu does not operate or control them.
-- If the catalog later lists other download or image hosts, those hosts receive the requests described above instead.
+- **osuck.link** and **files.osuck.link** are operated by cyperdark, a tosu contributor, and serve the overlay archives that the tosu catalog currently links to. vosu does not operate or control them.
+- If a catalog lists other download or image hosts, or you add a source, those hosts receive the requests described above.
 
 ## Limiting network use
 
-- Package-managed Linux installs never check for or download updates.
-- On self-updating installs, `ENABLE_AUTOUPDATE = false` or `--update=false` stops vosu from installing updates. The startup check still runs and only reports when a new version is available. Block `api.github.com` for vosu in your firewall if you want no update traffic at all.
-- vosu contacts overlay catalog hosts when you use **Available** or install/update an overlay. Official tool catalog requests happen when you use **Tools**, refresh its catalog, or install/update a tool; packages download only on install/update.
+- `ENABLE_AUTOUPDATE = false` or `--update=false` stops vosu from installing updates, not from checking at startup. To prevent the check as well, block `api.github.com` for vosu in your firewall, or install vosu where your account cannot write.
+- The catalogs are requested only by the dashboard pages listed above. With `ENABLE_DASHBOARD = false`, vosu requests none.
+- Turn off sources you do not use under **Settings**.
 
 ## Changes and contact
 
