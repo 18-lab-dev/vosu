@@ -4,6 +4,11 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 ## Unreleased
 
+### Overlay settings
+
+- vosu now gives an overlay the values of its **password** settings only at an address it knows: an IP address, `localhost`, or a name listed in `ALLOWED_IPS`. Overlays added by their usual `http://127.0.0.1:24050/…` address work as before.
+- An overlay opened from a file, or by another name of your computer, still works, but its password settings are empty there. Use the usual address, or add the name to `ALLOWED_IPS` in the settings. The log tells you once when vosu was opened by a name it does not know.
+
 ### Stars and pp
 
 - osu! maps with the old **catmull** slider type now match osu!. Their stars and pp were off by up to 0.4% in our tests.

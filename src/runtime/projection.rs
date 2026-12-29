@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::net::IpAddr;
 
 use super::*;
 
@@ -1865,12 +1866,11 @@ impl ReloadableAuthorizer {
 }
 
 impl RequestAuthorizer for ReloadableAuthorizer {
-    fn authorize(
-        &self,
-        peer: std::net::IpAddr,
-        headers: RequestHeaders<'_>,
-    ) -> AuthorizationDecision {
+    fn authorize(&self, peer: IpAddr, headers: RequestHeaders<'_>) -> AuthorizationDecision {
         self.policy.load().authorize(peer, headers)
+    }
+    fn host_known(&self, host: &url::Host<String>) -> bool {
+        self.policy.load().host_known(host)
     }
 }
 

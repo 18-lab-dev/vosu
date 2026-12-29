@@ -1,5 +1,23 @@
-// Raw WebSocket client helpers for the daemon smoke test, included by
+// Port and raw WebSocket client helpers for the daemon smoke test, included by
 // `tests/daemon_smoke.rs` so they share its imports.
+
+/// A free port that no other test of this process was given. The kernel may
+/// offer a released port again before the daemon it was meant for binds it.
+fn available_port() -> u16 {
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    let mut given = GIVEN.lock().unwrap();
+    loop {
+        let port = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        if !given.contains(&port) {
+            given.push(port);
+            return port;
+        }
+    }
+}
 
 async fn websocket_connect(
     port: u16,

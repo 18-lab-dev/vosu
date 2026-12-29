@@ -24,7 +24,20 @@ pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 pub trait SettingsProvider: Send + Sync + 'static {
     fn get(&self, overlay: &str) -> Result<Value, String>;
     fn save(&self, overlay: &str, body: Value) -> Result<(), String>;
+    /// [`Self::get`] for a client that any website could be:
+    /// without passwords, and without details in the error.
+    fn get_untrusted(&self, _overlay: &str) -> Result<Value, String> {
+        Err(UNAVAILABLE.into())
+    }
+    /// Another client's `update` for such a client, or nothing to send.
+    fn update_untrusted(&self, _overlay: &str, _update: Value) -> Option<Value> {
+        None
+    }
 }
+
+/// The only settings error an untrusted client gets. The real one can
+/// quote the file it is about.
+pub const UNAVAILABLE: &str = "settings are not available";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Relay {
@@ -44,6 +57,9 @@ pub struct CommandClient {
     pub id: u64,
     /// Decoded value of the `l` query parameter.
     pub overlay: String,
+    /// Any website could have opened this socket (`routes::untrusted`): it
+    /// never receives a password.
+    pub untrusted: bool,
 }
 
 impl CommandClient {
@@ -51,7 +67,13 @@ impl CommandClient {
         Ok(Self {
             id,
             overlay: decode_uri(query.unwrap_or_default())?,
+            untrusted: false,
         })
+    }
+
+    pub fn with_untrusted(mut self, untrusted: bool) -> Self {
+        self.untrusted = untrusted;
+        self
     }
 }
 
@@ -129,17 +151,28 @@ impl CommandProcessor {
                 let message = if overlay != client.overlay {
                     error_value("Wrong overlay")
                 } else {
-                    match self.settings.get(&overlay) {
+                    let settings = if client.untrusted {
+                        self.settings.get_untrusted(&overlay)
+                    } else {
+                        self.settings.get(&overlay)
+                    };
+                    match settings {
                         Ok(value) => value,
                         Err(error) => error_value(error),
                     }
                 };
                 reply(command, Some(message))
             }
-            "updateSettings" => match serde_json::from_str(payload) {
-                Ok(value) => reply(command, Some(value)),
-                Err(_) => CommandAction::NoAck,
-            },
+            "updateSettings" => {
+                let update = serde_json::from_str(payload).ok().and_then(|update| {
+                    if client.untrusted {
+                        self.settings.update_untrusted(&overlay, update)
+                    } else {
+                        Some(update)
+                    }
+                });
+                update.map_or(CommandAction::NoAck, |update| reply(command, Some(update)))
+            }
             "saveSettings" => {
                 let Ok(value) = serde_json::from_str::<Value>(payload) else {
                     return CommandAction::NoAck;
@@ -410,11 +443,13 @@ mod tests {
         let pinned = CommandClient {
             id: 8,
             overlay: "/@vosu-profile/stream/counter".into(),
+            untrusted: false,
         };
         assert!(CommandProcessor::relay_frame(&pinned, event).is_none());
         let state_only = CommandClient {
             id: 9,
             overlay: String::new(),
+            untrusted: false,
         };
         assert!(CommandProcessor::relay_frame(&state_only, event).is_none());
     }
@@ -451,6 +486,7 @@ mod tests {
         let client = CommandClient {
             id: 7,
             overlay: overlay.into(),
+            untrusted: false,
         };
         (providers, processor, client)
     }
@@ -790,6 +826,7 @@ mod tests {
         let other = CommandClient {
             id: 9,
             overlay: "other".into(),
+            untrusted: false,
         };
         assert_eq!(CommandProcessor::relay_frame(&other, &relays[0]), None);
         let excluded = Relay {

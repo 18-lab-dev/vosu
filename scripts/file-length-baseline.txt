@@ -18,10 +18,9 @@
 2093 src/runtime/projection.rs
 1085 src/runtime/tests/projection.rs
 1041 src/runtime/tests/service.rs
-1005 src/server/routes.rs
 1376 src/server/v2_subscription.rs
 1323 src/server/v2_subscription/tests.rs
 1197 src/server/websocket/tests.rs
 1416 src/tools/tests.rs
-1143 tests/daemon_smoke.rs
+1137 tests/daemon_smoke.rs
 1005 tests/server_compat.rs

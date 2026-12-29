@@ -10,7 +10,7 @@ async fn bridge_socket(
     commands: bool,
     client_namespace: u64,
     relays: Arc<WebSocketRelaySink>,
-    (query, mutation, key_grant): (Option<&str>, super::auth::MutationAuthorization, Option<super::api_keys::KeyGrant>),
+    (query, untrusted, mutation, key_grant): (Option<&str>, bool, super::auth::MutationAuthorization, Option<super::api_keys::KeyGrant>),
 ) {
     let (connection, mut outbound) = if commands {
         hub.connect_commands()
@@ -23,7 +23,7 @@ async fn bridge_socket(
     };
     let overlay = query.and_then(|query| decoded_query_value(query, "l"));
     let client = match CommandClient::from_query(client_id, overlay.as_deref()) {
-        Ok(client) => client,
+        Ok(client) => client.with_untrusted(untrusted),
         Err(_) => {
             connection.cleanup();
             return;
@@ -161,7 +161,8 @@ async fn bridge_socket(
             } else {
                 text
             };
-            // All legacy sockets can read settings and adjust their own filters.
+            // All legacy sockets can read settings (an untrusted one: without
+            // passwords) and adjust their own filters.
             // Same-origin sockets and authenticated local command brokers may write.
             let authorized = key_grant.as_ref().map_or(mutation.0, super::api_keys::KeyGrant::allowed);
             if key_grant.is_some() && !authorized {

@@ -333,7 +333,7 @@ impl RouteDelegate for Delegate {
 }
 fn providers(state: CachedJson) -> RouteProviders {
     RouteProviders {
-        authorization: Arc::new(AuthorizationPolicy::new(
+        authorization: Arc::new(super::super::auth::AuthorizationPolicy::new(
             "198.51.100.7,localhost,absolute",
             "dashboard.local",
         )),

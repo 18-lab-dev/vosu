@@ -196,6 +196,7 @@ impl ProductionRuntime {
         .await?;
         tools.set_counters(Arc::clone(&counters));
         *self.tools.get_mut() = Some(tools.clone());
+        let _ = self.origins.logger.set(self.logger.clone());
         let providers = RouteProviders {
             authorization: Arc::new(crate::server::origins::OriginAuthorizer {
                 inner: self.authorizer.clone(),

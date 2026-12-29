@@ -20,9 +20,12 @@ use axum::{
 use serde_json::Value;
 
 use super::{
-    auth::{AuthorizationDecision, AuthorizationPolicy, MutationAuthorization, RequestHeaders},
+    auth::{MutationAuthorization, RequestHeaders},
     websocket::UpgradeCallbackTracker,
 };
+
+pub use super::auth::RequestAuthorizer;
+pub(super) mod untrusted;
 
 pub const MAX_POST_BODY: usize = 1024 * 1024;
 #[derive(Clone, Copy)]
@@ -148,19 +151,6 @@ pub trait RouteDelegate: Send + Sync {
         request: Request,
         body: Bytes,
     ) -> ProviderFuture<'_, Response>;
-}
-
-pub trait RequestAuthorizer: Send + Sync {
-    fn origins(&self) -> Option<(&super::origins::Origins, bool)> {
-        None
-    }
-    fn authorize(&self, peer: IpAddr, headers: RequestHeaders<'_>) -> AuthorizationDecision;
-}
-
-impl RequestAuthorizer for AuthorizationPolicy {
-    fn authorize(&self, peer: IpAddr, headers: RequestHeaders<'_>) -> AuthorizationDecision {
-        AuthorizationPolicy::authorize(self, peer, headers)
-    }
 }
 
 type FlushCallback = Box<dyn FnOnce() + Send + 'static>;
@@ -499,6 +489,8 @@ pub async fn dispatch(State(providers): State<RouteProviders>, mut request: Requ
             return not_found_for(&request);
         }
     }
+    let untrusted = untrusted::classify(providers.authorization.as_ref(), &request);
+    request.extensions_mut().insert(untrusted);
     let keys = providers.delegate.api_keys();
     let credential = if (method == Method::POST && endpoint != Endpoint::ToolOverlay)
         || (websocket_upgrade && endpoint == Endpoint::WsCommands)

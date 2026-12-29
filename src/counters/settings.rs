@@ -7,6 +7,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use super::model::{CompactValues, CounterSetting, SettingInput, SettingType};
+pub(crate) mod untrusted;
 
 /// Serializes in-process reads and writes of the files this store
 /// atomically republishes (vosu's daemon is their only writer), so a

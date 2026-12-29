@@ -14,6 +14,8 @@ pub struct Origins {
     listeners: RwLock<Option<[tokio::sync::watch::Receiver<super::runtime::ListenerState>; 2]>>,
     pub csrf: String,
     pub previous_dashboard: RwLock<Option<String>>,
+    pub logger: std::sync::OnceLock<vosu_core::logging::Logger>,
+    unknown_hosts: parking_lot::Mutex<Vec<String>>,
 }
 impl Origins {
     pub fn new(overlay: String, dashboard: String) -> std::io::Result<Self> {
@@ -25,7 +27,28 @@ impl Origins {
             csrf: random.iter().map(|v| format!("{v:02x}")).collect(),
             listeners: RwLock::new(None),
             previous_dashboard: RwLock::new(None),
+            logger: std::sync::OnceLock::new(),
+            unknown_hosts: parking_lot::Mutex::default(),
         })
+    }
+    /// Names the setting for a LAN name the user forgot to list. A website can
+    /// make up names, so only the first few are reported, each once.
+    pub(super) fn warn_unknown_host(&self, name: &str) {
+        const MAX_NAMES: usize = 16;
+        const MAX_DNS_NAME: usize = 253;
+        let mut reported = self.unknown_hosts.lock();
+        if name.len() > MAX_DNS_NAME
+            || reported.len() == MAX_NAMES
+            || reported.iter().any(|known| known == name)
+        {
+            return;
+        }
+        reported.push(name.to_owned());
+        if let Some(logger) = self.logger.get() {
+            logger.warn(format!(
+                "vosu was opened as \"{name}\", a name it does not know. Overlays opened that way do not get saved passwords. If the name is yours, add it to ALLOWED_IPS in the settings. If not, a website may have tried to reach vosu."
+            ));
+        }
     }
     pub fn observe_listeners(
         &self,
@@ -179,6 +202,9 @@ impl RequestAuthorizer for OriginAuthorizer {
             decision.header_ok = true;
         }
         decision
+    }
+    fn host_known(&self, host: &url::Host<String>) -> bool {
+        self.inner.host_known(host)
     }
     fn origins(&self) -> Option<(&Origins, bool)> {
         Some((&self.origins, self.dashboard))

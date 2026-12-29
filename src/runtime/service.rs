@@ -196,6 +196,24 @@ impl SettingsProvider for RuntimeCounterFacade {
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
+
+    fn get_untrusted(&self, overlay: &str) -> Result<serde_json::Value, String> {
+        self.counters
+            .settings_store()
+            .counter_values_untrusted(overlay)
+            .map(serde_json::Value::Object)
+            .map_err(|_| crate::server::commands::UNAVAILABLE.into())
+    }
+
+    fn update_untrusted(
+        &self,
+        overlay: &str,
+        update: serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        self.counters
+            .settings_store()
+            .update_untrusted(overlay, update)
+    }
 }
 
 #[derive(Clone)]

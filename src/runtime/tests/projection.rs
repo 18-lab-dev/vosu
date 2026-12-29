@@ -19,7 +19,7 @@ fn command_filters_preserve_last_write_precedence_at_each_depth() {
 
     let providers = Arc::new(UnusedProviders);
     let processor = CommandProcessor::new(providers.clone(), providers);
-    let client = CommandClient { id: 1, overlay: String::new() };
+    let client = CommandClient { id: 1, overlay: String::new(), untrusted: false };
     let source = serialize_projection_value(&serde_json::json!({
         "play": {"accuracy": 0.9, "score": 10},
         "menu": {"beatmap": {"title": "x", "artist": "y"}}

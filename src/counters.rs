@@ -16,6 +16,7 @@ pub use service::{
     CounterDownloader, CounterError, CounterOpener, CounterService, HardenedCounterDownloader,
     ReloadableCounterService, SystemOpener, parse_metadata,
 };
+pub(crate) use settings::untrusted::FILES as SETTINGS_FILES;
 pub use settings::{
     Profiles, SettingsError, SettingsStore, qualified_counter, split_counter, validate_component,
 };

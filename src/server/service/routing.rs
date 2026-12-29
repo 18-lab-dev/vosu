@@ -277,13 +277,20 @@ impl ProductionRouteDelegate {
             return json_response(StatusCode::OK, json!({ "error": "no folder name" }));
         }
         if request.method() == axum::http::Method::GET {
-            return match self.services.counters.get_settings(&name) {
-                Ok((settings, values)) => json_response(
-                    StatusCode::OK,
-                    json!({ "settings": settings, "values": values }),
-                ),
-                Err(error) => json_response(StatusCode::OK, json!({ "error": error.to_string() })),
+            let read = if Untrusted::of(&request) {
+                self.services.counters.settings_store().load_untrusted(&name)
+                    .map_err(|_| super::commands::UNAVAILABLE.to_owned())
+            } else {
+                self.services.counters.get_settings(&name).map_err(|error| error.to_string())
             };
+            let mut response = json_response(StatusCode::OK, match read {
+                Ok((settings, values)) => json!({ "settings": settings, "values": values }),
+                Err(error) => json!({ "error": error }),
+            });
+            // Browsers may share a cached answer between an embedded overlay
+            // and the website around it, which may read it (CORS `*`).
+            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return response;
         }
         if query_value(&query, "update") == Some("yes") {
             let parsed = serde_json::from_slice::<Vec<CounterSetting>>(&body);
@@ -532,19 +539,30 @@ impl ProductionRouteDelegate {
                 return response;
             }
         };
+        let overlay_file = match &outcome {
+            ResourceOutcome::File(file) if counter_html_path.is_some() => Some(file.identity.clone()),
+            _ => None,
+        };
+        if Untrusted::of(&request) && overlay_file.as_deref().is_some_and(is_settings_file) {
+            return not_found();
+        }
         let range = request
             .headers()
             .get(header::RANGE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         if let Some(encoded_html_path) = counter_html_path {
-            counter_resource_response(
+            let mut response = counter_resource_response(
                 outcome,
                 range,
                 &self.profile_html_path(&encoded_html_path, &request),
                 is_preview_request(&request),
             )
-            .await
+            .await;
+            if let Some(path) = overlay_file {
+                protect_settings_file(&path, response.headers_mut());
+            }
+            response
         } else {
             let mut response = if matches!(endpoint, Endpoint::SkinFile | Endpoint::BeatmapPath | Endpoint::BeatmapFile | Endpoint::BeatmapAudio | Endpoint::BeatmapBackground) {
                 game_resource_response(outcome, range, current.lazer, request.headers(), request.method() == Method::HEAD).await
@@ -637,6 +655,7 @@ impl ProductionRouteDelegate {
             .unwrap_or_default();
         let key_grant = request.extensions().get::<super::api_keys::KeyGrant>().cloned();
         let key_protocol = request.extensions().get::<super::routes::KeyProtocol>().is_some();
+        let mut broker_client = false;
         if key_grant.is_none() && endpoint == Endpoint::WsCommands
             && request.headers().get(header::UPGRADE)
                 .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
@@ -649,11 +668,16 @@ impl ProductionRouteDelegate {
             let peer = request.extensions().get::<ConnectInfo<PeerAddress>>()
                 .map(|peer| peer.0.0.ip());
             match broker.authorize(request.headers(), peer) {
-                Ok(valid) => mutation.0 |= valid,
+                Ok(valid) => {
+                    broker_client = valid;
+                    mutation.0 |= valid;
+                }
                 Err(()) => return response(StatusCode::UNAUTHORIZED, "text/plain; charset=utf-8",
                     Bytes::from_static(b"Invalid broker credential")),
             }
         }
+        // A key or the broker's token vouches for the client, whatever page it is.
+        let untrusted = Untrusted::of(&request) && key_grant.is_none() && !broker_client;
         let mut result = websocket::upgrade_response(
             websocket_endpoint(endpoint),
             request,
@@ -667,7 +691,7 @@ impl ProductionRouteDelegate {
                     commands,
                     client_namespace,
                     relays,
-                    (query.as_deref(), mutation, key_grant),
+                    (query.as_deref(), untrusted, mutation, key_grant),
                 )
                 .await;
             },
@@ -703,6 +727,38 @@ impl RouteDelegate for ProductionRouteDelegate {
                 response
             }
         })
+    }
+}
+
+fn is_settings_name(path: &std::path::Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        crate::counters::SETTINGS_FILES.iter().any(|settings| name.eq_ignore_ascii_case(settings))
+    })
+}
+
+/// Whether `path` is one of its folder's settings files, also under another
+/// name that leads to it, such as a short name on Windows.
+fn is_settings_file(path: &std::path::Path) -> bool {
+    is_settings_name(path)
+        || std::fs::canonicalize(path).is_ok_and(|file| {
+            crate::counters::SETTINGS_FILES.iter().any(|settings| {
+                std::fs::canonicalize(path.with_file_name(settings)).is_ok_and(|known| known == file)
+            })
+        })
+}
+
+fn protect_settings_file(path: &std::path::Path, headers: &mut axum::http::HeaderMap) {
+    // As for `/api/counters/settings`: these files can hold passwords.
+    if is_settings_name(path) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    // Plain TOML values are also valid JavaScript assignments. Without this a
+    // website could load an old `settings.toml` as a script and read it; such
+    // a request needs no `Origin`. `.tom` is the short name Windows may give it.
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let extension = name.trim_end_matches(['.', ' ']).rsplit('.').next().unwrap_or_default();
+    if extension.eq_ignore_ascii_case("toml") || extension.eq_ignore_ascii_case("tom") {
+        headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     }
 }
 

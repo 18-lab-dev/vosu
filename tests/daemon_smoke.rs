@@ -27,14 +27,6 @@ impl Drop for ChildGuard {
     }
 }
 
-fn available_port() -> u16 {
-    TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn legacy_config(port: u16, static_root: &Path) -> String {
     format!(
         "ENABLE_AUTOUPDATE=false\nOPEN_DASHBOARD_ON_STARTUP=false\nDEBUG_LOG=false\nPOLL_RATE=150\nPRECISE_DATA_POLL_RATE=10\nSERVER_IP=127.0.0.1\nSERVER_PORT={port}\nDASHBOARD_IP=127.0.0.1\nDASHBOARD_PORT=0\nSTATIC_FOLDER_PATH={}\nALLOWED_IPS=127.0.0.1,localhost,absolute\n",
@@ -64,6 +56,8 @@ async fn wait_get(client: &reqwest::Client, url: &str) -> reqwest::Response {
 }
 
 include!("daemon_smoke/websocket.rs");
+#[path = "daemon_smoke/untrusted_pages.rs"]
+mod untrusted_pages;
 
 fn assert_no_update_artifacts(root: &Path) {
     if !root.exists() {

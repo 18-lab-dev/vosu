@@ -16,7 +16,7 @@ use axum::{
         ConnectInfo,
         ws::{CloseFrame, Message, Utf8Bytes, WebSocket},
     },
-    http::{Method, Request, StatusCode, header},
+    http::{HeaderValue, Method, Request, StatusCode, header},
     response::Response,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -43,7 +43,7 @@ use super::{
     routes::{
         CachedJson, CalculatePpProvider, CalculateResult, Endpoint, PeerAddress, PpQuery,
         ProviderFuture, ResponseFlushBarrier, ResponseFlushRegistry, RouteDelegate,
-        StateJsonProvider, StateRoute,
+        StateJsonProvider, StateRoute, untrusted::Untrusted,
     },
     v2_subscription::{
         SubscriptionRequestError, V2SubscriptionHub, V2SubscriptionOutbound,
@@ -195,6 +195,9 @@ mod tests {
                 peer_ok: true,
                 header_ok: true,
             }
+        }
+        fn host_known(&self, _: &url::Host<String>) -> bool {
+            true
         }
     }
 
