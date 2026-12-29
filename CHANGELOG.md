@@ -2,7 +2,9 @@
 
 All notable user-visible changes to vosu are documented here. Older sections are retained release history and use the product names and artifact names that were current at the time.
 
-## Unreleased
+## 1.2.9 - 2026-12-29
+
+**Please update.** This release improves how vosu protects the passwords and API keys you save in overlay settings. Stars and pp change only for the maps listed below.
 
 ### Overlay settings
 
