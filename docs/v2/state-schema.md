@@ -206,7 +206,7 @@ The A2b corrections below amended schema `1.2.0` before publication.
   inside, `vosu.client`.
 - `vosu.osu.beatmap` keeps full osu! chart detail (difficulty stats, hit
   windows, convert flag, checksum, ids); the subset listed under
-  [`vosu.chart`](#vosu-chart) is the same underlying data, additionally
+  [`vosu.chart`](#vosuchart) is the same underlying data, additionally
   projected onto the common namespace.
 - `vosu.osu.play` keeps osu!-specific play detail (mods, rank strings, pp,
   hit-timing arrays, `keys.all` source material, unstable rate) beside, not
@@ -296,7 +296,7 @@ carry the same values while subscribed, at different cadences.
 | `performance.accuracy`, `.graph` | `vosu.osu.performance.accuracy`/`.graph` | Schema 1.3.0 adds independent `graph.primary` for the captured primary history; it is not inferred from `graph.series`. |
 | `resultsScreen` | `vosu.osu.result` | Distinct from `vosu.status.status == "results"`, which only marks the coarse status. `hits.katu` feeds the new `statistics.good` (1.2.0, R5). There is deliberately no common cross-game result summary until a second game plugin needs one; adding it then takes its own ADR. |
 | `folders.*`, `files.*`, `directPath.*` | removed from the API-facing surface; use [resource references](#resource-references) under `vosu.chart.resources` and `vosu.skin.tree` | ADR 0021: no "current file" lookups in the 2.0 surface. The plugin-only `vosu.osu.internal.paths.current`/`.skinFolder` (D8, R8, below) carries the same underlying names for M4a's upstream adapter to echo; API v1 itself never serves them. Unchanged in the upstream adapter. |
-| `settings.*` | `vosu.osu.settings.*` | `interfaceVisible`, `replayUIVisible`, `bassDensity` keep their [sampling-lane](#sampling-lanes) roles; `skin`'s asset-identity fields are replaced by [`vosu.osu.skin`](#skin-vosu-skin-and-vosu-osu-skin) plus the common `vosu.skin.name`, and its toggle fields (`useDefaultSkinInEditor`, `ignoreBeatmapSkins`, `tintSliderBall`, `useTaikoSkin`) move to the new `vosu.osu.settings.skin` (1.2.0, R7). |
+| `settings.*` | `vosu.osu.settings.*` | `interfaceVisible`, `replayUIVisible`, `bassDensity` keep their [sampling-lane](#sampling-lanes) roles; `skin`'s asset-identity fields are replaced by [`vosu.osu.skin`](#skin-vosuskin-and-vosuosuskin) plus the common `vosu.skin.name`, and its toggle fields (`useDefaultSkinInEditor`, `ignoreBeatmapSkins`, `tintSliderBall`, `useTaikoSkin`) move to the new `vosu.osu.settings.skin` (1.2.0, R7). |
 | `room` | `vosu.osu.room` | |
 | `tourney` | `vosu.osu.tourney` | Stable manager controls and IPC-sorted spectator source records are aggregated onto every attached stable session; no manager produces the default empty aggregate. Before a participating source sample exists, the aggregate is null with availability `pending`. Lazer multi-spectating before its lobby read is likewise `pending`; a present score-less lazer client is `missingScore`, never an API-v1 document failure. Clients preserve per-source score, accuracy, combo, statistics, raw health/judgements, independent overlay slots and precise all-hit history. Adapters restore wire names and map readiness to their pinned omission/error policy. |
 | `GET /files/skin/` metadata (`client`, `name`, `files`, `builtin`, `base`, `entries[]`, `truncated`) | `vosu.skin.name` (common `name`); `vosu.osu.skin.{builtin,base,variant,files}`; `entries`/`truncated` are now the tree index at `vosu.skin.tree`'s `url` (`GET /api/v1/trees/{id}/`, ADR 0021) rather than a duplicated inline list | |

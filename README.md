@@ -20,7 +20,7 @@ vosu reads live data from osu!stable and osu!lazer and serves it to overlays in 
 
 Download vosu from the [releases page](https://github.com/18-lab-dev/vosu/releases).
 
-On Windows, run the `-setup.exe` if the release has one. Otherwise extract the `vosu-windows` ZIP into its own folder and start `vosu.exe`. The files are unsigned, so SmartScreen may warn you.
+On Windows, run the `-setup.exe` if the release has one. Otherwise extract the `vosu-windows` ZIP into its own folder and start `vosu.exe`. They have no Windows code signature yet, so SmartScreen may warn you.
 
 On Linux, install the package:
 

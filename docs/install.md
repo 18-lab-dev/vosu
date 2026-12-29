@@ -19,7 +19,7 @@ After a game update, vosu may keep retrying while it looks for the new memory la
 
 `vosu-<version>-x86_64-pc-windows-msvc-setup.exe`, included in releases from 2.0 on, installs for your account under `%LOCALAPPDATA%\Programs\vosu` without elevation and adds a Start Menu shortcut. **Start vosu when I sign in** is optional and can be changed later under **Settings → General → Start at login**. `SHA256SUMS` in the release lists the digests of the installer and the ZIP.
 
-Windows files are unsigned, so SmartScreen may warn before the first start.
+The Windows files have no code signature yet, so SmartScreen may warn before the first start. Like all release files, they have an [OpenPGP signature](#verify-a-download).
 
 ## ZIP archive
 
