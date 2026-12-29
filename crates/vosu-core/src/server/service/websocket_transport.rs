@@ -8,7 +8,7 @@ async fn bridge_socket(
     feed: vosu_surface::routes::SurfaceFeed,
     composition: Arc<dyn OverlayComposition>,
     client_namespace: u64,
-    (query, mutation, key_grant): (Option<&str>, crate::server::auth::MutationAuthorization, Option<crate::server::api_keys::KeyGrant>),
+    (query, opaque_origin, mutation, key_grant): (Option<&str>, bool, crate::server::auth::MutationAuthorization, Option<crate::server::api_keys::KeyGrant>),
 ) {
     let vosu_surface::routes::SurfaceFeed { state: connection, receiver: mut outbound } = feed;
     let overlay = query.and_then(|query| decoded_query_value(query, "l"));
@@ -18,6 +18,7 @@ async fn bridge_socket(
                 client_namespace,
                 client_id,
                 overlay.as_deref(),
+                opaque_origin,
                 Arc::new(Arc::clone(&connection)),
             )
         })
@@ -170,7 +171,8 @@ async fn bridge_socket(
             } else {
                 text
             };
-            // All legacy sockets can read settings and adjust their own filters.
+            // All legacy sockets can read settings (one with only an opaque
+            // origin: without passwords) and adjust their own filters.
             // Same-origin sockets and authenticated local command brokers may write.
             let authorized = key_grant.as_ref().map_or(mutation.0, crate::server::api_keys::KeyGrant::allowed);
             if key_grant.is_some() && !authorized {

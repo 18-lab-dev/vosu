@@ -91,6 +91,7 @@ fn request(
             values: Arc::from([]),
         }),
         management,
+        opaque_origin: false,
     }
 }
 

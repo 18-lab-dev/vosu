@@ -87,6 +87,7 @@ fn request(context: Arc<vosu_surface::state::CapturedSelection>, path: &str) -> 
         body: Arc::from([]),
         context,
         management: None,
+        opaque_origin: false,
     }
 }
 fn dispatch(

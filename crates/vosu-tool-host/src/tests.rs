@@ -106,6 +106,7 @@ fn request(method: &str, path: &str) -> SurfaceRequest {
             values: Arc::from([]),
         }),
         management: None,
+        opaque_origin: false,
     }
 }
 

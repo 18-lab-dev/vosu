@@ -9,6 +9,9 @@ use url::Url;
 
 use vosu_net::normalize_ip;
 
+/// What a browser sends for a page without an origin of its own.
+const OPAQUE_ORIGIN: &str = "null";
+
 /// Captured once at HTTP dispatch and retained for the lifetime of a socket.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MutationAuthorization(pub bool);
@@ -17,6 +20,16 @@ impl MutationAuthorization {
     pub fn from_headers(headers: &HeaderMap) -> Self {
         Self(same_origin(headers))
     }
+}
+
+/// Whether `Origin: null` is what [`AuthorizationPolicy::authorize`] admits
+/// these headers for. Overlays opened from a file send it, and so can any
+/// website, through a sandboxed frame or a redirect.
+pub fn opaque_origin(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ORIGIN)
+        .or_else(|| headers.get(header::REFERER))
+        .is_some_and(|value| value == OPAQUE_ORIGIN)
 }
 
 fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
@@ -148,8 +161,9 @@ impl AuthorizationPolicy {
         // malformed value. Referer is considered only when Origin is absent.
         let selected = headers.origin.or(headers.referer);
         let header_ok = selected.is_none_or(|value| {
-            // Opaque/file browser origins can consume overlay data, never mutate.
-            value == "null" || self.header_allowed(value)
+            // Opaque/file browser origins can consume overlay data, never
+            // mutate or read passwords ([`opaque_origin`]).
+            value == OPAQUE_ORIGIN || self.header_allowed(value)
         });
 
         AuthorizationDecision {

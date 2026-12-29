@@ -4,6 +4,11 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 ## Unreleased — 2.0 authoring and migration
 
+- An overlay opened from a file no longer gets the values of its password
+  settings, because vosu cannot tell such a page from any other without an
+  address of its own. Add the overlay by its `http://127.0.0.1:24050/…` address,
+  or give its command socket an API key. See
+  [Access](docs/v2/http-api.md#access).
 - Linux: vosu copies the settings and overlays of tosu at its first start and
   leaves tosu's own files alone, so you can go back to tosu. Before, it moved
   them and deleted tosu's file where both had one. The copy runs once and only

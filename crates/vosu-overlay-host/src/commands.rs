@@ -23,7 +23,20 @@ pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 pub trait SettingsProvider: Send + Sync + 'static {
     fn get(&self, overlay: &str) -> Result<Value, String>;
     fn save(&self, overlay: &str, body: Value) -> Result<(), String>;
+    /// [`Self::get`] for a client whose only authority is `Origin: null`:
+    /// without passwords, and without details in the error.
+    fn get_opaque(&self, _overlay: &str) -> Result<Value, String> {
+        Err(UNAVAILABLE.into())
+    }
+    /// Another client's `update` for such a client, or nothing to send.
+    fn update_opaque(&self, _overlay: &str, _update: Value) -> Option<Value> {
+        None
+    }
 }
+
+/// The only settings error a client with `Origin: null` gets. The real one can
+/// quote the file it is about.
+pub const UNAVAILABLE: &str = "settings are not available";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Relay {
@@ -43,6 +56,9 @@ pub struct CommandClient {
     pub id: u64,
     /// Decoded value of the `l` query parameter.
     pub overlay: String,
+    /// The client's only authority is `Origin: null`, which any website can
+    /// send: it never receives a password.
+    pub opaque_origin: bool,
 }
 
 impl CommandClient {
@@ -50,7 +66,13 @@ impl CommandClient {
         Ok(Self {
             id,
             overlay: decode_uri(query.unwrap_or_default())?,
+            opaque_origin: false,
         })
+    }
+
+    pub fn with_opaque_origin(mut self, opaque_origin: bool) -> Self {
+        self.opaque_origin = opaque_origin;
+        self
     }
 }
 
@@ -132,17 +154,28 @@ impl CommandProcessor {
                 let message = if overlay != client.overlay {
                     error_value("Wrong overlay")
                 } else {
-                    match self.settings.get(&overlay) {
+                    let settings = if client.opaque_origin {
+                        self.settings.get_opaque(&overlay)
+                    } else {
+                        self.settings.get(&overlay)
+                    };
+                    match settings {
                         Ok(value) => value,
                         Err(error) => error_value(error),
                     }
                 };
                 reply(command, Some(message))
             }
-            "updateSettings" => match serde_json::from_str(payload) {
-                Ok(value) => reply(command, Some(value)),
-                Err(_) => CommandAction::NoAck,
-            },
+            "updateSettings" => {
+                let update = serde_json::from_str(payload).ok().and_then(|update| {
+                    if client.opaque_origin {
+                        self.settings.update_opaque(&overlay, update)
+                    } else {
+                        Some(update)
+                    }
+                });
+                update.map_or(CommandAction::NoAck, |update| reply(command, Some(update)))
+            }
             "saveSettings" => {
                 let Ok(value) = serde_json::from_str::<Value>(payload) else {
                     return CommandAction::NoAck;
@@ -411,11 +444,13 @@ mod tests {
         let pinned = CommandClient {
             id: 8,
             overlay: "/@vosu-profile/stream/counter".into(),
+            opaque_origin: false,
         };
         assert!(CommandProcessor::relay_frame(&pinned, event).is_none());
         let state_only = CommandClient {
             id: 9,
             overlay: String::new(),
+            opaque_origin: false,
         };
         assert!(CommandProcessor::relay_frame(&state_only, event).is_none());
     }
@@ -452,6 +487,7 @@ mod tests {
         let client = CommandClient {
             id: 7,
             overlay: overlay.into(),
+            opaque_origin: false,
         };
         (providers, processor, client)
     }
@@ -693,6 +729,7 @@ mod tests {
         let other = CommandClient {
             id: 9,
             overlay: "other".into(),
+            opaque_origin: false,
         };
         assert_eq!(CommandProcessor::relay_frame(&other, &relays[0]), None);
         let excluded = Relay {

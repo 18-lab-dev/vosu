@@ -10,6 +10,15 @@ Methods and paths are exact; anything else is `404`. Routes that vosu 2.0 remove
 
 Every request needs an allowed address and, if it sends one, an allowed `Origin` or `Referer` ([rules](../configuration.md#network-access)). Otherwise the answer is `403`. Reading JSON, files, overlay settings and state feeds needs nothing else, also without an `Origin` or with an opaque one.
 
+An opaque `Origin: null` comes from overlays opened from a file, but any website can send it too. Such a request reads the same as others, except:
+
+- `password` settings are `""`, as before the user enters one. This applies to `GET /api/counters/settings/…` and to every message on a command socket, in every profile.
+- Saved values that the overlay's schema does not declare are left out, and so is text in a schema that vosu only guessed from an old `settings.toml`.
+- If the settings cannot be read, the error is always `settings are not available`.
+- `settings.schema.toml`, `settings.json`, `settings.toml` and `settings.values.json` in overlay folders are `404`.
+
+A command socket opened with an [API key](api-keys.md) or the [native broker token](native-brokers.md) gets everything, whatever its `Origin`.
+
 Dashboard management (every `POST` below unless noted, and `GET /api/keys`) works only on the dashboard listener and needs both:
 
 - the exact dashboard origin in `Origin`, or in `Referer` when `Origin` is absent. A missing, `null`, malformed or repeated value is refused, and forwarded headers are ignored.

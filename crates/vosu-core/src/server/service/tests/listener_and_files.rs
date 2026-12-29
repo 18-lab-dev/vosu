@@ -27,7 +27,7 @@
                                     feed,
                                     Arc::new(TestOverlay::default()),
                                     namespace,
-                                    (None, Default::default(), None),
+                                    (None, false, Default::default(), None),
                                 )
                                 .await;
                             })

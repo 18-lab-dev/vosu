@@ -7,8 +7,11 @@
 //! folder opening and connection framing stay in core.
 use crate::{
     CounterError, CounterService, CounterSetting, ReloadableCounterService, SettingInput,
-    cards::escape_html, commands::CommandProcessor, presentation::OverlayPresenter,
-    qualified_counter, service::percent_decode_once,
+    cards::escape_html,
+    commands::{CommandProcessor, UNAVAILABLE},
+    presentation::OverlayPresenter,
+    qualified_counter,
+    service::percent_decode_once,
 };
 use bytes::Bytes;
 use serde_json::{Value, json};
@@ -145,7 +148,13 @@ impl OverlayRoutes {
             return self.details(raw).await;
         }
         if let Some(raw) = capture(path, SETTINGS) {
-            return self.settings(raw, &request).await;
+            let mut response = self.settings(raw, &request).await;
+            // Browsers may share a cached answer between an embedded overlay
+            // and the website around it, which may read it (CORS `*`).
+            response
+                .headers
+                .push(("cache-control".into(), "no-store".into()));
+            return response;
         }
         // Every remaining route is a dashboard mutation: core admitted it
         // with dashboard provenance and CSRF, and its witness must be here.
@@ -256,6 +265,14 @@ impl OverlayRoutes {
                 || overlay.clone(),
                 |profile| qualified_counter(&overlay, profile),
             );
+            if request.opaque_origin {
+                return match self.counters.settings_store().load_opaque(&name) {
+                    Ok((settings, values)) => {
+                        json_response(200, json!({ "settings": settings, "values": values }))
+                    }
+                    Err(_) => json_response(200, json!({ "error": UNAVAILABLE })),
+                };
+            }
             return match self.counters.get_settings(&name) {
                 Ok((settings, values)) => {
                     json_response(200, json!({ "settings": settings, "values": values }))

@@ -22,6 +22,12 @@ A feed addresses values by index into the requested pointer array. Replace the e
 
 Use the `url` from `/vosu.chart/resources/background` as an image source, or the audio reference as an audio source. The file, audio and background are [resource references](../v2/api-v1.md#resources-and-trees); the chart set and `/vosu.skin/tree` are tree references. Fetch the tree URL for its index, then fetch a listed relative member under that tree URL. No host path is needed or available from API v1. A retired reference can return 410: reread the current state and use the replacement. Do not construct a local file path from state, scrape legacy path fields or embed private data into an overlay.
 
+## Settings that are secret
+
+Give an API key or other secret the setting type `password`, never `text`. vosu then keeps it from pages without an origin of their own: an overlay that is opened from a file, or that runs in a sandboxed frame, reads `""`. Show what is missing instead of failing, and ask the user to add the overlay by its `http://127.0.0.1:24050/…` address, which gets the value.
+
+Declare every setting. Pages without an origin do not receive saved values that are missing from the schema. Never put a secret into the overlay's own files: any page that may read the overlay may read those, too.
+
 ## When the dashboard reports a removed API
 
 The notice means an overlay or unidentified client requested a removed route. It is advisory: **the overlay remains enabled**. Update the overlay or port the affected feature using the [removed-route replacement table](../v2/migration-from-1x.md#overlays-that-used-removed-apis). The dashboard names installed overlays only when it can attribute the request, never from Origin alone. The old selected-field socket and skin index have API v1 replacements; `/api/ingame` has none and its notice points to vosulay. See the [2.0 migration guide](../migration/2.0.md) for operator steps.

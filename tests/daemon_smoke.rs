@@ -42,6 +42,9 @@ mod capability_restart;
 #[path = "daemon_smoke/dashboard_off.rs"]
 mod dashboard_off;
 #[cfg(feature = "test-harness")]
+#[path = "daemon_smoke/opaque_origin.rs"]
+mod opaque_origin;
+#[cfg(feature = "test-harness")]
 #[path = "daemon_smoke/package_import.rs"]
 mod package_import;
 

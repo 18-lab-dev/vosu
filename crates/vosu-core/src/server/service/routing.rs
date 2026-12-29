@@ -485,6 +485,10 @@ impl ProductionRouteDelegate {
                     Bytes::from_static(b"Invalid broker credential")),
             }
         }
+        // A key or the broker's token vouches for the client, whatever page it is.
+        let opaque_origin = crate::server::auth::opaque_origin(request.headers())
+            && key_grant.is_none()
+            && !mutation.0;
         let mut result = websocket::upgrade_response(
             websocket_endpoint(endpoint),
             request,
@@ -496,7 +500,7 @@ impl ProductionRouteDelegate {
                     feed,
                     composition,
                     client_namespace,
-                    (query.as_deref(), mutation, key_grant),
+                    (query.as_deref(), opaque_origin, mutation, key_grant),
                 )
                 .await;
             },

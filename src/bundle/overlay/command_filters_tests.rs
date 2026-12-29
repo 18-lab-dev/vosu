@@ -29,6 +29,7 @@ fn setup(overlay: &str) -> (CommandProcessor, CommandClient) {
     let client = CommandClient {
         id: 7,
         overlay: overlay.into(),
+        opaque_origin: false,
     };
     (processor, client)
 }

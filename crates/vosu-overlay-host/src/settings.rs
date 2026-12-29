@@ -8,6 +8,8 @@ use thiserror::Error;
 
 use super::model::{CompactValues, CounterSetting, SettingInput, SettingType};
 
+pub(crate) mod opaque;
+
 /// Serializes in-process reads and writes of the files this store
 /// atomically republishes (vosu's daemon is their only writer), so a
 /// reader holding it never observes a concurrent publish; a `_locked`
@@ -313,24 +315,8 @@ impl SettingsStore {
     }
 
     pub fn counter_values(&self, name: &str) -> Result<CompactValues, SettingsError> {
-        let (settings, mut values) = self.load(name)?;
-        for setting in settings {
-            let mut value = values
-                .get(&setting.unique_id)
-                .cloned()
-                .unwrap_or(setting.value);
-            match setting.kind {
-                SettingType::Number => value = coerce_number(value),
-                SettingType::Checkbox => value = coerce_checkbox(value),
-                SettingType::Header => {
-                    values.remove(&setting.unique_id);
-                    continue;
-                }
-                _ => {}
-            }
-            values.insert(setting.unique_id, value);
-        }
-        Ok(values)
+        let (settings, values) = self.load(name)?;
+        Ok(effective_values(&settings, values))
     }
 
     /// Assumes `PROFILE_MUTATIONS` is held; only called from [`Self::save_user_values`].
@@ -648,6 +634,25 @@ pub fn normalize_settings(settings: &mut [CounterSetting]) {
             _ => setting.value.clone(),
         };
     }
+}
+
+/// Saved values, else defaults, coerced by type and without headers.
+fn effective_values(settings: &[CounterSetting], mut values: CompactValues) -> CompactValues {
+    for setting in settings {
+        let saved = values.get(&setting.unique_id);
+        let value = saved.unwrap_or(&setting.value).clone();
+        let value = match setting.kind {
+            SettingType::Number => coerce_number(value),
+            SettingType::Checkbox => coerce_checkbox(value),
+            SettingType::Header => {
+                values.remove(&setting.unique_id);
+                continue;
+            }
+            _ => value,
+        };
+        values.insert(setting.unique_id.clone(), value);
+    }
+    values
 }
 
 fn defaults_from_schema(settings: &[CounterSetting]) -> CompactValues {

@@ -117,6 +117,7 @@ mod tests {
             _: u64,
             _: u64,
             _: Option<&str>,
+            _: bool,
             _: Arc<dyn RelayControl>,
         ) -> Option<Box<dyn CommandSession>> {
             Some(Box::new(TestSession))

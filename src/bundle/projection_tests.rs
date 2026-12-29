@@ -29,6 +29,7 @@ fn command_filters_preserve_last_write_precedence_at_each_depth() {
     let client = CommandClient {
         id: 1,
         overlay: String::new(),
+        opaque_origin: false,
     };
     let source = serialize_projection_value(&serde_json::json!({
         "play": {"accuracy": 0.9, "score": 10},

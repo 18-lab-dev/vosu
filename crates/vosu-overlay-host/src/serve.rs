@@ -18,6 +18,7 @@ use vosu_surface::routes::{
 };
 
 use crate::ReloadableCounterService;
+use crate::settings::opaque::FILES as SETTINGS_FILES;
 use http::ByteRange;
 
 /// The overlay root as core pushes it: latest-only, one generation per
@@ -104,6 +105,11 @@ impl OverlayStatic {
             return not_found();
         }
         let file = match view.root.open(&child).await {
+            Ok(file)
+                if request.opaque_origin && is_settings_file(&view.root, &decoded, &file).await =>
+            {
+                return not_found();
+            }
             Ok(file) => file,
             Err(FileError::InvalidPath)
                 if !path.ends_with('/') && is_directory(&view.root, &child).await =>
@@ -201,6 +207,30 @@ fn percent_decode_once(raw: &str) -> Option<String> {
     (!decoded.contains('\0')).then_some(decoded)
 }
 
+fn is_settings_name(name: &str) -> bool {
+    SETTINGS_FILES
+        .iter()
+        .any(|settings| name.eq_ignore_ascii_case(settings))
+}
+
+/// Whether `file`, opened as `decoded`, is one of its folder's settings files,
+/// also under another spelling of the name that the filesystem accepts.
+async fn is_settings_file(root: &RootLease, decoded: &str, file: &OpenedFile) -> bool {
+    let (folder, name) = decoded.rsplit_once(['/', '\\']).unwrap_or(("", decoded));
+    if is_settings_name(name) {
+        return true;
+    }
+    for settings in SETTINGS_FILES {
+        if let Ok(child) = RelativeChild::parse(&format!("{folder}/{settings}"))
+            && let Ok(known) = root.open(&child).await
+            && known.metadata.identity == file.metadata.identity
+        {
+            return true;
+        }
+    }
+    false
+}
+
 async fn is_directory(root: &RootLease, child: &RelativeChild) -> bool {
     root.directory(child).await.is_ok()
 }
@@ -245,6 +275,20 @@ async fn respond_file(
     }
     if let Some(content_range) = content_range {
         headers.push(("content-range".into(), content_range));
+    }
+    let name = decoded.rsplit(['/', '\\']).next().unwrap_or(decoded);
+    // As for `/api/counters/settings`: these files can hold passwords.
+    if is_settings_name(name) {
+        headers.push(("cache-control".into(), "no-store".into()));
+    }
+    // Plain TOML values are also valid JavaScript assignments. Without this a
+    // website could load an old `settings.toml` as a script and read it; such
+    // a request needs no `Origin`. `.tom` is the short name Windows may give it.
+    let extension = name.trim_end_matches(['.', ' ']).rsplit('.').next();
+    if extension.is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("toml") || extension.eq_ignore_ascii_case("tom")
+    }) {
+        headers.push(("x-content-type-options".into(), "nosniff".into()));
     }
     SurfaceResponse {
         status,

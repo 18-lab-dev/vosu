@@ -20,7 +20,7 @@ use vosu_core::{
 use vosu_overlay_host::{
     ReloadableCounterService, SettingInput,
     catalog::CatalogService,
-    commands::{CommandAction, CommandClient, CommandProcessor, SettingsProvider},
+    commands::{CommandAction, CommandClient, CommandProcessor, SettingsProvider, UNAVAILABLE},
     presentation::OverlayPresenter,
 };
 use vosu_plugin_api::manifest::{HostSupport, PackageManifest, ValidationError};
@@ -231,9 +231,12 @@ impl OverlayComposition for Overlay {
         namespace: u64,
         client_id: u64,
         overlay: Option<&str>,
+        opaque_origin: bool,
         control: Arc<dyn RelayControl>,
     ) -> Option<Box<dyn CommandSession>> {
-        let client = CommandClient::from_query(client_id, overlay).ok()?;
+        let client = CommandClient::from_query(client_id, overlay)
+            .ok()?
+            .with_opaque_origin(opaque_origin);
         let (processor, relays) = {
             let workers = self.workers.lock().unwrap();
             let workers = workers.as_ref()?;
@@ -299,6 +302,18 @@ impl SettingsProvider for RuntimeCounterFacade {
             .save_user_values(overlay, &payload)
             .map(|_| ())
             .map_err(|error| error.to_string())
+    }
+
+    fn get_opaque(&self, overlay: &str) -> Result<Value, String> {
+        self.0
+            .settings_store()
+            .counter_values_opaque(overlay)
+            .map(Value::Object)
+            .map_err(|_| UNAVAILABLE.into())
+    }
+
+    fn update_opaque(&self, overlay: &str, update: Value) -> Option<Value> {
+        self.0.settings_store().update_opaque(overlay, update)
     }
 }
 
