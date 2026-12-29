@@ -443,10 +443,11 @@ async fn opaque_reads_get_no_settings_files_from_an_overlay_folder() {
         }
         assert!(bounded!(plain.text()).unwrap().contains("SECRET"));
     }
-    // Another name of the same file, as Windows' short names are.
+    // Another name of the same file, as Windows' short names are. It must not be
+    // one that Windows itself gives to a file here.
     let folder = daemon.overlays.join("vault");
-    fs::hard_link(folder.join("settings.toml"), folder.join("SETTIN~1.TOM")).unwrap();
-    let path = "/vault/SETTIN~1.TOM";
+    fs::hard_link(folder.join("settings.toml"), folder.join("LINKED~1.TOM")).unwrap();
+    let path = "/vault/LINKED~1.TOM";
     assert_eq!(daemon.get(path, NULL).await.status(), 404);
     let plain = daemon.get(path, None).await;
     assert_eq!(plain.headers()["x-content-type-options"], "nosniff");
@@ -454,6 +455,75 @@ async fn opaque_reads_get_no_settings_files_from_an_overlay_folder() {
     fs::write(folder.join("data.json"), "{}").unwrap();
     for path in ["/vault/", "/vault/data.json"] {
         assert_eq!(daemon.get(path, NULL).await.status(), 200, "{path}");
+    }
+}
+
+/// The short name Windows gave to `path`, if the drive has short names.
+#[cfg(windows)]
+fn short_name(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let wide = path.as_os_str().encode_wide().chain(Some(0));
+    let wide = wide.collect::<Vec<_>>();
+    let mut short = [0_u16; 1024];
+    // SAFETY: `wide` ends with NUL, and the length is that of `short`.
+    let length =
+        unsafe { GetShortPathNameW(wide.as_ptr(), short.as_mut_ptr(), short.len() as u32) };
+    let short = String::from_utf16(&short[..length as usize]).ok()?;
+    let name = short.rsplit('\\').next()?.to_owned();
+    (!name.is_empty() && !name.eq_ignore_ascii_case(path.file_name()?.to_str()?)).then_some(name)
+}
+
+/// Windows can open one file under many names. The real daemon opens the files
+/// here, so this shows on each system which names lead to one.
+#[tokio::test]
+async fn settings_files_stay_protected_under_every_name_the_filesystem_accepts() {
+    let daemon = Daemon::start().await;
+    let host = format!("Host: 127.0.0.1:{}\r\n", daemon.port);
+    for file in [
+        "settings.json",
+        "settings.toml",
+        "settings.values.json",
+        "settings.schema.toml",
+    ] {
+        let suffixes = [
+            "",
+            "::$DATA",
+            ":x",
+            ":$DATA",
+            "::$data",
+            "%3A%3A$DATA",
+            ".",
+            "%20",
+            "%20.",
+            "..",
+            "%2f",
+            "%2f.",
+            "%5c",
+            "%5c.",
+        ];
+        let mut names = suffixes.map(|suffix| format!("{file}{suffix}")).to_vec();
+        names.extend([
+            file.to_uppercase(),
+            format!(".%5c{file}"),
+            format!("%2f{file}"),
+        ]);
+        #[cfg(windows)]
+        match short_name(&daemon.overlays.join("vault").join(file)) {
+            Some(short) => names.push(short),
+            None => eprintln!("{file}: this drive has no 8.3 names, so none was tested"),
+        }
+        for name in names {
+            let line = format!("GET /vault/{name} HTTP/1.1\r\n{host}");
+            let opaque = format!("{line}Origin: null\r\n");
+            let (status, answer) = daemon.raw(daemon.port, &opaque).await;
+            assert_eq!(status, 404, "{name}: {answer}");
+            let (_, answer) = daemon.raw(daemon.port, &line).await;
+            let served = answer.contains("SECRET");
+            let nosniff = answer.contains("x-content-type-options: nosniff");
+            assert!(!served || nosniff, "{name}: {answer}");
+            assert!(served || name != file, "{name} is not served at all");
+        }
     }
 }
 
