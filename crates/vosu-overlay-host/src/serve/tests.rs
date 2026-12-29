@@ -103,7 +103,7 @@ pub(crate) fn request(method: &str, target: &str, headers: &[(&str, &str)]) -> S
             values: Arc::from([]),
         }),
         management: None,
-        opaque_origin: false,
+        untrusted: false,
     }
 }
 

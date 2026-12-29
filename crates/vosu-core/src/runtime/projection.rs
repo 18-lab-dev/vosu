@@ -48,4 +48,8 @@ impl RequestAuthorizer for ReloadableAuthorizer {
     ) -> AuthorizationDecision {
         self.policy.load().authorize(peer, headers)
     }
+
+    fn host_known(&self, host: &url::Host<String>) -> bool {
+        self.policy.load().host_known(host)
+    }
 }

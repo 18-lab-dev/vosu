@@ -199,6 +199,9 @@ mod tests {
                 header_ok: true,
             }
         }
+        fn host_known(&self, _: &url::Host<String>) -> bool {
+            true
+        }
     }
 
     include!("service/tests/providers_and_transport.rs");

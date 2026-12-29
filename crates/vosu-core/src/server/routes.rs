@@ -35,6 +35,8 @@ mod responses;
 use responses::*;
 mod service_workers;
 
+pub(super) mod untrusted;
+
 pub const MAX_POST_BODY: usize = 1024 * 1024;
 /// A serialized origin is a scheme, a host name of at most 253 bytes and a port.
 pub const MAX_ORIGIN_BYTES: usize = 1024;
@@ -197,11 +199,16 @@ pub trait RequestAuthorizer: Send + Sync {
         None
     }
     fn authorize(&self, peer: IpAddr, headers: RequestHeaders<'_>) -> AuthorizationDecision;
+    /// [`AuthorizationPolicy::host_known`].
+    fn host_known(&self, host: &url::Host<String>) -> bool;
 }
 
 impl RequestAuthorizer for AuthorizationPolicy {
     fn authorize(&self, peer: IpAddr, headers: RequestHeaders<'_>) -> AuthorizationDecision {
         AuthorizationPolicy::authorize(self, peer, headers)
+    }
+    fn host_known(&self, host: &url::Host<String>) -> bool {
+        AuthorizationPolicy::host_known(self, host)
     }
 }
 
@@ -521,6 +528,8 @@ async fn dispatch_inner(
             None => not_found_for(&request),
         });
     }
+    let untrusted = untrusted::classify(providers.authorization.as_ref(), dashboard, &request);
+    request.extensions_mut().insert(untrusted);
     if let Some(context) = context {
         context.attach_extensions(&mut request);
     }

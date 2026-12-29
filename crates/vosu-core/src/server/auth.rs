@@ -5,7 +5,7 @@
 
 use axum::http::{HeaderMap, header};
 use std::net::{IpAddr, Ipv4Addr};
-use url::Url;
+use url::{Host, Url};
 
 use vosu_net::normalize_ip;
 
@@ -30,6 +30,22 @@ pub fn opaque_origin(headers: &HeaderMap) -> bool {
         .get(header::ORIGIN)
         .or_else(|| headers.get(header::REFERER))
         .is_some_and(|value| value == OPAQUE_ORIGIN)
+}
+
+/// The host that a `Host` header or the authority of a request target names,
+/// without port and final dot. `None` for anything else than `host[:port]`.
+pub fn parse_host(authority: &str) -> Option<Host<String>> {
+    // As in `same_origin`: do not trust the URL parser to repair these.
+    if authority
+        .bytes()
+        .any(|b| b.is_ascii_whitespace() || b"/\\@?#".contains(&b))
+    {
+        return None;
+    }
+    match Url::parse(&format!("http://{authority}")).ok()?.host()? {
+        Host::Domain(name) => Some(Host::Domain(name.strip_suffix('.').unwrap_or(name).into())),
+        address => Some(address.to_owned()),
+    }
 }
 
 fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
@@ -162,7 +178,7 @@ impl AuthorizationPolicy {
         let selected = headers.origin.or(headers.referer);
         let header_ok = selected.is_none_or(|value| {
             // Opaque/file browser origins can consume overlay data, never
-            // mutate or read passwords ([`opaque_origin`]).
+            // mutate or read passwords (`routes::untrusted`).
             value == OPAQUE_ORIGIN || self.header_allowed(value)
         });
 
@@ -207,6 +223,17 @@ impl AuthorizationPolicy {
                 .host_str()
                 .is_some_and(|hostname| self.hostname_allowed(hostname)),
             Err(_) => self.raw_header_allowed(value),
+        }
+    }
+
+    /// Whether a page that a browser loaded from `host` can only be vosu's own.
+    /// A website can let its own name lead to this computer, and then the
+    /// browser takes vosu's answers for the website's. It cannot do that with
+    /// an address, with `localhost`, or with a name the user listed.
+    pub fn host_known(&self, host: &Host<String>) -> bool {
+        match host {
+            Host::Ipv4(_) | Host::Ipv6(_) => true,
+            Host::Domain(name) => name == "localhost" || self.hostname_allowed(name),
         }
     }
 

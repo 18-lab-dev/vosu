@@ -265,8 +265,8 @@ impl OverlayRoutes {
                 || overlay.clone(),
                 |profile| qualified_counter(&overlay, profile),
             );
-            if request.opaque_origin {
-                return match self.counters.settings_store().load_opaque(&name) {
+            if request.untrusted {
+                return match self.counters.settings_store().load_untrusted(&name) {
                     Ok((settings, values)) => {
                         json_response(200, json!({ "settings": settings, "values": values }))
                     }

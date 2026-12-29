@@ -254,7 +254,7 @@ pub(super) fn surface_request(
         body: Arc::from([]),
         context,
         management: None,
-        opaque_origin: crate::server::auth::opaque_origin(request.headers()),
+        untrusted: crate::server::routes::untrusted::Untrusted::of(request),
     };
     request.valid_metadata().then_some(request)
 }

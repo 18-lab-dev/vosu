@@ -230,6 +230,9 @@ impl RequestAuthorizer for OriginAuthorizer {
         }
         decision
     }
+    fn host_known(&self, host: &url::Host<String>) -> bool {
+        self.inner.host_known(host)
+    }
     fn origins(&self) -> Option<(&Origins, bool)> {
         Some((&self.origins, self.dashboard))
     }

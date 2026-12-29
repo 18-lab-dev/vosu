@@ -45,7 +45,7 @@ pub trait OverlayComposition: Send + Sync {
     /// The overlay folder a socket's decoded `l=` query names, if any.
     fn query_overlay(&self, query: &str) -> Option<String>;
     /// One legacy command connection: `client_id` is already namespaced by
-    /// endpoint, `overlay` the decoded `l=` query, `opaque_origin` as in
+    /// endpoint, `overlay` the decoded `l=` query, `untrusted` as in
     /// `SurfaceRequest`, and `control` receives
     /// relayed replies and filters until the session drops. `None` refuses
     /// the connection.
@@ -54,7 +54,7 @@ pub trait OverlayComposition: Send + Sync {
         namespace: u64,
         client_id: u64,
         overlay: Option<&str>,
-        opaque_origin: bool,
+        untrusted: bool,
         control: Arc<dyn RelayControl>,
     ) -> Option<Box<dyn CommandSession>>;
     /// Stops command processing and relays, retires the root lease and

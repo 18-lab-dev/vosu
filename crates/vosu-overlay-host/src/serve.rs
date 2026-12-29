@@ -18,7 +18,7 @@ use vosu_surface::routes::{
 };
 
 use crate::ReloadableCounterService;
-use crate::settings::opaque::FILES as SETTINGS_FILES;
+use crate::settings::untrusted::FILES as SETTINGS_FILES;
 use http::ByteRange;
 
 /// The overlay root as core pushes it: latest-only, one generation per
@@ -106,7 +106,7 @@ impl OverlayStatic {
         }
         let file = match view.root.open(&child).await {
             Ok(file)
-                if request.opaque_origin && is_settings_file(&view.root, &decoded, &file).await =>
+                if request.untrusted && is_settings_file(&view.root, &decoded, &file).await =>
             {
                 return not_found();
             }

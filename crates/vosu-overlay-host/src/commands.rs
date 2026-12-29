@@ -23,18 +23,18 @@ pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 pub trait SettingsProvider: Send + Sync + 'static {
     fn get(&self, overlay: &str) -> Result<Value, String>;
     fn save(&self, overlay: &str, body: Value) -> Result<(), String>;
-    /// [`Self::get`] for a client whose only authority is `Origin: null`:
+    /// [`Self::get`] for a client that any website could be:
     /// without passwords, and without details in the error.
-    fn get_opaque(&self, _overlay: &str) -> Result<Value, String> {
+    fn get_untrusted(&self, _overlay: &str) -> Result<Value, String> {
         Err(UNAVAILABLE.into())
     }
     /// Another client's `update` for such a client, or nothing to send.
-    fn update_opaque(&self, _overlay: &str, _update: Value) -> Option<Value> {
+    fn update_untrusted(&self, _overlay: &str, _update: Value) -> Option<Value> {
         None
     }
 }
 
-/// The only settings error a client with `Origin: null` gets. The real one can
+/// The only settings error an untrusted client gets. The real one can
 /// quote the file it is about.
 pub const UNAVAILABLE: &str = "settings are not available";
 
@@ -56,9 +56,9 @@ pub struct CommandClient {
     pub id: u64,
     /// Decoded value of the `l` query parameter.
     pub overlay: String,
-    /// The client's only authority is `Origin: null`, which any website can
-    /// send: it never receives a password.
-    pub opaque_origin: bool,
+    /// Any website could have opened this socket, as in `SurfaceRequest`: it
+    /// never receives a password.
+    pub untrusted: bool,
 }
 
 impl CommandClient {
@@ -66,12 +66,12 @@ impl CommandClient {
         Ok(Self {
             id,
             overlay: decode_uri(query.unwrap_or_default())?,
-            opaque_origin: false,
+            untrusted: false,
         })
     }
 
-    pub fn with_opaque_origin(mut self, opaque_origin: bool) -> Self {
-        self.opaque_origin = opaque_origin;
+    pub fn with_untrusted(mut self, untrusted: bool) -> Self {
+        self.untrusted = untrusted;
         self
     }
 }
@@ -154,8 +154,8 @@ impl CommandProcessor {
                 let message = if overlay != client.overlay {
                     error_value("Wrong overlay")
                 } else {
-                    let settings = if client.opaque_origin {
-                        self.settings.get_opaque(&overlay)
+                    let settings = if client.untrusted {
+                        self.settings.get_untrusted(&overlay)
                     } else {
                         self.settings.get(&overlay)
                     };
@@ -168,8 +168,8 @@ impl CommandProcessor {
             }
             "updateSettings" => {
                 let update = serde_json::from_str(payload).ok().and_then(|update| {
-                    if client.opaque_origin {
-                        self.settings.update_opaque(&overlay, update)
+                    if client.untrusted {
+                        self.settings.update_untrusted(&overlay, update)
                     } else {
                         Some(update)
                     }
@@ -444,13 +444,13 @@ mod tests {
         let pinned = CommandClient {
             id: 8,
             overlay: "/@vosu-profile/stream/counter".into(),
-            opaque_origin: false,
+            untrusted: false,
         };
         assert!(CommandProcessor::relay_frame(&pinned, event).is_none());
         let state_only = CommandClient {
             id: 9,
             overlay: String::new(),
-            opaque_origin: false,
+            untrusted: false,
         };
         assert!(CommandProcessor::relay_frame(&state_only, event).is_none());
     }
@@ -487,7 +487,7 @@ mod tests {
         let client = CommandClient {
             id: 7,
             overlay: overlay.into(),
-            opaque_origin: false,
+            untrusted: false,
         };
         (providers, processor, client)
     }
@@ -729,7 +729,7 @@ mod tests {
         let other = CommandClient {
             id: 9,
             overlay: "other".into(),
-            opaque_origin: false,
+            untrusted: false,
         };
         assert_eq!(CommandProcessor::relay_frame(&other, &relays[0]), None);
         let excluded = Relay {

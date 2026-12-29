@@ -41,9 +41,10 @@ pub struct SurfaceRequest {
     pub body: Arc<[u8]>,
     pub context: Arc<crate::state::CapturedSelection>,
     pub management: Option<crate::management::ManagementProvenance>,
-    /// The request's only authority is `Origin: null`. Overlays opened from a
-    /// file send it, and so can any website: answer it, but without secrets.
-    pub opaque_origin: bool,
+    /// Any website could have caused this request: its origin is `null`, or it
+    /// asks for vosu under an unknown name. Answer it, but without secrets.
+    /// Always set on state and calculation routes, which have none.
+    pub untrusted: bool,
 }
 impl SurfaceRequest {
     pub fn valid_metadata(&self) -> bool {

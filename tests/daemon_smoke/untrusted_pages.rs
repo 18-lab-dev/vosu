@@ -1,6 +1,7 @@
-//! Any website can send `Origin: null` from a sandboxed frame. Overlays opened
-//! from a file send it too, so they are answered, but without the values of
-//! `password` settings. Every seeded secret starts with `SECRET`.
+//! Any website can send `Origin: null` from a sandboxed frame, or let its own
+//! name lead to this computer. Overlays opened from a file or under an unlisted
+//! LAN name look the same, so all of these are answered, but without the values
+//! of `password` settings. Every seeded secret starts with `SECRET`.
 use super::*;
 use serde_json::{Value, json};
 
@@ -74,6 +75,8 @@ impl Daemon {
             "DASHBOARD_PORT = 0",
             &format!("DASHBOARD_PORT = {dashboard_port}"),
         );
+        let text = text.replace("localhost,absolute", "localhost,absolute,stream-pc.lan");
+        assert!(text.contains("stream-pc.lan"));
         write(config.join("vosu.toml"), &text);
 
         let overlays = data.join("static");
@@ -185,6 +188,33 @@ impl Daemon {
         // A website that embeds an overlay may share the browser's cache with it.
         assert_eq!(response.headers()["cache-control"], "no-store");
         bounded!(response.json()).unwrap()
+    }
+
+    /// One raw request, so that `Host` and the request target are exactly these.
+    async fn raw(&self, port: u16, head: &str) -> (u16, String) {
+        let mut stream = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        stream
+            .write_all(format!("{head}Connection: close\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut answer = Vec::new();
+        bounded!(stream.read_to_end(&mut answer)).unwrap();
+        let answer = String::from_utf8(answer).unwrap();
+        let status = answer.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, answer)
+    }
+
+    /// `GET /api/counters/settings/vault` with these header lines. Whether the
+    /// saved password is in the answer.
+    async fn reads_password(&self, headers: &str) -> bool {
+        const PATH: &str = "/api/counters/settings/vault";
+        let head = format!("GET {PATH} HTTP/1.1\r\n{headers}");
+        let (status, answer) = self.raw(self.port, &head).await;
+        assert_eq!(status, 200, "{headers}: {answer}");
+        assert!(answer.contains("blue"), "{headers}: {answer}");
+        answer.contains("SECRET")
     }
 
     async fn socket(&self, overlay: &str, origin: Option<&str>, authorization: &str) -> Socket {
@@ -440,4 +470,206 @@ async fn overlays_native_clients_and_keys_still_get_password_values() {
         assert_eq!(read["apiKey"], "SECRET-saved", "{origin:?} {read}");
         assert_eq!(read["color"], "blue");
     }
+}
+
+/// With DNS rebinding a website's own name leads to this computer. The browser
+/// then sends no `Origin` with reads, and `Origin` and `Host` agree on writes.
+#[tokio::test]
+async fn an_unknown_host_name_reads_no_password_values() {
+    let daemon = Daemon::start().await;
+    let port = daemon.port;
+    for host in [
+        format!("evil.example:{port}"),
+        "evil.example".to_owned(),
+        format!("EVIL.example.:{port}"),
+        format!("127.0.0.1.evil.example:{port}"),
+        format!("localhost.evil.example:{port}"),
+        format!("evil.example@127.0.0.1:{port}"),
+        String::new(),
+    ] {
+        let read = daemon.reads_password(&format!("Host: {host}\r\n")).await;
+        assert!(!read, "Host: {host}");
+    }
+    for headers in [
+        // Which of two names counts is anybody's guess.
+        format!("Host: 127.0.0.1:{port}\r\nHost: evil.example:{port}\r\n"),
+        format!("Host: evil.example:{port}\r\nHost: 127.0.0.1:{port}\r\n"),
+        format!("Host: evil.example:{port}\r\nX-Forwarded-Host: 127.0.0.1:{port}\r\n"),
+        format!("Host: evil.example:{port}\r\nForwarded: host=127.0.0.1\r\n"),
+    ] {
+        assert!(!daemon.reads_password(&headers).await, "{headers}");
+    }
+    let host = format!("Host: 127.0.0.1:{port}\r\n");
+    let target = format!("http://evil.example:{port}/api/counters/settings/vault");
+    let (status, answer) = daemon
+        .raw(port, &format!("GET {target} HTTP/1.1\r\n{host}"))
+        .await;
+    assert_eq!(status, 200);
+    assert!(!answer.contains("SECRET"), "{answer}");
+    let (status, _) = daemon
+        .raw(
+            port,
+            &format!("GET /vault/settings.toml HTTP/1.1\r\nHost: evil.example:{port}\r\n"),
+        )
+        .await;
+    assert_eq!(status, 404);
+    // Overlays and game data still work under a name nobody listed.
+    for (path, expected) in [
+        ("/vault/", 200),
+        ("/json/v2", 500),
+        ("/api/v1/sessions", 200),
+    ] {
+        let (status, _) = daemon
+            .raw(
+                port,
+                &format!("GET {path} HTTP/1.1\r\nHost: evil.example:{port}\r\n"),
+            )
+            .await;
+        assert_eq!(status, expected, "{path}");
+    }
+
+    let log = || fs::read_to_string(daemon.root.path().join("daemon.log")).unwrap();
+    let warnings = |name: &str| {
+        log()
+            .lines()
+            .filter(|line| line.contains(&format!("\"{name}\"")) && line.contains("ALLOWED_IPS"))
+            .count()
+    };
+    assert_eq!(warnings("evil.example"), 1, "{}", log());
+    for index in 0..40 {
+        daemon
+            .reads_password(&format!("Host: name-{index}.example\r\n"))
+            .await;
+    }
+    let named = log()
+        .lines()
+        .filter(|line| line.contains("ALLOWED_IPS"))
+        .count();
+    assert!(named <= 17, "{named} warnings");
+}
+
+#[tokio::test]
+async fn an_unknown_host_name_writes_nothing_and_reaches_no_dashboard() {
+    let daemon = Daemon::start().await;
+    let (port, dashboard) = (daemon.port, daemon.dashboard_port);
+    let body = r#"[{"uniqueID":"color","value":"stolen"}]"#;
+    let length = body.len();
+    let refused = [401, 403, 404];
+    // The page's own origin, the one a `no-referrer` page may send, and none.
+    for origin in [
+        format!("Origin: http://evil.example:{port}\r\n"),
+        format!("Referer: http://evil.example:{port}/\r\n"),
+        "Origin: null\r\n".to_owned(),
+        String::new(),
+    ] {
+        let headers = format!("Host: evil.example:{port}\r\n{origin}");
+        for (method, path) in [
+            ("POST", "/api/counters/settings/vault"),
+            ("POST", "/api/counters/profiles"),
+            ("POST", "/api/settingsSave"),
+            ("POST", "/api/generateReport"),
+            ("GET", "/api/keys"),
+            ("POST", "/api/v1/actions/vosu.osu.anything"),
+            ("GET", "/api/v1/jobs/anything"),
+            ("DELETE", "/api/v1/jobs/anything"),
+        ] {
+            for credential in ["", "Authorization: Bearer 0123\r\n"] {
+                let head = format!(
+                    "{method} {path} HTTP/1.1\r\n{headers}{credential}Content-Length: {length}\r\nX-Vosu-CSRF: 0\r\n"
+                );
+                let head = format!("{head}Connection: close\r\n\r\n{body}");
+                let mut stream = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                    .await
+                    .unwrap();
+                stream.write_all(head.as_bytes()).await.unwrap();
+                let mut answer = Vec::new();
+                bounded!(stream.read_to_end(&mut answer)).unwrap();
+                let answer = String::from_utf8_lossy(&answer);
+                let status: u16 = answer.split(' ').nth(1).unwrap().parse().unwrap();
+                assert!(
+                    refused.contains(&status),
+                    "{headers}{method} {path}: {answer}"
+                );
+            }
+        }
+        // A command socket that opens at all must not save.
+        let upgrade = "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+        let mut stream = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        let head = format!(
+            "GET /websocket/commands?l=vault HTTP/1.1\r\n{headers}Connection: Upgrade\r\n{upgrade}\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream
+            .write_all(&masked_frame(
+                1,
+                format!("saveSettings:vault:{body}").as_bytes(),
+            ))
+            .await
+            .unwrap();
+        let mut answer = [0; 12];
+        bounded!(stream.read_exact(&mut answer)).unwrap();
+        let expected = if origin.contains("evil") {
+            "403"
+        } else {
+            "101"
+        };
+        assert_eq!(&answer[9..], expected.as_bytes(), "{origin}");
+        // Nothing of the dashboard answers, its page with the token least of all.
+        for path in [
+            "/",
+            "/settings",
+            "/api/settings",
+            "/api/counters/settings/vault",
+            "/api/dashboard",
+        ] {
+            for host in ["evil.example", "localhost.evil.example", "localhost."] {
+                let origin = origin.replace(&port.to_string(), &dashboard.to_string());
+                let (status, answer) = daemon
+                    .raw(
+                        dashboard,
+                        &format!("GET {path} HTTP/1.1\r\nHost: {host}:{dashboard}\r\n{origin}"),
+                    )
+                    .await;
+                assert_eq!(status, 403, "{host} {path}: {answer}");
+                assert!(!answer.contains("csrf"));
+            }
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(
+        daemon.settings("vault", None).await["values"]["color"],
+        "blue"
+    );
+}
+
+#[tokio::test]
+async fn addresses_localhost_and_listed_names_still_read_password_values() {
+    let daemon = Daemon::start().await;
+    let port = daemon.port;
+    for host in [
+        format!("127.0.0.1:{port}"),
+        "127.0.0.1".to_owned(),
+        format!("LocalHost:{port}"),
+        format!("localhost.:{port}"),
+        format!("[::1]:{port}"),
+        "[::1]".to_owned(),
+        format!("192.0.2.7:{port}"),
+        format!("stream-pc.lan:{port}"),
+        format!("Stream-PC.lan.:{port}"),
+    ] {
+        let read = daemon.reads_password(&format!("Host: {host}\r\n")).await;
+        assert!(read, "Host: {host}");
+    }
+    // Forwarded names are not looked at, in either direction.
+    let headers = format!("Host: 127.0.0.1:{port}\r\nX-Forwarded-Host: evil.example\r\n");
+    assert!(daemon.reads_password(&headers).await);
+    // No browser leaves `Host` out; old native clients may.
+    let path = "/api/counters/settings/vault";
+    let (status, answer) = daemon.raw(port, &format!("GET {path} HTTP/1.0\r\n")).await;
+    assert_eq!(status, 200);
+    assert!(answer.contains("SECRET-saved"), "{answer}");
+    let log = fs::read_to_string(daemon.root.path().join("daemon.log")).unwrap();
+    assert!(!log.contains("ALLOWED_IPS"), "{log}");
 }

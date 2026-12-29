@@ -24,9 +24,9 @@ Use the `url` from `/vosu.chart/resources/background` as an image source, or the
 
 ## Settings that are secret
 
-Give an API key or other secret the setting type `password`, never `text`. vosu then keeps it from pages without an origin of their own: an overlay that is opened from a file, or that runs in a sandboxed frame, reads `""`. Show what is missing instead of failing, and ask the user to add the overlay by its `http://127.0.0.1:24050/…` address, which gets the value.
+Give an API key or other secret the setting type `password`, never `text`. vosu then keeps it from pages without an origin of their own: an overlay that is opened from a file, that runs in a sandboxed frame, or whose address uses a [name vosu does not know](../configuration.md#network-access), reads `""`. Show what is missing instead of failing, and ask the user to add the overlay by its `http://127.0.0.1:24050/…` address, which gets the value.
 
-Declare every setting. Pages without an origin do not receive saved values that are missing from the schema. Never put a secret into the overlay's own files: any page that may read the overlay may read those, too.
+Declare every setting. These pages do not receive saved values that are missing from the schema. Never put a secret into the overlay's own files: any page that may read the overlay may read those, too.
 
 ## When the dashboard reports a removed API
 

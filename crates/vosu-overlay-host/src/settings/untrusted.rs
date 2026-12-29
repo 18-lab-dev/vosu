@@ -1,10 +1,11 @@
-//! What a request may see whose only authority is `Origin: null`
-//! ([`vosu_surface::routes::SurfaceRequest::opaque_origin`]).
+//! What a request may see that any website could have caused
+//! ([`vosu_surface::routes::SurfaceRequest::untrusted`]).
 //!
-//! Overlays opened from a file send that origin, but so does a sandboxed frame
-//! on any website. Both get every value except those of `password` settings,
-//! which read as `""`: what an overlay sees before the user enters one. A value
-//! whose type nobody declared may be a password too, so it is left out.
+//! Overlays opened from a file or under a name vosu does not know cannot be told
+//! from such a website. They get every value except those of `password`
+//! settings, which read as `""`: what an overlay sees before the user enters
+//! one. A value whose type nobody declared may be a password too, so it is left
+//! out.
 
 use super::*;
 
@@ -92,7 +93,7 @@ fn blank_password(setting: &CounterSetting) -> Option<Value> {
 
 impl SettingsStore {
     /// [`Self::load`] for such a request.
-    pub fn load_opaque(
+    pub fn load_untrusted(
         &self,
         name: &str,
     ) -> Result<(Vec<CounterSetting>, CompactValues), SettingsError> {
@@ -118,7 +119,7 @@ impl SettingsStore {
     }
 
     /// [`Self::counter_values`] for such a request.
-    pub fn counter_values_opaque(&self, name: &str) -> Result<CompactValues, SettingsError> {
+    pub fn counter_values_untrusted(&self, name: &str) -> Result<CompactValues, SettingsError> {
         let (settings, values, inferred_from) = self.load_with_origin(name)?;
         let types = Types {
             settings: &settings,
@@ -130,7 +131,7 @@ impl SettingsStore {
     /// A change as another client sent it, for such a request: a list of
     /// `{uniqueID, value}` or a map of values. `None` for any other shape and
     /// for settings that cannot be read.
-    pub fn update_opaque(&self, name: &str, update: Value) -> Option<Value> {
+    pub fn update_untrusted(&self, name: &str, update: Value) -> Option<Value> {
         let (settings, _, inferred_from) = self.load_with_origin(name).ok()?;
         let types = Types {
             settings: &settings,
@@ -216,10 +217,10 @@ mod tests {
             "key": "", "k-e-y": "", "twice": "", "commands": [], "plain": [{"name": "a"}], "size": 3,
         });
         assert_eq!(
-            json!(store.counter_values_opaque("vault").unwrap()),
+            json!(store.counter_values_untrusted("vault").unwrap()),
             expected
         );
-        let (settings, values) = store.load_opaque("vault").unwrap();
+        let (settings, values) = store.load_untrusted("vault").unwrap();
         assert_eq!(json!(values), json!({"key": "", "k-e-y": ""}));
         assert!(!json!(settings).to_string().contains("SECRET"));
         assert_eq!(settings[5].value, json!(3));
@@ -233,7 +234,7 @@ mod tests {
             {"uniqueID": "key", "type": "password"},
             {"uniqueID": "color", "type": "text"},
         ]));
-        let update = |value| store.update_opaque("vault", value);
+        let update = |value| store.update_untrusted("vault", value);
         assert_eq!(
             update(json!([
                 {"uniqueID": "key", "value": "SECRET", "default": "SECRET"},
@@ -254,7 +255,7 @@ mod tests {
             Some(json!({"key": "", "color": "red"}))
         );
         assert_eq!(update(json!("SECRET")), None);
-        assert_eq!(store.update_opaque("missing", json!([])), None);
+        assert_eq!(store.update_untrusted("missing", json!([])), None);
     }
 
     #[test]
@@ -265,7 +266,7 @@ mod tests {
         fs::write(folder.join("settings.toml"), "key = \"SECRET\"\nsize = 3\n").unwrap();
         let store = SettingsStore::new(root.path().join("static"), root.path().join("settings"));
         assert_eq!(
-            json!(store.counter_values_opaque("vault").unwrap()),
+            json!(store.counter_values_untrusted("vault").unwrap()),
             json!({"size": 3})
         );
         let mut settings = store.load("vault").unwrap().0;
@@ -274,7 +275,7 @@ mod tests {
         }
         store.save_developer_settings("vault", settings).unwrap();
         assert_eq!(
-            json!(store.counter_values_opaque("vault").unwrap()),
+            json!(store.counter_values_untrusted("vault").unwrap()),
             json!({"key": "SECRET", "size": 3})
         );
     }

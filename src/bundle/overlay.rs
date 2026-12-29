@@ -231,12 +231,12 @@ impl OverlayComposition for Overlay {
         namespace: u64,
         client_id: u64,
         overlay: Option<&str>,
-        opaque_origin: bool,
+        untrusted: bool,
         control: Arc<dyn RelayControl>,
     ) -> Option<Box<dyn CommandSession>> {
         let client = CommandClient::from_query(client_id, overlay)
             .ok()?
-            .with_opaque_origin(opaque_origin);
+            .with_untrusted(untrusted);
         let (processor, relays) = {
             let workers = self.workers.lock().unwrap();
             let workers = workers.as_ref()?;
@@ -304,16 +304,16 @@ impl SettingsProvider for RuntimeCounterFacade {
             .map_err(|error| error.to_string())
     }
 
-    fn get_opaque(&self, overlay: &str) -> Result<Value, String> {
+    fn get_untrusted(&self, overlay: &str) -> Result<Value, String> {
         self.0
             .settings_store()
-            .counter_values_opaque(overlay)
+            .counter_values_untrusted(overlay)
             .map(Value::Object)
             .map_err(|_| UNAVAILABLE.into())
     }
 
-    fn update_opaque(&self, overlay: &str, update: Value) -> Option<Value> {
-        self.0.settings_store().update_opaque(overlay, update)
+    fn update_untrusted(&self, overlay: &str, update: Value) -> Option<Value> {
+        self.0.settings_store().update_untrusted(overlay, update)
     }
 }
 

@@ -468,6 +468,7 @@ impl ProductionRouteDelegate {
             .unwrap_or_default();
         let key_grant = request.extensions().get::<crate::server::api_keys::KeyGrant>().cloned();
         let key_protocol = request.extensions().get::<crate::server::routes::KeyProtocol>().is_some();
+        let mut broker_client = false;
         if key_grant.is_none() && endpoint == Endpoint::WsCommands
             && request.headers().get(header::UPGRADE)
                 .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
@@ -480,15 +481,18 @@ impl ProductionRouteDelegate {
             let peer = request.extensions().get::<ConnectInfo<PeerAddress>>()
                 .map(|peer| peer.0.0.ip());
             match broker.authorize(request.headers(), peer) {
-                Ok(valid) => mutation.0 |= valid,
+                Ok(valid) => {
+                    broker_client = valid;
+                    mutation.0 |= valid;
+                }
                 Err(()) => return response(StatusCode::UNAUTHORIZED, "text/plain; charset=utf-8",
                     Bytes::from_static(b"Invalid broker credential")),
             }
         }
         // A key or the broker's token vouches for the client, whatever page it is.
-        let opaque_origin = crate::server::auth::opaque_origin(request.headers())
+        let untrusted = crate::server::routes::untrusted::Untrusted::of(&request)
             && key_grant.is_none()
-            && !mutation.0;
+            && !broker_client;
         let mut result = websocket::upgrade_response(
             websocket_endpoint(endpoint),
             request,
@@ -500,7 +504,7 @@ impl ProductionRouteDelegate {
                     feed,
                     composition,
                     client_namespace,
-                    (query.as_deref(), opaque_origin, mutation, key_grant),
+                    (query.as_deref(), untrusted, mutation, key_grant),
                 )
                 .await;
             },
