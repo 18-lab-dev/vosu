@@ -123,7 +123,7 @@ What to know before you write more:
 
 ## Settings
 
-Optional `settings.json` reuses the [overlay settings format](../../README.md#overlay-settings-profiles), including defaults and the dashboard editor; tools do not use profiles. `await vosu.settings()` returns the effective values with defaults applied. It is a public read that overlays can make too, so `password` settings are never included: a page cannot read a secret. A credential belongs in the settings of the backend or plugin that uses it. Re-read settings when the tab regains focus rather than caching them for its lifetime.
+Optional `settings.json` reuses the [overlay settings format](../overlays/using.md#settings-files), including defaults and the dashboard editor; tools do not use profiles. `await vosu.settings()` returns the effective values with defaults applied. It is a public read that overlays can make too, so `password` settings are never included: a page cannot read a secret. A credential belongs in the settings of the backend or plugin that uses it. Re-read settings when the tab regains focus rather than caching them for its lifetime.
 
 ## Distribution
 

@@ -81,7 +81,7 @@ unresolvable `requires` entry blocks the tool, and an `action:` id grants an
 action only when it is listed there **and** resolves to an installed provider.
 
 `settings.json`, when present, uses the
-[overlay settings schema](../../README.md#overlay-settings-profiles). The
+[overlay settings schema](../overlays/using.md#settings-files). The
 dashboard edits it from the tool's card; profiles do not apply to tools.
 `password` settings are write-only: the dashboard never shows them, a blank
 field keeps the stored value, **Clear** removes it, and no tool route returns
@@ -581,7 +581,7 @@ the action result.
 The native CLI uses a different credential. It can invoke only a provider
 action marked `cli = true`, via `vosux <plugin-id> <action> [json-args]` or
 `vosu x <plugin-id> <action> [json-args]`. It does not run a tool CLI or
-inherit a browser launch session. See [CLI usage](../../README.md#tools).
+inherit a browser launch session. See [CLI usage](using.md#command-line).
 
 ## Catalog sources and installation
 

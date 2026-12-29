@@ -72,7 +72,7 @@ needs only Rust and a native C toolchain; no Node.js, Electron, or .NET.
    Open the dashboard at <http://127.0.0.1:24051/>; the overlay listener
    at <http://127.0.0.1:24050/> redirects there when it is enabled.
    Configuration, counters and caches use the platform locations in the
-   [README](README.md#files-and-migration).
+   [configuration page](docs/configuration.md#files).
 
 To read a running osu! client on Linux, the executable needs `CAP_SYS_PTRACE`.
 Run `target/debug/vosu --setup` as your normal user; it asks for authentication
@@ -81,9 +81,8 @@ repeat it before testing against a live client. Never run the daemon as root.
 
 For a native development package, run `cargo run --locked -- --plugin <dir>`.
 Debug builds allow an explicit in-process development load; a debug process
-plugin still needs approval. A non-debug prerelease accepts `--plugin`
-only for a process package under user trust and refuses an in-process
-request. A stable release refuses `--plugin`. In **Tools → Plugins**,
+plugin still needs approval. Other builds accept `--plugin` only for a
+process package and refuse an in-process request. On the **Plugins** page,
 approve the exact manifest and target library before the child starts.
 For a catalog package, use the ordinary install plan; approval is recorded
 with its installed provenance. There is no noninteractive approval.
@@ -97,8 +96,28 @@ and the [native fixture conventions](docs/testing/verification.md#m5-test-and-fi
 
 A debug binary has no embedded offset-generator bundle. It works normally until
 a lazer version needs local offset generation, which then reports a
-missing-bundle error. Release builds and the bundle (Python and the .NET 8 SDK)
-are covered in the [README](README.md#build-from-source).
+missing-bundle error.
+
+## Release builds
+
+Release builds, including `cargo install --path . --locked`, embed the
+offset-generator bundle. Preparing it needs Python and the .NET 8 SDK:
+
+```sh
+python scripts/prepare-offset-generator.py --rid linux-x64  # or win-x64
+
+# Linux
+cargo build --release --locked --no-default-features --features linux-process-events --target x86_64-unknown-linux-gnu
+
+# Windows, from Developer PowerShell
+cargo build --release --locked --no-default-features --target x86_64-pc-windows-msvc
+```
+
+The bundle is written to `target/offset-generator/<rid>/` as
+`offset-generator-v1-<rid>.zip` with a `.zip.sha256` file and is never
+committed. The `test-harness` feature is for development; `build.rs` rejects it
+in release profiles. The vendored `assets/offsets.json` has
+[its own procedure](docs/operations/offsets-asset.md).
 
 For Linux release packaging, install `rpm`, `dpkg-deb`, and `bsdtar`
 (Debian/Ubuntu: `rpm libarchive-tools`; `dpkg-deb` is in `dpkg`), plus nfpm
@@ -200,8 +219,8 @@ every failing test name and iteration.
 
 Keep these in the same pull request:
 
-- Documentation: README for user-visible contracts, `docs/` for architecture
-  and workflows, and `CHANGELOG.md` for notable user-visible changes.
+- Documentation: the pages in `docs/` for user-visible contracts, architecture
+  and workflows (the README stays short and links to them), and `CHANGELOG.md` for notable user-visible changes.
 - Integrity manifest: a change to a file listed in `assets/SHA256SUMS`
   (dashboard assets, branding, `offsets.json`, `LICENSE`) needs
   `python scripts/check-asset-hashes.py --write` after review.

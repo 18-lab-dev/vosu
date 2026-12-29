@@ -56,6 +56,6 @@ Rejected because current on-disk paths and configuration names are part of the p
 
 ## Related documentation
 
-- [User installation, configuration, and migration](../../README.md)
+- [Installation](../install.md), [configuration](../configuration.md) and [migration](../migration/2.0.md)
 - [Architecture](../architecture/overview.md)
 - [Agent instructions](../../AGENTS.md)

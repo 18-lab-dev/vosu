@@ -2,7 +2,7 @@
 type: Reference
 title: vosu maintainer quickstart
 description: Entry point for engineers and agents working on vosu, a native Rust daemon that reads osu! stable and lazer state and serves compatible HTTP and WebSocket APIs.
-resource: README.md
+resource: docs/index.md
 tags: [vosu, rust, documentation, onboarding]
 ---
 
@@ -74,7 +74,7 @@ retrieved at all, deletion can still be confirmed without a size.
 5. Use the [Operations runbook](operations/runbook.md) for platform prerequisites, security boundaries, release/update handling, and troubleshooting.
 6. Use [Testing and verification](testing/verification.md) to choose the narrowest behavioral check and the broader CI/release gates.
 
-The repository’s detailed source documentation remains authoritative: [README.md](../README.md) is the product/operator contract, the [architecture overview](architecture/overview.md) explains structural boundaries, [decision records](decisions/index.md) explain durable choices, and [benchmarks](testing/benchmarks.md) contain machine-specific measurements. See the [documentation index and conventions](index.md) for the complete map.
+The repository’s detailed source documentation remains authoritative: the [user documentation](index.md#user-documentation) is the product/operator contract, the [architecture overview](architecture/overview.md) explains structural boundaries, [decision records](decisions/index.md) explain durable choices, and [benchmarks](testing/benchmarks.md) contain machine-specific measurements. See the [documentation index and conventions](index.md) for the complete map.
 
 ## Maintain documentation with the change
 

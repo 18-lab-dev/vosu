@@ -18,7 +18,7 @@ vosu serves game state, game files, installed overlays, and the dashboard over p
 
 - Programs on this computer that connect to the listener can read the game state. That includes browsers, OBS, overlays, and other local applications. Browser pages from other websites are rejected unless their `Origin` or `Referer` host is listed in `ALLOWED_IPS`.
 - If you set a non-loopback `SERVER_IP` and allow other addresses in `ALLOWED_IPS`, devices on that network can read the same data and reach the dashboard. The connection is not encrypted and has no login. Never expose the listener to the internet.
-- Installed overlays run their authors' JavaScript with the same access as the dashboard. See [Dashboard and counters](README.md#dashboard-and-counters).
+- Installed overlays run their authors' JavaScript with the same access as the dashboard. See [Using overlays](docs/overlays/using.md).
 
 ## Network requests vosu makes
 
@@ -42,7 +42,7 @@ Only the request itself is sent. vosu does not include game data, settings, inst
 
 ## Data stored on your computer
 
-[Files and migration](README.md#files-and-migration) lists the platform paths.
+[Configuration](docs/configuration.md#files) lists the platform paths.
 
 - Configuration in `vosu.toml`, and overlay setting values under `settings/`.
 - Installed overlays in the overlay folder (`STATIC_FOLDER_PATH`).

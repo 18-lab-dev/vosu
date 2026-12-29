@@ -2,13 +2,13 @@
 type: Feature Map
 title: vosu feature map
 description: User-facing map of vosu's surfaces with the names the dashboard uses, the code that owns each one, and the check that exercises it.
-resource: README.md
+resource: docs/index.md
 tags: [features, dashboard, verification, vocabulary]
 ---
 
 # Feature map
 
-Use these names when you describe a change or a bug. They are the labels a user sees. The [README](../README.md) holds the full behavior contract, and the [source map](architecture/source-map.md) lists code ownership.
+Use these names when you describe a change or a bug. They are the labels a user sees. The user pages in the [documentation index](index.md#user-documentation) describe the behavior, and the [source map](architecture/source-map.md) lists code ownership.
 
 ## Dashboard
 

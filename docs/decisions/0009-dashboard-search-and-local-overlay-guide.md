@@ -40,5 +40,5 @@ Rejected because the default would still depend on a header that browsers may st
 
 ## Related documentation
 
-- [User-facing product and API boundary](../../README.md)
+- [Using overlays](../overlays/using.md)
 - [Architecture decision record index](index.md)

@@ -53,6 +53,6 @@ Rejected because it would expand the native telemetry daemon into a separate int
 
 ## Related documentation
 
-- [User-facing product and API boundary](../../README.md)
+- [In-game overlays](../tools/using.md#in-game-overlays)
 - [Architecture](../architecture/overview.md)
 - [Architecture decision record index](index.md)

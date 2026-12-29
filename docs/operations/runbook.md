@@ -2,7 +2,7 @@
 type: Runbook
 title: vosu operations runbook
 description: Practical operator notes for building, launching, diagnosing platform access, protecting the local API, handling updates, and understanding release constraints.
-resource: README.md
+resource: docs/configuration.md
 tags: [operations, runbook, security, release, troubleshooting]
 ---
 
@@ -95,7 +95,7 @@ Offset/signature resolution may remain pending and retry while a process is aliv
 
 Keep both listeners loopback-only unless remote access is deliberate and protected. Read authorization combines allowed peer IPs/CIDRs/legacy wildcard octets with allowed `Origin`/`Referer` tokens; a hostname token never authorizes an arbitrary remote peer. Management mutations run only on the dashboard listener with exact dashboard-origin provenance and `X-Vosu-CSRF`. The overlay listener rejects browser management mutations. Scoped API keys retain their explicit settings/profile exceptions, and overlay settings sockets keep their existing overlay-origin provenance or native broker credential. Preserve request/frame limits, root-confined files, escaped reports, HTTPS-only downloads, private/reserved destination rejection, ZIP safety checks, and same-filesystem replacement.
 
-User-managed [API keys](../../README.md#api-keys) are a scoped alternative for
+User-managed [API keys](../v2/api-keys.md) are a scoped alternative for
 trusted sandboxed/remote/web clients, alongside the per-start loopback file
 token. `settings:write` grants command writes and overlay value POSTs, not schema
 saves; `profiles:manage` grants profile mutations. Neither grants updates,
@@ -116,7 +116,7 @@ Native brokers may instead present the per-start `broker.json` token on loopback
 `/websocket/commands` upgrades and overlay-origin HTTP value saves and profile
 actions. It grants no schema or management authority. POST authorization is
 rechecked after reading the body. Invalid credentials return 401; absent credentials keep
-the prior behavior. See the [broker contract](../../README.md#native-overlay-brokers)
+the prior behavior. See the [broker contract](../v2/native-brokers.md)
 for paths, origin matching, one reread/retry, and inbound broker authorization.
 Processes running as the same account that can read the file can write counter
 settings; native clients could already forge Origin. Linux directory/file modes

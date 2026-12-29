@@ -29,7 +29,7 @@ With those capabilities, vosu watches process starts and exits to notice osu! qu
 ### Windows
 
 vosu needs no elevation and installs no driver or service. The optional
-[Windows installer](../README.md#windows-installer) adds a Start Menu shortcut
+[Windows installer](install.md#windows-installer) adds a Start Menu shortcut
 and a per-user uninstall registration. **Start at login** uses vosu's current
 user `Run` entry and requires opt-in. Uninstall leaves user data untouched.
 
@@ -104,7 +104,7 @@ vosu reports it as pending and does not restart the daemon automatically.
 | Linux packages | `/usr/bin/vosu`, `/usr/share/applications/vosu.desktop`, icons under `/usr/share/icons/hicolor`, and the license under `/usr/share/licenses/vosu` and `/usr/share/doc/vosu` ([`packaging/linux/nfpm.yaml`](../packaging/linux/nfpm.yaml)). Packages ship no systemd unit, service, or repository configuration. |
 | All Linux forms | User data under the XDG config, data, and cache roots (`vosu/` in each). |
 
-[Files and migration](../README.md#files-and-migration) lists every path, and [Uninstall](../README.md#uninstall) gives removal steps for each form, including user data.
+[Configuration](configuration.md#files) lists every path, and [Uninstall](install.md#uninstall) gives removal steps for each form, including user data.
 
 ## Changes outside vosu's own files
 
@@ -119,7 +119,7 @@ vosu reports it as pending and does not restart the daemon automatically.
 The overlay/data listener remains `127.0.0.1:24050`; the independent dashboard defaults to `127.0.0.1:24051`. Both require allowed peers. Dashboard management requires exact dashboard-origin provenance and a per-start `X-Vosu-CSRF` token injected only into dashboard pages. Overlay-origin management mutations return 403, except scoped API-key and native broker value/profile writes and the unchanged settings command socket. Dashboard pages never serve overlay files; previews use the unchanged overlay origin. All dashboard pages forbid framing. [ADR 0016](decisions/0016-separate-dashboard-origin.md) supersedes ADR 0013's shared-origin decision without moving overlay localStorage/IndexedDB. Native same-account programs can still read dashboard pages and forge provenance; this is not local-user authentication.
 
 Native overlay brokers can authenticate a loopback `/websocket/commands` upgrade
-with the per-start `broker.json` bearer token ([integration contract](../README.md#native-overlay-brokers)).
+with the per-start `broker.json` bearer token ([integration contract](v2/native-brokers.md)).
 Any same-account process able to read that file can write counter settings and
 invoke the other same-origin command-socket writes. This makes the existing
 native-Origin-forgery limitation explicit. On HTTP it grants value saves,
@@ -140,7 +140,7 @@ so no shutdown check-then-unlink race exists. The private directory is not a
 boundary against another process running as that account.
 
 
-User-managed [API keys](../README.md#api-keys) grant only explicit overlay-value/
+User-managed [API keys](v2/api-keys.md) grant only explicit overlay-value/
 command-write or profile-management scopes. Keys may authenticate permitted remote
 peers, never bypass `ALLOWED_IPS`, and cannot authorize daemon/key management,
 reports, updates, or counter installation/deletion. Dashboard management requires

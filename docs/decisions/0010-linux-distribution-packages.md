@@ -51,6 +51,6 @@ Desktop integration does not imply a display or tray host must be available.
 
 ## References
 
-- [Install instructions](../../README.md#linux-packages)
+- [Install instructions](../install.md#linux-packages)
 - [Release runbook](../operations/runbook.md#linux-distribution-releases)
 - [Transactional self-update](0006-transactional-self-update.md)

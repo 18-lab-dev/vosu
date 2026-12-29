@@ -12,7 +12,7 @@ API v1 is served on the **overlay listener** (`SERVER_IP:SERVER_PORT`), next to
 the upstream-compatible adapters and other overlay-origin routes
 ([ADR 0016](../decisions/0016-separate-dashboard-origin.md)). The dashboard
 listener never serves API v1; dashboard management of API keys is documented
-in the [README](../../README.md#api-keys) and unchanged by this spec.
+in [API keys](api-keys.md) and unchanged by this spec.
 
 Coming from a compatible snapshot or WebSocket feed? See
 [API field differences](field-differences.md) for values that are named,
@@ -125,8 +125,7 @@ independent of session state revisions; rebinding `active` never resets it.
 ## Field subscriptions: `WS /api/v1/sessions/{id|active}/subscribe`
 
 Derived directly from 1.x's `/websocket/v2/subscribe`
-(`src/server/v2_subscription.rs`, README "Renderer state (v2)" and "WebSocket
-API" sections), generalized from one fixed document to any session's merged
+(`src/server/v2_subscription.rs` and the 1.x README), generalized from one fixed document to any session's merged
 namespace document, and extended to replace the separate precise endpoint.
 There is no `/api/v1/.../subscribe/precise`; a namespace's high-frequency
 fields are sampled at their own rate only while a client has them selected,

@@ -20,6 +20,6 @@ The installer does not own daemon updates. Both layouts use the exact same
 verified portable ZIP and transactional executable replacement in writable,
 non-OneDrive locations. No update launches an installer or relocates files.
 
-See [Windows installation](../../README.md#windows-installer) for the user
+See [Windows installation](../install.md#windows-installer) for the user
 contract and the [operations runbook](../operations/runbook.md#signpath-signing-setup)
 for release signing.

@@ -44,7 +44,7 @@ it does not claim to solve the native-client header-forgery limitation above.
 It avoids misrepresenting browser provenance while keeping existing counter
 message shapes, profiles, and refresh relays unchanged. Brokers must protect
 their inbound forwarding boundary and keep the token out of browser JavaScript
-and logs. See [README](../../README.md#native-overlay-brokers) for lifecycle,
+and logs. See [Native overlay brokers](../v2/native-brokers.md) for lifecycle,
 paths and Windows inherited-ACL residual risk.
 
 
@@ -55,4 +55,4 @@ No overlay, OBS scene, vosulay integration, or dashboard URL changes. An install
 ## References
 
 - [Operations runbook: security hardening and remaining trust](../operations/runbook.md#security-hardening-and-remaining-trust)
-- [README: management authorization](../../README.md#pages-counters-reports-and-updates)
+- [Management authorization](../v2/http-api.md#access)

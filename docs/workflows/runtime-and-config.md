@@ -33,7 +33,7 @@ MAX_PACKAGE_MIB = 512.0
 
 ## Linux Start at login
 
-`START_AT_LOGIN` is a boolean defaulting to `false`. The Linux dashboard's General group describes it as “Run vosu as a systemd user service when you log in.” Windows retains the config binding but hides this control and performs no systemd operations.
+`START_AT_LOGIN` is a boolean defaulting to `false`. The Linux dashboard's General group describes it as “Run vosu as a systemd user service when you log in.” On Windows the same setting manages the current user's `Run` entry for vosu, with no systemd operations.
 
 `crates/vosu-core/src/desktop/login.rs::reconcile` resolves `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/vosu.service` using the same injected environment resolver contract as platform paths. Enabling atomically writes or reconciles a vosu-marked unit with the current executable as an escaped, quoted `ExecStart`, then runs `systemctl --user daemon-reload` and `systemctl --user enable vosu.service` (never `--now`). `After`, `PartOf`, and `WantedBy` use `graphical-session.target`: the tray belongs to the graphical session rather than a lingering headless user manager.
 
@@ -44,7 +44,7 @@ Tests inject temporary paths and a recording command runner, checking exact unit
 
 ## Paths and migration
 
-Linux uses XDG config/data/cache roots. Windows keeps existing portable state and uses profile roots for installer copies and fresh ZIP copies in read-only or OneDrive folders (see the [Windows path rule](../../README.md#windows-installer)). Both use `vosu_sys::platform::Paths`.
+Linux uses XDG config/data/cache roots. Windows keeps existing portable state and uses profile roots for installer copies and fresh ZIP copies in read-only or OneDrive folders (see the [Windows path rule](../install.md#where-windows-keeps-the-data)). Both use `vosu_sys::platform::Paths`.
 
 First startup performs idempotent migration from former `tosu` locations without overwriting current state. On normal (stable) 2.0 roots, startup also runs the crash-recoverable offline 1.x → 2.0 conversion in `crates/vosu-core/src/migration/`, tracked in `<config>/migration-v2-journal.json` (prerelease roots skip it and use their read-only bootstrap). Before any destructive write, migration validates and snapshots legacy inputs (`vosu.toml`, `vosu.env`, and `tosu.env` layered as `vosu.toml > vosu.env > tosu.env > defaults`, 1.x catalog sources, `tools/state.json`, `tools/overlay-catalog-state.json`, and `<data>/tools/`). It imports missing `vosu.osu` and `vosu.overlayhost` overrides into `<config>/plugins/settings.json` (existing valid overrides win per key), atomically writes canonical stripped `vosu.toml` (removing the 6 moved keys and 4 retired keys) before deleting readable legacy dotenv files, migrates 1.x catalog sources verbatim with exact-official-only trust, disables 1.x `tool.toml`-only user tools (`needs-2.0-update`) while leaving durable data and user overlays untouched, and records offline replacement and AF.2 copy-only transfer intents. If canonical TOML or any legacy input is malformed, initialization leaves all sources in place. After migration, steady-state reads, writes, and watches use only canonical `vosu.toml` and `<config>/plugins/settings.json`. Relative custom `static_folder_path` values resolve from the launch directory, while an empty/default value maps to `<data>/static`.
 Counters are discovered recursively below the static root. `index.html` is the normal entrypoint; `metadata.txt` enriches catalog data; an immediate `ignore.txt` excludes a directory; `node_modules` is never traversed. Each counter package owns its authoritative schema at `<static-root>/<counter>/settings.schema.toml`, including developer schema saves, while mutable values live only at `<config>/settings/<counter>.settings.values.toml`; the root schema always wins. Without one, vosu creates it from root `settings.json` when present, otherwise by inferring scalar root `settings.toml`: strings become `text`, integers/floats become `number`, booleans become `checkbox`, and keys supply `uniqueID`/`title` and scalar defaults. Arrays, nested tables, and datetimes are rejected as ambiguous. Only after package sources does loading fall back to old config `<counter>.settings.toml` or `<counter>.settings.json`; all legacy counter schema and values inputs remain byte-for-byte untouched after canonical schema and values are created. Root JSON and TOML remain untouched, and when both exist JSON defines the schema while TOML may seed values.
@@ -55,7 +55,7 @@ profiles live below `<config>/settings/profiles/<name>/`, with the registry at
 `<config>/settings/profiles.json`. Missing overlay values use schema defaults.
 The shared schema never varies by profile. The dashboard's card editor and
 `/settings?overlay=<name>&profile=<profile>` share profile management, field search
-and header navigation. See the [HTTP contract](../../README.md#overlay-settings-profiles)
+and header navigation. See the [HTTP contract](../v2/http-api.md#overlay-settings-and-profiles)
 and [ADR 0014](../decisions/0014-overlay-settings-profiles.md) for command identities,
 push targeting, naming limits and legacy compatibility.
 

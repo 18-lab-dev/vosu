@@ -7,14 +7,14 @@ tags: [testing, validation, precise-input, stable, lazer]
 
 # Precise input validation
 
-This guide is the maintainer workflow for validating vosu's additive precise-input data on osu!stable and osu!lazer. The user-facing wire contract remains the [precise API description in the root README](../../README.md#http-api). The relevant implementations are [`crates/vosu-adapter-upstream/src/precise.rs`](../../crates/vosu-adapter-upstream/src/precise.rs), the [stable key-overlay reader](../../crates/vosu-osu-reader/src/memory/stable/readers.rs), the [lazer key-overlay reader](../../crates/vosu-osu-reader/src/memory/lazer/reader.rs), and the [validation harness](../../tools/input-validation/input_validation.py).
+This guide is the maintainer workflow for validating vosu's additive precise-input data on osu!stable and osu!lazer. The wire contract is the [HTTP and WebSocket routes](../v2/http-api.md#state) and the [`keys` state](../v2/state-schema.md#keys-vosuosukeys). The relevant implementations are [`crates/vosu-adapter-upstream/src/precise.rs`](../../crates/vosu-adapter-upstream/src/precise.rs), the [stable key-overlay reader](../../crates/vosu-osu-reader/src/memory/stable/readers.rs), the [lazer key-overlay reader](../../crates/vosu-osu-reader/src/memory/lazer/reader.rs), and the [validation harness](../../tools/input-validation/input_validation.py).
 
 The harness validates two different properties:
 
 1. **Logical press counts:** lazer counter changes establish how many presses the attached client reported; stable counts down-edges in retained replay frames.
 2. **Published edge observation:** the harness samples API publications. Stable timestamps come from replay frames, while lazer timestamps come from precise samples.
 
-These are not equivalent. A complete short tap can occur between publications: its press count still advances, but neither its press nor release state may be observed by the harness. Stable can retain both edge timestamps from such a tap even though the published state is released. The capture is therefore **not a lossless edge log**. `countDelta` counts presses over the segment (subject to stable's documented replay-history loss); `observedPresses` and `observedReleases` count sampled state edges. `estimatedMissedPresses` is `countDelta - observedPresses`, clamped at zero. Compare the [ruleset mapping](../../README.md#state-and-calculation): catch movement actions on stable intentionally remain unpressed, and legacy key members still depend on the original overlay source.
+These are not equivalent. A complete short tap can occur between publications: its press count still advances, but neither its press nor release state may be observed by the harness. Stable can retain both edge timestamps from such a tap even though the published state is released. The capture is therefore **not a lossless edge log**. `countDelta` counts presses over the segment (subject to stable's documented replay-history loss); `observedPresses` and `observedReleases` count sampled state edges. `estimatedMissedPresses` is `countDelta - observedPresses`, clamped at zero. Compare the [ruleset mapping](../v2/state-schema.md#keys-vosuosukeys): catch movement actions on stable intentionally remain unpressed, and legacy key members still depend on the original overlay source.
 
 ## Command scope
 

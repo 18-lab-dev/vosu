@@ -124,7 +124,7 @@ The current generated calculator fixture and oracle lock target `osu-pp-calculat
 
 ### Historical 2026.726.0 asset reproduction and .NET 8 bundle pins
 
-The README's reproducible Satori/DAC recipe and the .NET 8.0.29 bundle package
+The reproducible Satori/DAC recipe in [docs/operations/offsets-asset.md](docs/operations/offsets-asset.md) and the .NET 8.0.29 bundle package
 hashes below document the prior `2026.726.0` asset-generation evidence only;
 they are not provenance for the current offsets. Cargo metadata
 labels these values as historical. They remain useful to reproduce that earlier
@@ -214,7 +214,7 @@ do not alter the dashboard's upstream provenance.
 
 The offset tools' formerly tracked `bin/` and `obj/` files are reproducible local
 build output, not distributed runtime inputs. Their source projects and package
-locks remain; restoring/building follows the README's maintainer workflow.
+locks remain; restoring/building follows [CONTRIBUTING.md](CONTRIBUTING.md#release-builds).
 
 ## Direct Rust packages
 

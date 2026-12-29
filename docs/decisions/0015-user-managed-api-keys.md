@@ -52,4 +52,4 @@ same-origin overlay code still shares dashboard authority under
 [ADR 0013](0013-counters-share-dashboard-origin.md); API keys do not isolate it.
 Users must distribute keys only to trusted software, protect TLS termination,
 and revoke leaked keys. Read APIs retain the existing overlay-compatible policy.
-See the [integration and management contract](../../README.md#api-keys).
+See the [integration and management contract](../v2/api-keys.md).
