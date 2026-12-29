@@ -39,6 +39,7 @@ pub(super) struct RuntimeReportInput {
     pub(super) logs: PathBuf,
     pub(super) update: Arc<parking_lot::RwLock<Option<UpdateNotice>>>,
     pub(super) capability_warning: Option<String>,
+    pub(super) import_warning: Option<String>,
     pub(super) updater_warning: Arc<parking_lot::RwLock<Option<String>>>,
     pub(super) migration_summary:
         Arc<parking_lot::RwLock<Option<crate::migration::MigrationSummary>>>,
@@ -70,6 +71,7 @@ impl ReportInputProvider for RuntimeReportInput {
         attach_optional_status_fields(
             &mut status,
             self.capability_warning.as_deref(),
+            self.import_warning.as_deref(),
             self.updater_warning.read().as_deref(),
             self.migration_summary.read().as_ref(),
         );
@@ -123,11 +125,15 @@ impl ReportInputProvider for RuntimeReportInput {
 fn attach_optional_status_fields(
     status: &mut serde_json::Value,
     capability_warning: Option<&str>,
+    import_warning: Option<&str>,
     updater_warning: Option<&str>,
     migration_summary: Option<&crate::migration::MigrationSummary>,
 ) {
     if let Some(warning) = capability_warning {
         status["capability_warning"] = serde_json::json!(warning);
+    }
+    if let Some(warning) = import_warning {
+        status["import_warning"] = serde_json::json!(warning);
     }
     if let Some(warning) = updater_warning {
         status["updater_warning"] = serde_json::json!(warning);
@@ -441,9 +447,10 @@ mod tests {
     #[test]
     fn dashboard_status_omits_optional_warnings_and_migration_summary_when_none() {
         let mut empty = serde_json::json!({"instances": [], "available": true, "update": null});
-        attach_optional_status_fields(&mut empty, None, None, None);
+        attach_optional_status_fields(&mut empty, None, None, None, None);
         let obj = empty.as_object().unwrap();
         assert!(!obj.contains_key("capability_warning"));
+        assert!(!obj.contains_key("import_warning"));
         assert!(!obj.contains_key("updater_warning"));
         assert!(!obj.contains_key("migration_summary"));
 
@@ -457,10 +464,12 @@ mod tests {
         attach_optional_status_fields(
             &mut populated,
             Some("cap warning"),
+            Some("import failed"),
             Some("quarantined update"),
             Some(&summary),
         );
         assert_eq!(populated["capability_warning"], "cap warning");
+        assert_eq!(populated["import_warning"], "import failed");
         assert_eq!(populated["updater_warning"], "quarantined update");
         assert_eq!(
             populated["migration_summary"],

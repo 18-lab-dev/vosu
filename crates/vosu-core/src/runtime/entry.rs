@@ -190,7 +190,7 @@ async fn run_daemon(
             (capability_warning, dev_tools, pre_validated)
         },
     );
-    let (config, settings_store) = storage_result.map_err(storage_error)?;
+    let (config, settings_store, imported) = storage_result.map_err(storage_error)?;
     let config = Arc::new(config);
     // Read once: a live edit of ENABLE_DASHBOARD needs a restart.
     let dashboard = !dashboard_forced_off && config.current().enable_dashboard;
@@ -266,6 +266,12 @@ async fn run_daemon(
         logger.info(notice.clone());
     }
     if let Some(warning) = &capability_warning {
+        logger.warn(warning.clone());
+    }
+    if let Some(info) = imported.info {
+        logger.info(info);
+    }
+    if let Some(warning) = &imported.warning {
         logger.warn(warning.clone());
     }
     for warning in config.warnings() {
@@ -347,6 +353,7 @@ async fn run_daemon(
         update_handed_off: AtomicBool::new(false),
         update_notice: Arc::new(parking_lot::RwLock::new(None)),
         capability_warning,
+        import_warning: imported.warning,
         #[cfg(windows)]
         windows_storage_notice,
         updater_warning: Arc::new(parking_lot::RwLock::new(updater_warning)),

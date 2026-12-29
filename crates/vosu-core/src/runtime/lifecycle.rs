@@ -16,6 +16,7 @@ pub struct ProductionRuntime {
     pub(super) update_handed_off: AtomicBool,
     pub(super) update_notice: Arc<parking_lot::RwLock<Option<UpdateNotice>>>,
     pub(super) capability_warning: Option<String>,
+    pub(super) import_warning: Option<String>,
     #[cfg(windows)]
     pub(super) windows_storage_notice: Option<String>,
     pub(super) updater_warning: Arc<parking_lot::RwLock<Option<String>>>,
@@ -393,6 +394,7 @@ impl ProductionRuntime {
                 logs: crate::logging::logs_dir(&self.paths),
                 update: Arc::clone(&self.update_notice),
                 capability_warning: self.capability_warning.clone(),
+                import_warning: self.import_warning.clone(),
                 updater_warning: Arc::clone(&self.updater_warning),
                 migration_summary: Arc::clone(&self.migration_summary),
             }),

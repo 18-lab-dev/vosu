@@ -286,7 +286,7 @@ async fn installer_login(bundle: &Bundle, enable: bool) -> io::Result<()> {
         let channel = BuildChannel::from_version(bundle.version).map_err(io::Error::other)?;
         let paths = Paths::system(channel)?;
         paths.initialize()?;
-        let (config, _) =
+        let (config, ..) =
             super::config::initialize_startup_storage(bundle, &paths, channel).await?;
         config.update(|config| config.start_at_login = true);
         config.shutdown().await?;

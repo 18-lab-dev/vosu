@@ -392,7 +392,7 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     let updaterWarning = 'Previous update 2.1.0 failed health check and was quarantined. <img src=x onerror="window.__updXss=1">';
     const { context, page } = await openSpyRouted('/', [
       [`${DASHBOARD}/api/dashboard/status`, (route) => route.fulfill({
-        json: { available: true, connections: {}, instances: [], updater_warning: updaterWarning },
+        json: { available: true, connections: {}, instances: [], updater_warning: updaterWarning, import_warning: 'The import failed. <img src=x onerror="window.__updXss=1">' },
       })],
       [`${DASHBOARD}/api/updater/clear-quarantine`, (route) => {
         clearRequests.push({
@@ -412,6 +412,10 @@ export async function runUxR2Checks({ browser, watchBrowser, diagnostics, failur
     }));
     check(bannerText?.includes('Previous update 2.1.0 failed health check') && updXss.flag === null && updXss.injected === 0,
       `ux-r2 updater-warning: must render warning safely as text ${JSON.stringify({ bannerText, updXss })}`);
+
+    const importText = await page.locator('#import-warning').textContent();
+    check(importText === 'Import: The import failed. <img src=x onerror="window.__updXss=1">',
+      `ux-r2 import-warning: must render the warning as text ${JSON.stringify(importText)}`);
 
     const clearBtn = banner.locator('[data-action="clear-updater-quarantine"]');
     check((await clearBtn.textContent())?.trim() === 'Clear failed update',

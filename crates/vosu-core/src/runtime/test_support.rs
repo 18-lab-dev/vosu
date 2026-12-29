@@ -291,6 +291,7 @@ pub async fn start_test_production_composition(
                 logs: options.logs_root,
                 update: Arc::new(parking_lot::RwLock::new(None)),
                 capability_warning: None,
+                import_warning: None,
                 updater_warning: Arc::new(parking_lot::RwLock::new(None)),
                 migration_summary: Arc::new(parking_lot::RwLock::new(None)),
             }),

@@ -31,6 +31,8 @@ pub mod intents;
 pub mod journal;
 pub mod sources;
 pub mod summary;
+#[cfg(target_os = "linux")]
+pub mod tosu_import;
 
 #[cfg(test)]
 mod tests;
@@ -81,6 +83,13 @@ pub(crate) type SharedSummary = std::sync::Arc<parking_lot::RwLock<Option<Migrat
 pub struct MigrationSchemas {
     pub osu: SettingsSchema,
     pub overlay_host: SettingsSchema,
+}
+
+/// What the user has to know about an import from tosu that did something.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    pub info: Option<String>,
+    pub warning: Option<String>,
 }
 
 /// Result of [`run_local_migration`].

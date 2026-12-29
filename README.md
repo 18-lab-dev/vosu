@@ -53,7 +53,7 @@ To see overlays inside the game, use [vosulay](https://github.com/18-lab-dev/vos
 
 Quit tosu first, since both use port 24050. Your overlay addresses stay the same.
 
-On Linux, the first start of a stable release moves tosu's settings and overlays into vosu's folders, so copy them first if you may want to go back. On Windows, use the ZIP and copy `tosu.env`, `settings` and `static` next to `vosu.exe` before you start it. An alpha takes over no overlays. [More about switching](docs/migration/from-tosu.md)
+On Linux, the first start of a stable release copies tosu's settings and overlays into vosu's folders. tosu's own files stay as they are, so you can go back. On Windows, use the ZIP and copy `tosu.env`, `settings` and `static` next to `vosu.exe` before you start it. An alpha takes over no overlays. [More about switching](docs/migration/from-tosu.md)
 
 ## Documentation
 

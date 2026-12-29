@@ -4,6 +4,12 @@ All notable user-visible changes to vosu are documented here. Older sections are
 
 ## Unreleased — 2.0 authoring and migration
 
+- Linux: vosu copies the settings and overlays of tosu at its first start and
+  leaves tosu's own files alone, so you can go back to tosu. Before, it moved
+  them and deleted tosu's file where both had one. The copy runs once and only
+  if vosu has no settings or overlays yet. An interrupted copy is finished at
+  the next start. See
+  [Coming from tosu](docs/migration/from-tosu.md#what-vosu-takes-over).
 - A program that is only named like osu!, such as a wrapper script or a test
   stand-in, no longer appears to overlays as a game or takes the focus from the
   one you play. vosu waits for a real client's files, then ignores the program

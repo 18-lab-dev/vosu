@@ -307,7 +307,7 @@ pub(crate) fn parse_real_number(raw: &str) -> Option<f64> {
 
 /// Parses the dotenv forms used by the legacy source files. Later duplicate
 /// bindings replace earlier ones, matching `dotenv.parse`.
-pub(super) fn parse_env(content: &str) -> HashMap<String, String> {
+pub(crate) fn parse_env(content: &str) -> HashMap<String, String> {
     let mut parsed = HashMap::new();
 
     for original_line in content.lines() {
@@ -333,6 +333,18 @@ pub(super) fn parse_env(content: &str) -> HashMap<String, String> {
     }
 
     parsed
+}
+
+/// `content` without the lines that bind `key`.
+#[cfg(target_os = "linux")]
+pub(crate) fn without_env_binding(content: &str, key: &str) -> String {
+    content
+        .split_inclusive('\n')
+        .filter(|line| {
+            let binding = split_env_binding(strip_export(line.trim_start()));
+            binding.is_none_or(|(bound, _)| bound.trim() != key)
+        })
+        .collect()
 }
 
 fn split_env_binding(line: &str) -> Option<(&str, &str)> {

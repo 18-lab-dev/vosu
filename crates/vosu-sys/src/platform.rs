@@ -136,14 +136,8 @@ impl Paths {
         self.windows_storage
     }
 
-    /// Creates selected roots; prerelease initialization never migrates normal state.
+    /// Creates the selected roots.
     pub fn initialize(&self) -> io::Result<()> {
-        #[cfg(target_os = "linux")]
-        if self.channel == BuildChannel::Release {
-            for target in [&self.config, &self.data, &self.cache] {
-                migrate_legacy_directory(&target.with_file_name("tosu"), target)?;
-            }
-        }
         for directory in [&self.config, &self.data, &self.cache] {
             std::fs::create_dir_all(directory)?;
         }
@@ -430,31 +424,6 @@ pub async fn open_published_async(path: &Path) -> io::Result<tokio::fs::File> {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn migrate_legacy_directory(legacy: &Path, target: &Path) -> io::Result<()> {
-    if !legacy.exists() {
-        return Ok(());
-    }
-
-    std::fs::create_dir_all(target)?;
-    for entry in std::fs::read_dir(legacy)? {
-        let entry = entry?;
-        let source = entry.path();
-        let destination = target.join(entry.file_name());
-        if destination.exists() {
-            if source.is_dir() && destination.is_dir() {
-                migrate_legacy_directory(&source, &destination)?;
-            } else if source.is_dir() {
-                std::fs::remove_dir_all(&source)?;
-            } else {
-                std::fs::remove_file(&source)?;
-            }
-        } else {
-            std::fs::rename(&source, &destination)?;
-        }
-    }
-    std::fs::remove_dir(legacy)
-}
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::{BuildChannel, PathResolver, Paths, cap_sys_ptrace_warning_for};
@@ -629,38 +598,6 @@ mod tests {
             paths.settings_path("").expect("empty settings folder"),
             None
         );
-    }
-
-    #[test]
-    fn migrates_legacy_xdg_roots_without_overwriting_vosu_state() {
-        let temp = tempfile::tempdir().expect("temporary root");
-        let config_home = temp.path().join("config");
-        let legacy = config_home.join("tosu");
-        let current = config_home.join("vosu");
-        std::fs::create_dir_all(legacy.join("nested")).expect("create legacy root");
-        std::fs::create_dir_all(&current).expect("create current root");
-        std::fs::write(legacy.join("nested/legacy.txt"), "legacy").expect("write legacy state");
-        std::fs::write(legacy.join("shared.txt"), "old").expect("write legacy conflict");
-        std::fs::write(current.join("shared.txt"), "current").expect("write current conflict");
-        let resolver = InjectedResolver::new(temp.path().join("vosu"), temp.path().into())
-            .with_env("XDG_CONFIG_HOME", &config_home)
-            .with_env("XDG_DATA_HOME", temp.path().join("data"))
-            .with_env("XDG_CACHE_HOME", temp.path().join("cache"));
-
-        let paths = Paths::resolve(&resolver, BuildChannel::Release).unwrap();
-        paths.initialize().expect("migrate legacy roots");
-        paths.initialize().expect("repeat migration");
-
-        assert_eq!(
-            std::fs::read_to_string(current.join("shared.txt")).expect("read winning state"),
-            "current"
-        );
-        assert_eq!(
-            std::fs::read_to_string(current.join("nested/legacy.txt"))
-                .expect("read migrated state"),
-            "legacy"
-        );
-        assert!(!legacy.exists());
     }
 }
 

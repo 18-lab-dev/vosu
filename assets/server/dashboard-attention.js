@@ -1,12 +1,13 @@
 // The attention strip (docs/architecture/dashboard-ux.md): one region under
 // the header that collects everything that needs the user (plugins needing
 // approval or failing, tools needing trust or an update, the memory-reading
-// permission, a quarantined update, a pending restart, 1.x migration) as one
-// compact line each. Each owner module keeps building and updating its own
-// row element and hands it to `attentionRow`; the strip only orders the rows,
-// counts the visible ones and hides itself when there is nothing to say.
+// permission, a quarantined update, a pending restart, an unfinished
+// import, 1.x migration) as one compact line each. Each owner module
+// keeps building and updating its own row element and hands it to
+// `attentionRow`; the strip only orders the rows, counts the visible ones and
+// hides itself when there is nothing to say.
 
-const ORDER = ['plugin-attention', 'tool-attention', 'capability-warning', 'updater-warning', 'catalog-restart', 'migration-summary'];
+const ORDER = ['plugin-attention', 'tool-attention', 'capability-warning', 'updater-warning', 'catalog-restart', 'import-warning', 'migration-summary'];
 const COLLAPSED_KEY = 'vosu.attention-collapsed.v1';
 
 let strip = null;

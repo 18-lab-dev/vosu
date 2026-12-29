@@ -27,9 +27,13 @@ Adopt **vosu** as the sole current product identity and make a clean cutover acr
 - use the upstream tosu catalog service at <https://tosu.app/api.json>; vosu does not operate a website;
 - reject former executable, archive, environment-variable, updater, and package names rather than accepting aliases.
 
-Preserve user state through a one-time, idempotent migration. On Linux, move non-conflicting files from the former `tosu` XDG config, data, and cache roots into the corresponding `vosu` roots and remove empty former roots. On every platform, initialization layers defaults, `tosu.env`, `vosu.env`, and `vosu.toml` with precedence `vosu.toml > vosu.env > tosu.env > defaults`. It writes the canonical `vosu.toml` successfully before removing either readable legacy env file; malformed canonical TOML leaves all sources untouched. After migration, read, write, and watch only `vosu.toml`.
+Preserve user state through a one-time, idempotent migration. On Linux, copy settings and overlays from the `tosu` XDG config and data roots (see [Amendment](#amendment)). On every platform, initialization layers defaults, `tosu.env`, `vosu.env`, and `vosu.toml` with precedence `vosu.toml > vosu.env > tosu.env > defaults`. It writes the canonical `vosu.toml` successfully before removing either readable legacy env file; malformed canonical TOML leaves all sources untouched. After migration, read, write, and watch only `vosu.toml`.
 
 Retain the string `tosu` only when its role is explicit and cannot truthfully be renamed: the upstream project and source revision, historical release records, one-time migration inputs, and parity or rejection fixtures that validate behavior against or away from the upstream identity. Provenance-pinned vendored inputs remain governed by their owning evidence workflow.
+
+## Amendment
+
+2026-12-29: on Linux, vosu copies tosu's `tosu.env`, `settings/` and overlay folder instead of moving everything, and never writes to tosu's folders. The original decision moved non-conflicting files and deleted the conflicting ones, which left nobody a way back to tosu. The copy happens once, only into roots without vosu state, and a record in the config root keeps it from running again.
 
 ## Consequences
 

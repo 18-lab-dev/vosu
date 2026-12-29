@@ -40,7 +40,11 @@ pub(super) async fn initialize_startup_storage(
     bundle: &Bundle,
     paths: &Paths,
     channel: vosu_sys::platform::BuildChannel,
-) -> io::Result<(ConfigStore, Arc<PluginSettingsStore>)> {
+) -> io::Result<(
+    ConfigStore,
+    Arc<PluginSettingsStore>,
+    crate::migration::ImportReport,
+)> {
     let settings_store = Arc::new(PluginSettingsStore::open(paths.config()));
     let target = paths.config().join("vosu.toml");
     match channel {
@@ -50,7 +54,20 @@ pub(super) async fn initialize_startup_storage(
             let data_root = paths.data().to_path_buf();
             let cache_root = paths.cache().to_path_buf();
             let store = Arc::clone(&settings_store);
-            tokio::task::spawn_blocking(move || {
+            #[cfg(target_os = "linux")]
+            let import_roots = crate::migration::tosu_import::TosuImportRoots::new(
+                paths.config(),
+                paths.data(),
+                paths.cache(),
+                paths.launch(),
+            );
+            let imported = tokio::task::spawn_blocking(move || {
+                // First, so that the 1.x migration below converts what was copied.
+                #[cfg(target_os = "linux")]
+                let imported =
+                    crate::migration::tosu_import::import_from_tosu(&import_roots, &schemas);
+                #[cfg(not(target_os = "linux"))]
+                let imported = crate::migration::ImportReport::default();
                 crate::tools::recover_legacy_before_migration(
                     &config_root,
                     &data_root,
@@ -64,12 +81,13 @@ pub(super) async fn initialize_startup_storage(
                     &schemas,
                     &store,
                 )
-                .map_err(io::Error::other)
+                .map_err(io::Error::other)?;
+                Ok::<_, io::Error>(imported)
             })
             .await
             .map_err(|error| io::Error::other(format!("migration task failed: {error}")))??;
             let config = ConfigStore::initialize(target).await?;
-            Ok((config, settings_store))
+            Ok((config, settings_store, imported))
         }
         vosu_sys::platform::BuildChannel::Prerelease => {
             let normal = paths
@@ -93,7 +111,7 @@ pub(super) async fn initialize_startup_storage(
                     io::Error::other(format!("prerelease osu settings import failed: {error}"))
                 })?;
             }
-            Ok((config, settings_store))
+            Ok((config, settings_store, Default::default()))
         }
     }
 }

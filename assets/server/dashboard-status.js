@@ -86,7 +86,12 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
   migrationBanner.className = 'migration-summary';
   migrationBanner.setAttribute('role', 'status');
   migrationBanner.hidden = true;
-  [warningBanner, updaterBanner, migrationBanner].forEach(attentionRow);
+  const importBanner = document.createElement('div');
+  importBanner.id = 'import-warning';
+  importBanner.className = 'import-warning';
+  importBanner.setAttribute('role', 'status');
+  importBanner.hidden = true;
+  [warningBanner, updaterBanner, importBanner, migrationBanner].forEach(attentionRow);
   let lastWarning = '';
   let lastUpdaterWarning = '';
   let dismissedUpdaterWarning = '';
@@ -174,6 +179,17 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
     warningBanner.replaceChildren(line, grant, copy);
     warningBanner.hidden = false;
   }
+  // Decided at startup, so it never changes while the page is open.
+  function renderImportWarning(warning) {
+    const raw = text(warning);
+    if (!raw || !importBanner.hidden) return;
+    const line = document.createElement('p');
+    const title = document.createElement('strong');
+    title.textContent = 'Import: ';
+    line.append(title, raw);
+    importBanner.replaceChildren(line);
+    importBanner.hidden = false;
+  }
   function renderUpdaterWarning(warning) {
     const raw = text(warning);
     if (!raw) {
@@ -242,6 +258,7 @@ export function mountDashboardStatus({ requestJson, overlayOrigin, installedCard
   function render(status, sessions) {
     renderCapabilityWarning(status.capability_warning);
     renderUpdaterWarning(status.updater_warning);
+    renderImportWarning(status.import_warning);
     renderMigrationSummary(status.migration_summary);
     const instances = Array.isArray(status.instances) ? status.instances : [];
     if (status.available === false) {

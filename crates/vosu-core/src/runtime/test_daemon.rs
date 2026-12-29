@@ -69,6 +69,7 @@ async fn owner(root: &Path, bundle: &'static Bundle) -> (ProductionRuntime, Arc<
             update_handed_off: AtomicBool::new(false),
             update_notice: Arc::new(parking_lot::RwLock::new(None)),
             capability_warning: None,
+            import_warning: None,
             #[cfg(windows)]
             windows_storage_notice: None,
             updater_warning: Arc::new(parking_lot::RwLock::new(None)),

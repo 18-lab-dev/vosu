@@ -112,7 +112,7 @@ vosu reports it as pending and does not restart the daemon automatically.
 - **Self-update** (portable and other user-writable installs): replaces the vosu executable in place through a recoverable helper process, after checking the release archive's published SHA-256 digest. Package-managed installs never self-update.
 - **Browser and file manager:** vosu opens the dashboard in the default browser at startup (`OPEN_DASHBOARD_ON_STARTUP`, on by default), from the tray, and when it is launched a second time. With the dashboard off (`ENABLE_DASHBOARD = false` or `VOSU_DASHBOARD=off`) it binds no dashboard listener and opens none of these. **Open folder** opens an overlay folder in the file manager.
 - **Tray icon:** a StatusNotifierItem on Linux or a notification-area icon on Windows, with **Open dashboard** (absent when the dashboard is off), **Show logs** and **Quit**.
-- **Legacy tosu data:** on first start after the rename, vosu moves non-conflicting files from former `tosu` XDG roots on Linux and migrates legacy configuration files once.
+- **tosu's data:** on Linux, the first start of a stable release without vosu settings or overlays copies `tosu.env`, `settings/` and the overlay folder from tosu's XDG folders into vosu's. vosu only reads tosu's folders. An overlay folder that the user set outside them is not copied but used in place, by both programs ([`crates/vosu-core/src/migration/tosu_import.rs`](../crates/vosu-core/src/migration/tosu_import.rs)).
 
 ## Network exposure
 

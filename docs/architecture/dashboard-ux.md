@@ -23,6 +23,7 @@ A single region (`#attention`) under the header replaces the stacked banners. It
 | Memory permission (`#capability-warning`) | Core reports a capability warning | **Copy command** |
 | Failed update (`#updater-warning`) | An update was quarantined | **Clear failed update** |
 | Restart pending (`#catalog-restart`) | Revoked or removed native code is still loaded, or the catalog is unavailable | none (information) |
+| Import from tosu (`#import-warning`) | Linux: the import failed or left something out at this start | none (information) |
 | Migration (`#migration-summary`) | 1.x import receipt or 2.0 replacement intents | **Details** (intents, **Check catalogs**, **Install …**), **Dismiss** when dismissable |
 
 The strip collapses to its title line, and that choice lasts for the browser session. It is

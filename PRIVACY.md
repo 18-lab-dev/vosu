@@ -67,6 +67,7 @@ In the configuration folder:
 - `catalog-source-settings.json`: your sources and which of them you trust. `catalog-credentials.toml`: tokens and passwords for sources, as plain text.
 - `plugins/approvals.json`: the native code you approved while developing plugins.
 - After an update from 1.x, `migration-v2-journal.json`: what was converted.
+- After switching from tosu on Linux: copies of tosu's settings, here, and of its overlays, in the data folder. `tosu-import.json` records that they were copied.
 
 In the data folder:
 

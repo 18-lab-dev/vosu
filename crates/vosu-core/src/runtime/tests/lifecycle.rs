@@ -189,48 +189,6 @@ fn runtime_static_root_resolution_matches_paths_static_path_semantics() {
 async fn prerelease_startup_and_restart_import_only_once_into_isolated_roots() {
     use vosu_sys::platform::BuildChannel;
 
-    const OSU_SCHEMA: &str = r#"[
-        {"uniqueID":"CALCULATE_PP","type":"checkbox","title":"Calculate pp","value":true},
-        {"uniqueID":"POLL_RATE","type":"number","title":"Poll rate","value":150.0},
-        {"uniqueID":"PRECISE_DATA_POLL_RATE","type":"number","title":"Precise data poll rate","value":10.0},
-        {"uniqueID":"SHOW_MP_COMMANDS","type":"checkbox","title":"Show multiplayer commands","value":false},
-        {"uniqueID":"READ_MANIA_SCROLL_SPEED","type":"checkbox","title":"Read mania scroll speed","value":true}
-    ]"#;
-    const OVERLAY_SCHEMA: &str =
-        r#"[{"uniqueID":"static_folder_path","type":"text","title":"Overlay folder","value":""}]"#;
-    static TEST_PLUGINS: &[crate::plugin::BundledPlugin<'static>] = &[
-        crate::plugin::BundledPlugin {
-            manifest: "",
-            settings_schema: Some(OSU_SCHEMA),
-            namespace_schemas: &[],
-            action_schemas: &[],
-            vtable: dummy_vtable,
-        },
-        crate::plugin::BundledPlugin {
-            manifest: "",
-            settings_schema: Some(OVERLAY_SCHEMA),
-            namespace_schemas: &[],
-            action_schemas: &[],
-            vtable: dummy_vtable,
-        },
-    ];
-    fn dummy_vtable() -> vosu_plugin_api::vosu_plugin_vtable {
-        unreachable!("vtable is never invoked by migration schema extraction")
-    }
-    static TEST_BUNDLE: Bundle = Bundle {
-        version: "2.0.0-alpha.1",
-        plugin_host_identity: "vosu/2.0.0-alpha.1/plugin-host-1",
-        plugins: TEST_PLUGINS,
-        plugin_ids: &["vosu.osu", "vosu.overlayhost"],
-        dashboard: "vosu.dashboard",
-        tool_host: "vosu.toolhost",
-        overlay_root: OverlayRootSetting {
-            plugin: "vosu.overlayhost",
-            key: "static_folder_path",
-        },
-        hosts: &FixtureHosts,
-    };
-
     let root = tempfile::tempdir().unwrap();
     let resolver = RuntimeTestPathResolver {
         executable: root.path().join("program/vosu"),
@@ -246,7 +204,7 @@ async fn prerelease_startup_and_restart_import_only_once_into_isolated_roots() {
     fs::write(&source, original).unwrap();
     let alpha = Paths::resolve(&resolver, channel).unwrap();
     alpha.initialize().unwrap();
-    let (store, settings_store) =
+    let (store, settings_store, _) =
         bounded!(super::config::initialize_startup_storage(&TEST_BUNDLE, &alpha, channel)).unwrap();
     assert_eq!(store.current().server_port, 24643.0);
     let settings_service = PluginSettingsService::new(settings_store.clone());
@@ -259,7 +217,7 @@ async fn prerelease_startup_and_restart_import_only_once_into_isolated_roots() {
     assert_eq!(fs::read_to_string(&source).unwrap(), original);
     bounded!(store.shutdown()).unwrap();
     fs::write(&source, "SERVER_PORT = [malformed after import").unwrap();
-    let (restarted, restarted_settings) =
+    let (restarted, restarted_settings, _) =
         bounded!(super::config::initialize_startup_storage(&TEST_BUNDLE, &alpha, channel)).unwrap();
     assert_eq!(restarted.current().server_port, 24643.0);
     assert_eq!(
@@ -273,51 +231,51 @@ async fn prerelease_startup_and_restart_import_only_once_into_isolated_roots() {
     bounded!(restarted.shutdown()).unwrap();
 }
 
+const OSU_SCHEMA: &str = r#"[
+    {"uniqueID":"CALCULATE_PP","type":"checkbox","title":"Calculate pp","value":true},
+    {"uniqueID":"POLL_RATE","type":"number","title":"Poll rate","value":150.0},
+    {"uniqueID":"PRECISE_DATA_POLL_RATE","type":"number","title":"Precise data poll rate","value":10.0},
+    {"uniqueID":"SHOW_MP_COMMANDS","type":"checkbox","title":"Show multiplayer commands","value":false},
+    {"uniqueID":"READ_MANIA_SCROLL_SPEED","type":"checkbox","title":"Read mania scroll speed","value":true}
+]"#;
+const OVERLAY_SCHEMA: &str =
+    r#"[{"uniqueID":"static_folder_path","type":"text","title":"Overlay folder","value":""}]"#;
+static TEST_PLUGINS: &[crate::plugin::BundledPlugin<'static>] = &[
+    crate::plugin::BundledPlugin {
+        manifest: "",
+        settings_schema: Some(OSU_SCHEMA),
+        namespace_schemas: &[],
+        action_schemas: &[],
+        vtable: dummy_vtable,
+    },
+    crate::plugin::BundledPlugin {
+        manifest: "",
+        settings_schema: Some(OVERLAY_SCHEMA),
+        namespace_schemas: &[],
+        action_schemas: &[],
+        vtable: dummy_vtable,
+    },
+];
+fn dummy_vtable() -> vosu_plugin_api::vosu_plugin_vtable {
+    unreachable!("vtable is never invoked by migration schema extraction")
+}
+static TEST_BUNDLE: Bundle = Bundle {
+    version: "2.0.0-alpha.1",
+    plugin_host_identity: "vosu/2.0.0-alpha.1/plugin-host-1",
+    plugins: TEST_PLUGINS,
+    plugin_ids: &["vosu.osu", "vosu.overlayhost"],
+    dashboard: "vosu.dashboard",
+    tool_host: "vosu.toolhost",
+    overlay_root: OverlayRootSetting {
+        plugin: "vosu.overlayhost",
+        key: "static_folder_path",
+    },
+    hosts: &FixtureHosts,
+};
+
 #[tokio::test]
 async fn release_startup_runs_local_migration_before_config_store_initialize() {
     use vosu_sys::platform::BuildChannel;
-
-    const OSU_SCHEMA: &str = r#"[
-        {"uniqueID":"CALCULATE_PP","type":"checkbox","title":"Calculate pp","value":true},
-        {"uniqueID":"POLL_RATE","type":"number","title":"Poll rate","value":150.0},
-        {"uniqueID":"PRECISE_DATA_POLL_RATE","type":"number","title":"Precise data poll rate","value":10.0},
-        {"uniqueID":"SHOW_MP_COMMANDS","type":"checkbox","title":"Show multiplayer commands","value":false},
-        {"uniqueID":"READ_MANIA_SCROLL_SPEED","type":"checkbox","title":"Read mania scroll speed","value":true}
-    ]"#;
-    const OVERLAY_SCHEMA: &str =
-        r#"[{"uniqueID":"static_folder_path","type":"text","title":"Overlay folder","value":""}]"#;
-    fn dummy_vtable() -> vosu_plugin_api::vosu_plugin_vtable {
-        unreachable!("vtable is never invoked by migration schema extraction")
-    }
-    static TEST_PLUGINS: &[crate::plugin::BundledPlugin<'static>] = &[
-        crate::plugin::BundledPlugin {
-            manifest: "",
-            settings_schema: Some(OSU_SCHEMA),
-            namespace_schemas: &[],
-            action_schemas: &[],
-            vtable: dummy_vtable,
-        },
-        crate::plugin::BundledPlugin {
-            manifest: "",
-            settings_schema: Some(OVERLAY_SCHEMA),
-            namespace_schemas: &[],
-            action_schemas: &[],
-            vtable: dummy_vtable,
-        },
-    ];
-    static RELEASE_BUNDLE: Bundle = Bundle {
-        version: "2.0.0",
-        plugin_host_identity: "vosu/2.0.0/plugin-host-1",
-        plugins: TEST_PLUGINS,
-        plugin_ids: &["vosu.osu", "vosu.overlayhost"],
-        dashboard: "vosu.dashboard",
-        tool_host: "vosu.toolhost",
-        overlay_root: OverlayRootSetting {
-            plugin: "vosu.overlayhost",
-            key: "static_folder_path",
-        },
-        hosts: &FixtureHosts,
-    };
 
     let root = tempfile::tempdir().unwrap();
     let resolver = RuntimeTestPathResolver {
@@ -336,8 +294,8 @@ async fn release_startup_runs_local_migration_before_config_store_initialize() {
     .unwrap();
     fs::write(paths.config().join("vosu.env"), "SHOW_MP_COMMANDS=true\n").unwrap();
 
-    let (store, settings_store) = bounded!(super::config::initialize_startup_storage(
-        &RELEASE_BUNDLE,
+    let (store, settings_store, _) = bounded!(super::config::initialize_startup_storage(
+        &TEST_BUNDLE,
         &paths,
         channel
     ))
@@ -366,8 +324,50 @@ async fn release_startup_runs_local_migration_before_config_store_initialize() {
     assert_eq!(osu_overrides["CALCULATE_PP"], serde_json::json!(false));
     assert_eq!(osu_overrides["SHOW_MP_COMMANDS"], serde_json::json!(true));
     let resolved =
-        resolved_overlay_root(&paths, &settings_service, RELEASE_BUNDLE.overlay_root).unwrap();
+        resolved_overlay_root(&paths, &settings_service, TEST_BUNDLE.overlay_root).unwrap();
     assert_eq!(resolved, paths.launch().join("custom/overlays"));
     assert!(resolved.is_dir());
     bounded!(store.shutdown()).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn only_release_startup_imports_from_tosu_and_tosu_keeps_its_files() {
+    use vosu_sys::platform::BuildChannel;
+
+    for (channel, imported) in [(BuildChannel::Release, true), (BuildChannel::Prerelease, false)] {
+        let root = tempfile::tempdir().unwrap();
+        let resolver = RuntimeTestPathResolver {
+            executable: root.path().join("program/vosu"),
+            launch: root.path().to_owned(),
+            root: root.path().to_owned(),
+        };
+        let release = Paths::resolve(&resolver, BuildChannel::Release).unwrap();
+        let env = release.config().with_file_name("tosu").join("tosu.env");
+        let overlay = release.data().with_file_name("tosu").join("static/one/index.html");
+        for (path, content) in [(&env, "SERVER_PORT=24777\nPOLL_RATE=333\n"), (&overlay, "one")] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+
+        let paths = Paths::resolve(&resolver, channel).unwrap();
+        paths.initialize().unwrap();
+        let (store, settings_store, report) = bounded!(super::config::initialize_startup_storage(
+            &TEST_BUNDLE,
+            &paths,
+            channel
+        ))
+        .unwrap();
+
+        // The 1.x migration converts vosu's copy of tosu.env in the same start.
+        assert_eq!(store.current().server_port == 24_777.0, imported);
+        let rates = effective_osu_poll_rates(&PluginSettingsService::new(settings_store));
+        assert_eq!(rates.0 == 333.0, imported);
+        assert_eq!(report.info.is_some(), imported);
+        assert_eq!(paths.data().join("static/one/index.html").exists(), imported);
+        assert!(!paths.config().join("tosu.env").exists());
+        assert_eq!(fs::read_to_string(&env).unwrap(), "SERVER_PORT=24777\nPOLL_RATE=333\n");
+        assert_eq!(fs::read_to_string(&overlay).unwrap(), "one");
+        bounded!(store.shutdown()).unwrap();
+    }
 }

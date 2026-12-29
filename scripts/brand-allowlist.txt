@@ -5,25 +5,27 @@
 # fact, migration input, or compatibility fixture, and document the reason").
 .gitignore 1 migration ignores a local legacy tosu.env migration input left over from pre-rename installs
 Cargo.toml 2 provenance records the pinned upstream tosuapp/tosu offsets template source revision
-AGENTS.md 2 history states the rename policy: tosu appears only as a migration source and in parity/provenance records
+AGENTS.md 3 history states the rename policy: tosu appears only as a migration source and in parity/provenance records
 CONTRIBUTING.md 1 history states that the former name tosu appears only in migration, upstream, and history context
 scripts/check-brand.py 3 fixture the check must spell the old brand to detect it
 scripts/test_repo_checks.py 9 fixture brand-check tests plant old-brand occurrences to prove detection
-README.md 13 upstream names the compatibility target, what the first start takes over from it, and the port's license credit
-CHANGELOG.md 39 history pre-rename release notes and the rename itself are historical record, not current branding; the 1.2.7 and 1.2.8 notes also state where values differ from tosu
+README.md 14 upstream names the compatibility target, what the first start takes over from it, and the port's license credit
+CHANGELOG.md 45 history pre-rename release notes and the rename itself are historical record, not current branding; the 1.2.7 and 1.2.8 notes also state where values differ from tosu
 LICENSE 9 history retains the upstream copyright holder credit and relicensing permission text
 LICENSE-MIT 1 history retains the upstream copyright holder credit
 crates/vosu-plugin-api/LICENSE-MIT 1 history the published SDK package carries the repository MIT license unchanged, including the upstream copyright holder credit
-PRIVACY.md 7 upstream discloses the network request to the tosu-operated overlay catalog service
+PRIVACY.md 10 upstream discloses the network request to the tosu-operated overlay catalog service and the copies made from tosu folders
 CODE_SIGNING_POLICY.md 1 upstream notes that community overlays are installed from the tosu catalog
 THIRD_PARTY_NOTICES.md 30 third-party-catalog inventories upstream tosu attribution, relicensing permission, and catalog provenance
 docs/configuration.md 2 migration links the guide for users coming from tosu
 docs/index.md 2 migration links the guide for users coming from tosu
-docs/migration/from-tosu.md 14 migration tells tosu users which files vosu takes over and what differs
+docs/migration/from-tosu.md 21 migration tells tosu users which files vosu takes over and what differs
+docs/architecture/dashboard-ux.md 1 migration names the dashboard line for an unfinished copy from tosu
+docs/migration/2.0.md 2 migration links the copy from tosu that precedes the 1.x conversion
 docs/overlays/using.md 5 upstream names the operator of the community overlay catalog and where to report its outages
 docs/v2/http-api.md 6 upstream names the tosu-compatible routes and links the upstream payload documentation
-docs/architecture/overview.md 5 history explains the rename's architectural history and the upstream compatibility target
-docs/decisions/0007-vosu-clean-cutover.md 12 history ADR rationale for the clean cutover away from the tosu name
+docs/architecture/overview.md 8 history explains the rename's architectural history and the upstream compatibility target
+docs/decisions/0007-vosu-clean-cutover.md 16 history ADR rationale for the clean cutover away from the tosu name
 docs/decisions/0013-counters-share-dashboard-origin.md 1 upstream references the upstream tosu counter origin behavior being matched
 docs/decisions/0014-overlay-settings-profiles.md 2 upstream references the upstream tosu overlay catalog this ADR integrates with
 docs/decisions/0019-plugin-runtime-and-trust.md 2 upstream names the bundled tosu v2 compatibility adapter, and the A1 amendment quotes that same phrasing to show what the new plugin ids replace
@@ -31,11 +33,11 @@ docs/decisions/0020-game-agnostic-data-model.md 1 upstream contrasts 2.0 state w
 docs/decisions/0021-api-v1-and-upstream-adapters.md 11 upstream specifies the bug-for-bug tosu adapters, their pinned upstream revision, and the upstream /api/ingame page; the A1 amendment quotes the D20 decided text once more to scope it
 docs/v2/catalog-v2.md 1 migration names the legacy env file that the 1.x first-start migration reads
 docs/v2/field-differences.md 1 parity names the upstream compatibility target when explaining payload differences
-docs/operations/runbook.md 2 upstream documents operational handling of the upstream tosu catalog dependency
+docs/operations/runbook.md 5 upstream documents operational handling of the upstream tosu catalog dependency and an unfinished copy from tosu folders
 docs/provenance-audit.md 38 provenance records source-provenance findings for tosu-derived code
 docs/quickstart.md 1 upstream names the upstream tosu compatibility target for new users
 docs/features.md 1 third-party-catalog names the upstream tosu.app community overlay catalog behind the Available page
-docs/security.md 2 upstream describes the upstream tosu catalog network dependency
+docs/security.md 6 upstream describes the upstream tosu catalog network dependency and the one-time copy from tosu folders
 docs/testing/benchmarks.md 73 history records historical released-tosu comparison measurements
 docs/testing/verification.md 7 upstream migration precedence and pinned upstream references for the live-parity releases, offline offsets, and M5 X0 corpus
 docs/testing/verification-history.md 8 history dated parity captures against the pinned upstream tosu reference build
@@ -45,7 +47,11 @@ crates/vosu-pp/rosu-pp-api/** 25 provenance pinned upstream rosu-pp-api fork; re
 crates/vosu-pp/src/source_map.rs 1 upstream facade doc comment maps vosu source to its upstream tosu source path
 crates/vosu-pp/THIRD_PARTY_LICENSES.txt 2 third-party-catalog third-party license catalog crediting the upstream tosu-derived calculator wrapper
 crates/vosu-release-smoke/tests/release_smoke.rs 3 migration release smoke test exercises the one-time tosu.env migration fixture
-crates/vosu-sys/src/platform.rs 2 migration one-time migration of the legacy per-platform tosu config/data/cache roots
+crates/vosu-core/src/migration/mod.rs 2 migration names the module of the one-time copy of tosu settings and overlays and its report
+crates/vosu-core/src/migration/tosu_import.rs 61 migration one-time, read-only copy of tosu settings and overlays on Linux
+crates/vosu-core/src/migration/tests_tosu_import.rs 126 migration tests that the copy leaves the tosu folders unchanged and runs once
+crates/vosu-core/src/runtime/config.rs 4 migration startup calls the one-time copy of tosu settings and overlays
+crates/vosu-core/src/runtime/tests/lifecycle.rs 7 migration tests that only a release start copies from tosu, before the 1.x conversion
 crates/vosu-sys/src/platform/channel/tests.rs 1 fixture prerelease initialization must not migrate legacy tosu config roots
 crates/vosu-sys/src/platform/windows_storage.rs 1 migration retain a legacy portable config as the input to the existing one-time migration
 assets/branding/vosu-social-preview.svg 2 upstream social-preview copy describing tosu-compatible APIs as the product's upstream compatibility target
@@ -65,7 +71,7 @@ crates/vosu-overlay-host/src/commands.rs 1 parity counter-command compatibility 
 crates/vosu-core/src/server/files.rs 1 upstream doc comment describing upstream tosu file-range compatibility behavior
 crates/vosu-core/src/updater/tests_release.rs 2 migration updater test fixture rejecting the former tosu release asset name
 tests/config_compat.rs 2 migration compatibility test covering the legacy tosu.env migration input
-tests/daemon_smoke.rs 6 migration daemon smoke test covering the legacy tosu config-root migration
+tests/daemon_smoke.rs 10 migration daemon smoke test covering the legacy tosu config-root migration
 tests/state_api_compat/oracle.rs 2 parity source-oracle revision document uses the upstream tosu field name as parity evidence
 tests/plugin_host_native/parity.rs 1 parity M5 X0 parity records the source-oracle corpus pin's upstream tosu revision
 tests/updater_compat.rs 2 migration updater compatibility test fixture rejecting the former tosu release asset name

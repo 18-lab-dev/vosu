@@ -104,22 +104,13 @@ async fn production_binary_smoke_uses_public_only_policy_and_cleans_up() {
         (index.as_slice(), asset.as_slice())
     };
 
-    // The old `tosu` root and both env filenames are one-time migration inputs.
-    // The newer legacy filename must win over `tosu.env` for every binding.
+    // A release copies tosu's settings once; an alpha imports vosu's own.
     let old_config_dir = config_home.join("tosu");
     let current_config = selected_config.join("vosu.toml");
     fs::create_dir_all(&old_config_dir).unwrap();
     let port = available_port();
-    fs::write(
-        old_config_dir.join("vosu.env"),
-        legacy_config(port, &static_root),
-    )
-    .unwrap();
-    fs::write(
-        old_config_dir.join("tosu.env"),
-        legacy_config(1, &static_root),
-    )
-    .unwrap();
+    let tosu_env = legacy_config(port, &static_root);
+    fs::write(old_config_dir.join("tosu.env"), &tosu_env).unwrap();
     let old_settings_dir = if channel == vosu_sys::platform::BuildChannel::Release {
         old_config_dir.join("settings")
     } else {
@@ -947,17 +938,11 @@ async fn production_binary_smoke_uses_public_only_policy_and_cleans_up() {
     assert!(current_config.is_file(), "migrated config missing");
     assert!(!selected_config.join("vosu.env").exists());
     assert!(!selected_config.join("tosu.env").exists());
-    if channel == vosu_sys::platform::BuildChannel::Release {
-        assert!(
-            !old_config_dir.exists(),
-            "legacy config root was not removed"
-        );
-    } else {
-        assert!(
-            old_config_dir.is_dir(),
-            "alpha must not migrate normal legacy roots"
-        );
-    }
+    assert_eq!(
+        fs::read_to_string(old_config_dir.join("tosu.env")).unwrap(),
+        tosu_env,
+        "tosu's own settings changed"
+    );
 
     stop_daemon_gracefully(&mut child).await;
 
