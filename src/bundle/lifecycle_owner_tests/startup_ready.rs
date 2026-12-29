@@ -68,6 +68,10 @@ async fn startup_ready_waits_for_initial_discovery_to_finish() {
         let (permit, release) = mpsc::channel();
         let scan = Arc::new(GatedScan { entered: Mutex::new(Some(entered)), release: Mutex::new(release) });
         let events = Arc::new(Mutex::new(Vec::new()));
+        // While only one subscriber is registered, `tracing` asks just the thread
+        // that first reaches an event whether it is wanted, and remembers "no"
+        // for all. That can be another test's daemon. With two it asks them all.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
         let subscriber = Registry::default().with(Capture(events.clone()));
         {
             let mut compose = std::pin::pin!(owner.compose(scan).with_subscriber(subscriber));
