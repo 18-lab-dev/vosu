@@ -21,8 +21,6 @@ const STARTUP: Duration = Duration::from_secs(60);
 
 /// The environment variable naming the release daemon.
 pub const RELEASE_DAEMON: &str = "VOSU_PLUGIN_APPROVAL_DAEMON";
-/// The environment variable naming a stable (non-prerelease) release daemon.
-pub const STABLE_DAEMON: &str = "VOSU_PLUGIN_APPROVAL_STABLE_DAEMON";
 
 /// The daemon executable for the ordinary approval tests and whether it is
 /// the staged release build.

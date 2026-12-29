@@ -1510,12 +1510,9 @@ named by `VOSU_PLUGIN_APPROVAL_DAEMON` (staged by
 `python scripts/plugin-host-fixtures.py --release-daemon`, or
 `python scripts/vm-test.py --release-daemon` in the Windows VM), otherwise the
 debug `vosu`, and each test prints which one it ran. Only a release-daemon run
-is the prerelease release evidence. Two cases are `#[ignore]` and run with
+is the prerelease release evidence. One case is `#[ignore]` and runs with
 `-- --ignored approval_`: `approval_release_daemon_refuses_in_process_without_the_test_harness`
-needs `VOSU_PLUGIN_APPROVAL_DAEMON`, and
-`approval_stable_release_daemon_refuses_every_plugin` needs
-`VOSU_PLUGIN_APPROVAL_STABLE_DAEMON`, a release build whose version has no
-prerelease part.
+needs `VOSU_PLUGIN_APPROVAL_DAEMON`.
 
 Every test name starts with its module path, so each filter in the M5 plan
 (`relay`, `broker`, `lifecycle`, and so on) matches a nonzero set. Main lists
