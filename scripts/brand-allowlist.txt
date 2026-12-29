@@ -17,6 +17,11 @@ crates/vosu-plugin-api/LICENSE-MIT 1 history the published SDK package carries t
 PRIVACY.md 6 upstream discloses the network request to the tosu-operated overlay catalog service
 CODE_SIGNING_POLICY.md 1 upstream notes that community overlays are installed from the tosu catalog
 THIRD_PARTY_NOTICES.md 30 third-party-catalog inventories upstream tosu attribution, relicensing permission, and catalog provenance
+docs/configuration.md 2 migration links the guide for users coming from tosu
+docs/index.md 2 migration links the guide for users coming from tosu
+docs/migration/from-tosu.md 14 migration tells tosu users which files vosu takes over and what differs
+docs/overlays/using.md 5 upstream names the operator of the community overlay catalog and where to report its outages
+docs/v2/http-api.md 6 upstream names the tosu-compatible routes and links the upstream payload documentation
 docs/architecture/overview.md 5 history explains the rename's architectural history and the upstream compatibility target
 docs/decisions/0007-vosu-clean-cutover.md 12 history ADR rationale for the clean cutover away from the tosu name
 docs/decisions/0013-counters-share-dashboard-origin.md 1 upstream references the upstream tosu counter origin behavior being matched

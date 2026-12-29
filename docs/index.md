@@ -1,12 +1,24 @@
 ---
 type: Documentation Index
-title: "vosu maintainer documentation"
+title: "vosu documentation"
 description: "Reviewed Markdown documentation, architecture, operations, and performance evidence."
 ---
 
-# Maintainer documentation
+# vosu documentation
 
-Set up a checkout with [CONTRIBUTING.md](../CONTRIBUTING.md), then start with the [quickstart](quickstart.md); the [README](../README.md) is the user-facing contract. Update affected documentation in the implementation PR and retain dated evidence rather than rewriting it as current verification.
+Set up a checkout with [CONTRIBUTING.md](../CONTRIBUTING.md), then start with the [quickstart](quickstart.md). Update affected documentation in the implementation PR and retain dated evidence rather than rewriting it as current verification.
+
+## User documentation
+
+Commands, settings, routes and user-visible behavior are described here, not in the [README](../README.md).
+
+- [Install, update and remove](install.md)
+- [Configuration, files and command line](configuration.md)
+- [Overlays](overlays/using.md)
+- [Tools and plugins](tools/using.md)
+- [Migrating from 1.x to 2.0](migration/2.0.md) and [coming from tosu](migration/from-tosu.md)
+- [API v1](v2/api-v1.md) and [HTTP and WebSocket routes](v2/http-api.md)
+- [API keys](v2/api-keys.md) and [native overlay brokers](v2/native-brokers.md)
 
 ## Current contracts
 
@@ -19,7 +31,6 @@ Set up a checkout with [CONTRIBUTING.md](../CONTRIBUTING.md), then start with th
 - [18-LAB design system for tool UIs](tools/design.md)
 - [Native plugin authoring](plugins/authoring.md)
 - [Overlay authoring](overlays/authoring.md)
-- [Migrating from 1.x to 2.0](migration/2.0.md)
 - [vosu branding: mark, lockup, files and rendering](branding.md)
 - [Runtime, configuration, and compatibility workflows](workflows/index.md)
 - [Operations and release runbook](operations/runbook.md)
