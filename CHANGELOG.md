@@ -777,6 +777,23 @@ Plugin manifests, the plugin ABI and API v1 may still change before 2.0.0.
 - Finish shutdown cleanup after a background task panics, joining the config
   and log writers before returning the original error instead of hanging on exit.
 
+## 1.2.9 - 2026-12-29
+
+**Please update.** This release improves how vosu protects the passwords and API keys you save in overlay settings. Stars and pp change only for the maps listed below.
+
+### Overlay settings
+
+- vosu now gives an overlay the values of its **password** settings only at an address it knows: an IP address, `localhost`, or a name listed in `ALLOWED_IPS`. Overlays added by their usual `http://127.0.0.1:24050/…` address work as before.
+- An overlay opened from a file still works, but its password settings are empty there. Use the usual address instead.
+- To open overlays by another name of your computer, such as `stream-pc.lan`, add that name to `ALLOWED_IPS` in the settings. Otherwise the overlay does not load properly, as before, and gets no passwords. The log now tells you once when vosu was opened by a name it does not know.
+
+### Stars and pp
+
+- osu! maps with the old **catmull** slider type now match osu!. Their stars and pp were off by up to 0.4% in our tests.
+- Maps saved in osu!lazer's editor: stars and pp are now right with straight or repeated points in **perfect curve** and **catmull** sliders. They were off by up to 14% in our tests.
+- Very old maps (file format 3 and 4) now show the same stars and pp as in osu!. They were slightly off in most cases.
+- A slider without any length no longer adds its repeats to the maximum combo, as in osu!. A few maps use such sliders for combo that no player can get.
+
 ## 1.2.8 - 2026-12-25
 
 This release adds support for osu!lazer 2026.1223.1. Stars and pp of normal maps do not change: in a check of 36,729 maps without mods, including converts, none moved by more than 0.0002%.
