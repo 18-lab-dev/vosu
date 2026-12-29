@@ -23,13 +23,24 @@ async fn wait_get(client: &reqwest::Client, url: &str) -> reqwest::Response {
     }
 }
 
+/// A free port that no other test of this process was given. The kernel may
+/// offer a released port again before the daemon it was meant for binds it, and
+/// then one test talks to another test's daemon.
 #[cfg(any(target_os = "linux", feature = "test-harness"))]
 fn available_port() -> u16 {
-    TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    let mut given = GIVEN.lock().unwrap();
+    loop {
+        let port = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        if !given.contains(&port) {
+            given.push(port);
+            return port;
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
