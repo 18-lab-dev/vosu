@@ -120,6 +120,10 @@ pub fn safe_child(root: &Path, decoded_request: &str) -> Result<SafeChild, SafeP
     for component in request.components() {
         match component {
             Component::Normal(value) => {
+                // `name::$DATA` and `name:stream` open `name` or a part of it.
+                if cfg!(windows) && value.to_string_lossy().contains(':') {
+                    return Err(SafePathError::InvalidComponent);
+                }
                 // On Windows a later segment such as `C:` parses as a drive prefix when
                 // pushed on its own, which would replace `relative` with a drive-relative
                 // path outside the root; accept only segments that stay a single Normal.

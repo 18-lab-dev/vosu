@@ -7,6 +7,11 @@ use super::{super::auth, *};
 pub(in crate::server) struct Untrusted(bool);
 
 impl Untrusted {
+    #[cfg(test)]
+    pub(in crate::server) fn no() -> Self {
+        Self(false)
+    }
+
     /// A request that never passed [`classify`] counts as untrusted.
     pub(in crate::server) fn of(request: &Request) -> bool {
         request.extensions().get::<Self>().is_none_or(|mark| mark.0)

@@ -377,13 +377,22 @@ impl ToolHost {
             return match self.settings(&entry) {
                 Ok(mut values) => {
                     for setting in &entry.schema {
-                        if setting.kind == crate::counters::SettingType::Password {
+                        if setting.kind == crate::counters::SettingType::Password
+                            || setting
+                                .options
+                                .as_ref()
+                                .is_some_and(crate::counters::declares_password)
+                        {
                             values.remove(&setting.unique_id);
                         }
                     }
                     json_response(StatusCode::OK, json!({ "values": values }))
                 }
-                Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
+                // The error may quote the file, and any website can ask.
+                Err(_) => error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "tool settings are unreadable",
+                ),
             };
         }
         let (root, relative) = if let Some(art) = art {

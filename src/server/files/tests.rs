@@ -38,7 +38,14 @@ fn decoding_is_exactly_once_and_path_safe() {
 #[test]
 fn drive_prefixed_later_segments_cannot_replace_the_relative_path() {
     let root = tempfile::tempdir().unwrap();
-    for hostile in [r"folder\C:Windows", r"¡\a:", r"x\c:secret.txt"] {
+    for hostile in [
+        r"folder\C:Windows",
+        r"¡\a:",
+        r"x\c:secret.txt",
+        // Another name for a file or a stream of it.
+        r"folder\name:stream",
+        r"folder\name::$DATA",
+    ] {
         assert!(
             matches!(
                 safe_child(root.path(), hostile),
@@ -47,8 +54,6 @@ fn drive_prefixed_later_segments_cannot_replace_the_relative_path() {
             "{hostile}"
         );
     }
-    let child = safe_child(root.path(), r"folder\name:stream").unwrap();
-    assert_eq!(child.relative, Path::new(r"folder\name:stream"));
 }
 
 #[cfg(target_os = "linux")]

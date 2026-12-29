@@ -205,4 +205,5 @@ mod tests {
     include!("service/tests/update_lifecycle.rs");
     include!("service/tests/listener_and_files.rs");
     include!("service/tests/skin_file_index.rs");
+    include!("service/tests/settings_file_names.rs");
 }

@@ -7,7 +7,8 @@ All notable user-visible changes to vosu are documented here. Older sections are
 ### Overlay settings
 
 - vosu now gives an overlay the values of its **password** settings only at an address it knows: an IP address, `localhost`, or a name listed in `ALLOWED_IPS`. Overlays added by their usual `http://127.0.0.1:24050/…` address work as before.
-- An overlay opened from a file, or by another name of your computer, still works, but its password settings are empty there. Use the usual address, or add the name to `ALLOWED_IPS` in the settings. The log tells you once when vosu was opened by a name it does not know.
+- An overlay opened from a file still works, but its password settings are empty there. Use the usual address instead.
+- To open overlays by another name of your computer, such as `stream-pc.lan`, add that name to `ALLOWED_IPS` in the settings. Otherwise the overlay does not load properly, as before, and gets no passwords. The log now tells you once when vosu was opened by a name it does not know.
 
 ### Stars and pp
 

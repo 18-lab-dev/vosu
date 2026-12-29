@@ -114,6 +114,10 @@ impl ProductionRouteDelegate {
     }
 
     async fn counter_search(&self, request: Request<Body>) -> Response {
+        // Cards of unreadable overlays quote the file at fault.
+        if Untrusted::of(&request) {
+            return not_found();
+        }
         let raw = request
             .uri()
             .path()
@@ -359,6 +363,9 @@ impl ProductionRouteDelegate {
         })();
         match result {
             Ok(registry) => json_response(StatusCode::OK, json!(registry)),
+            Err(_) if Untrusted::of(request) => {
+                json_response(StatusCode::OK, json!({ "error": super::commands::UNAVAILABLE }))
+            }
             Err(error) => json_response(StatusCode::OK, json!({ "error": error })),
         }
     }

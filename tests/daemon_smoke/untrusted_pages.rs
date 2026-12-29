@@ -77,6 +77,7 @@ impl Daemon {
             ),
             ("vault/settings.values.json", r#"{"apiKey":"SECRET"}"#),
             ("vault/settings.toml", "apiKey = \"SECRET\"\n"),
+            ("broken/index.html", "<title>Broken</title>"),
             // The parse error quotes the line it stops at.
             (
                 "broken/settings.schema.toml",
@@ -213,6 +214,20 @@ async fn untrusted_reads_get_no_password_values() {
             let (status, _) = daemon.get(&format!("/vault/{file}"), &headers).await;
             assert_eq!(status, 404, "{headers}{file}");
         }
+        // No error may quote a file: the cards of `/api/counters/search/` do.
+        for path in [
+            "/api/counters/search/",
+            "/api/counters/search/broken",
+            "/api/counters/search/?source=available",
+            "/api/counters/details/broken",
+            "/api/counters/profiles",
+            "/broken/",
+            "/broken/missing",
+            "/tools/_host/v1/overlays",
+        ] {
+            let (_, answer) = daemon.get(path, &headers).await;
+            assert!(!answer.contains("SECRET"), "{headers}{path}: {answer}");
+        }
         // Overlays themselves still open.
         assert_eq!(daemon.get("/vault/", &headers).await.0, 200, "{headers}");
     }
@@ -225,6 +240,25 @@ async fn untrusted_reads_get_no_password_values() {
     let (status, answer) = daemon.get(&target, &own).await;
     assert_eq!(status, 200);
     assert!(!answer.contains("SECRET"), "{answer}");
+
+    let search = "/api/counters/search/broken";
+    assert_eq!(daemon.get(search, &unknown).await.0, 404);
+    let (status, answer) = daemon.get(search, &own).await;
+    assert_eq!(status, 200);
+    assert!(answer.contains("read this overlay"), "{answer}");
+    // A damaged list of profiles is quoted by its parser, too.
+    let profiles = daemon
+        .root
+        .path()
+        .join("config/vosu/settings/profiles.json");
+    let saved = fs::read(&profiles).unwrap();
+    fs::write(&profiles, r#"{"active":"default","profiles":"SECRET"}"#).unwrap();
+    for path in ["/api/counters/profiles", SETTINGS] {
+        let (_, answer) = daemon.get(path, &unknown).await;
+        assert!(answer.contains("error"), "{path}: {answer}");
+        assert!(!answer.contains("SECRET"), "{path}: {answer}");
+    }
+    fs::write(&profiles, saved).unwrap();
 
     let named = daemon.warnings();
     let evil = named
